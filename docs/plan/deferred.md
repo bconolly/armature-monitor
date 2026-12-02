@@ -189,3 +189,9 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T28-sec-2 | T28 | crates/monitor-server/src/app/boot.rs a plan directory created after boot never gets a gate or editor until restart; re-check on a watcher event | security-reviewer | open |
 | T28-sec-3 | T28 | crates/monitor-server/tests/common/rig.rs ARMATURE_PROOF_DIR lets a run write screenshots anywhere; keep documented as owner-set only | security-reviewer | open |
 | T28-sec-4 | T28 | crates/monitor-server/tests/browser_s3.rs the git hash-object cross-check panics when git is missing; skip with a message | security-reviewer | open |
+| T29-code-1 | T29 | docs/dev/webgpu-proof.md:82 ten more crates in Cargo.lock overstates growth since bitflags indexmap and log are already locked; recount when T32 lands | code-reviewer | planned in T32 |
+| T29-code-2 | T29 | docs/dev/webgpu-proof.md:53 the 12 to 40 percent growth range understates the top end which is about 46 percent; correct the figure | code-reviewer | open |
+| T29-sec-1 | T29 | T32 and T33 keep the CSP unchanged with no unsafe-eval and never put agent or transcript text into WGSL; only numbers cross to shaders | security-reviewer | planned in T32 |
+| T29-sec-2 | T29 | T35 harness takes extra Chrome launch flags from a fixed allow-list in test code not from environment input and enable-unsafe-webgpu stays out of user-facing docs | security-reviewer | planned in T35 |
+| T29-sec-3 | T29 | the client must not send or log requestAdapter info vendor and arch | security-reviewer | planned in T32 |
+| T29-sec-4 | T29 | if T32 adopts wasm-opt or binaryen it needs the dependency check and an SBOM entry | security-reviewer | planned in T32 |
