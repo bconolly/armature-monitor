@@ -587,6 +587,123 @@ mod tests {
         assert_eq!(edits(&run(&mut ex, &v))[0].path, "[path too long]");
     }
 
+    /// Days since 1970-01-01 by the civil-calendar formula, as an independent check.
+    fn reference_ms(y: i64, m: i64, d: i64, h: i64, mi: i64, sec: i64, ms: i64) -> i64 {
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let days = era * 146_097 + doe - 719_468;
+        (((days * 24 + h) * 60 + mi) * 60 + sec) * 1000 + ms
+    }
+
+    #[test]
+    fn calendar_edges() {
+        for ok in [
+            "2024-02-29T00:00:00Z",
+            "2000-02-29T00:00:00Z",
+            "2026-04-30T23:59:59Z",
+            "2026-12-31T23:59:59.999Z",
+            "2026-01-31T00:00:00Z",
+            "9999-12-31T23:59:59Z",
+        ] {
+            assert!(parse_ts(ok).is_some(), "{ok}");
+        }
+        for bad in [
+            "2025-02-29T00:00:00Z",
+            "1900-02-29T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+            "2026-01-32T00:00:00Z",
+            "2026-01-00T00:00:00Z",
+            "2026-00-10T00:00:00Z",
+            "2026-01-01T00:60:00Z",
+            "2026-01-01T00:00:60Z",
+            "2026-01-01T00:00:00.123",
+            "2026-01-01T00:00:00Zx",
+            "2026-01-01T00:00:00",
+        ] {
+            assert_eq!(parse_ts(bad), None, "{bad}");
+        }
+        assert_eq!(
+            parse_ts("2026-12-31T23:59:59.999Z").unwrap() as i64,
+            reference_ms(2026, 12, 31, 23, 59, 59, 999)
+        );
+    }
+
+    #[test]
+    fn field_size_edges_and_blank_names() {
+        let mut ex = Extractor::new();
+        let at = |p: &str, ex: &mut Extractor| {
+            edits(&run(ex, &tool_line(None, Some(T), edit_block(p, "a", "b"))))[0]
+                .path
+                .clone()
+        };
+        assert_eq!(at(&"y".repeat(16_384), &mut ex), "y".repeat(MAX_PATH_CHARS));
+        assert_eq!(at(&"y".repeat(16_385), &mut ex), "[path too long]");
+        // a denied name stays denied when the shown path is replaced
+        let long = format!("/a/{}/.env", "y".repeat(20_000));
+        let v = tool_line(None, Some(T), edit_block(&long, "OLD", "NEW"));
+        assert!(edits(&run(&mut ex, &v))[0].new.is_empty());
+        ex.name_agent(AID, "   ");
+        let v = tool_line(Some(AID), Some(T), json!({"type":"text"}));
+        assert!(
+            matches!(&run(&mut ex, &v)[0], Event::Activity { agent, .. } if agent == "subagent")
+        );
+        for id in ["a-b_c", "A9"] {
+            assert!(ex.name_agent(id, "x"), "{id}");
+        }
+        assert!(!ex.name_agent("a.b", "x") && !ex.name_agent("a+b", "x"));
+    }
+
+    #[test]
+    fn missing_tool_id_falls_back_to_the_line_number() {
+        let mut ex = Extractor::new();
+        let b =
+            json!({"type":"tool_use","name":"Write","input":{"file_path":"/p/a","content":"c"}});
+        run(&mut ex, &tool_line(None, Some(T), json!({"type":"text"})));
+        assert_eq!(
+            edits(&run(&mut ex, &tool_line(None, Some(T), b)))[0].id,
+            "l2"
+        );
+        assert_eq!(ex.stats().lines, 2);
+    }
+
+    #[test]
+    fn only_assistant_agent_spawns_and_user_results_name_an_agent() {
+        let result = |tid: &str| {
+            json!({"type":"user","timestamp":T,
+            "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":tid}]},
+            "toolUseResult":{"agentId":AID}})
+        };
+        let spawn = |ty: &str, name: &str| {
+            json!({"type":ty,"timestamp":T,
+            "message":{"content":[{"type":"tool_use","id":"toolu_s","name":name,"input":{"subagent_type":"architect"}}]}})
+        };
+        let probe = |ex: &mut Extractor| {
+            let v = tool_line(Some(AID), Some(T), json!({"type":"text"}));
+            match &run(ex, &v)[0] {
+                Event::Activity { agent, .. } => agent.clone(),
+                e => panic!("{e:?}"),
+            }
+        };
+        for (ty, name) in [("user", "Agent"), ("assistant", "Bash")] {
+            let mut ex = Extractor::new();
+            run(&mut ex, &spawn(ty, name));
+            run(&mut ex, &result("toolu_s"));
+            assert_eq!(probe(&mut ex), "subagent", "{ty} {name}");
+        }
+        // a tool_result block on an assistant line is not a spawn result
+        let mut ex = Extractor::new();
+        run(&mut ex, &spawn("assistant", "Agent"));
+        let mut r = result("toolu_s");
+        r["type"] = json!("assistant");
+        run(&mut ex, &r);
+        assert_eq!(probe(&mut ex), "subagent");
+        run(&mut ex, &result("toolu_s"));
+        assert_eq!(probe(&mut ex), "architect");
+    }
+
     #[test]
     fn names_are_length_capped() {
         let mut ex = Extractor::new();
@@ -635,6 +752,20 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn timestamps_match_the_calendar_reference(
+            y in 1970i64..2200, m in 1i64..=12, d in 1i64..=28,
+            h in 0i64..24, mi in 0i64..60, sec in 0i64..60, ms in 0i64..1000,
+        ) {
+            let t = format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{sec:02}.{ms:03}Z");
+            prop_assert_eq!(parse_ts(&t).unwrap() as i64, reference_ms(y, m, d, h, mi, sec, ms));
+        }
+
+        #[test]
+        fn parse_ts_never_panics(s in "\\PC{0,30}") {
+            let _ = parse_ts(&s);
+        }
+
         #[test]
         fn arbitrary_bytes_never_panic(b in prop::collection::vec(any::<u8>(), 0..400)) {
             let mut ex = Extractor::new();
