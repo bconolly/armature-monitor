@@ -229,7 +229,7 @@ proptest! {
             Just("-----BEGIN PRIVATE KEY-----".to_string()),
             Just("-----END PRIVATE KEY-----".to_string()),
             Just("://".to_string()), Just("@".to_string()), Just(":".to_string()),
-            Just("token:".to_string()), Just("\n".to_string()), Just("\r\n  ".to_string()),
+            Just("token:".to_string()), Just("token: |-\n".to_string()), Just("  ".to_string()), Just("\n".to_string()), Just("\r\n  ".to_string()),
             Just("[REDACTED]".to_string()), Just(TRUNC.to_string()),
             ".{0,8}",
         ], 0..50)

@@ -223,8 +223,77 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     j += run_len(c, j, |ch| ch == ' ' || ch == '\t');
     match c.get(j)? {
         '\n' | '\r' => next_line_value(c, j),
+        '|' | '>' => block_scalar(c, j).or_else(|| value_end(c, j, false)),
         _ => value_end(c, j, false),
     }
+}
+
+fn is_blank_char(ch: char) -> bool {
+    ch == ' ' || ch == '\t'
+}
+
+/// Index of the first char of the line after the one that ends at `eol`
+/// (`\n` or `\r\n`), or `None` at the end of the input.
+fn next_line_start(c: &[char], eol: usize) -> Option<usize> {
+    let k = eol + usize::from(c.get(eol) == Some(&'\r'));
+    (c.get(k) == Some(&'\n')).then_some(k + 1)
+}
+
+/// End of the last non-blank line, from `line` on, that is indented at least
+/// `base` (`None`: the first non-blank line sets it, and must be indented).
+/// Blank lines do not end the run. `end` is returned when no line qualifies.
+/// One pass over the lines, so the work is linear in the text it covers.
+fn indented_run_end(c: &[char], mut line: usize, mut base: Option<usize>, mut end: usize) -> usize {
+    loop {
+        let indent = run_len(c, line, is_blank_char);
+        let body = line + indent;
+        let eol = body + run_len(c, body, |ch| ch != '\n' && ch != '\r');
+        if eol > body {
+            if indent < base.unwrap_or(1) {
+                return end;
+            }
+            base.get_or_insert(indent);
+            end = eol;
+        }
+        match next_line_start(c, eol) {
+            Some(next) => line = next,
+            None => return end,
+        }
+    }
+}
+
+/// A PEM block that starts inside `c[from..end]` and runs past `end` moves
+/// `end` to its close, so a block whose END line is indented less than the
+/// text around it is still taken whole.
+fn extend_over_pem(c: &[char], from: usize, mut end: usize) -> usize {
+    let mut k = from;
+    while k < end {
+        match pem_block(c, k) {
+            Some(e) if e >= end => {
+                end = e;
+                break;
+            }
+            Some(e) => k = e,
+            None => k += 1,
+        }
+    }
+    end
+}
+
+/// YAML block scalar (`|`, `>`, with an optional chomping sign and indent
+/// digit) at `j`: everything indented under the key, to the first line that
+/// is indented less than the first content line.
+fn block_scalar(c: &[char], j: usize) -> Option<(usize, usize)> {
+    let mut k = j + 1;
+    for _ in 0..2 {
+        if matches!(c.get(k), Some('+' | '-' | '0'..='9')) {
+            k += 1;
+        }
+    }
+    k += run_len(c, k, is_blank_char);
+    let first_line = next_line_start(c, k).filter(|_| matches!(c.get(k), Some('\n' | '\r')))?;
+    let end = indented_run_end(c, first_line, None, j);
+    (end > j).then(|| (j, extend_over_pem(c, j, end)))
 }
 
 /// YAML puts a long value on the line after its key, indented under it. An
@@ -242,7 +311,19 @@ fn next_line_value(c: &[char], nl: usize) -> Option<(usize, usize)> {
     if indent == 0 {
         return None;
     }
-    value_end(c, k + indent, true)
+    let start = k + indent;
+    let (keep, end) = value_end(c, start, true)?;
+    // Later lines indented as deep belong to the same value. Even when the
+    // first line is already our marker, so a hand-written leftover is covered.
+    let rest = end + run_len(c, end, |ch| ch != '\n' && ch != '\r');
+    let Some(next) = next_line_start(c, rest) else {
+        return Some((keep, end));
+    };
+    let run_end = indented_run_end(c, next, Some(indent), end);
+    if run_end > end {
+        return Some((start, extend_over_pem(c, start, run_end)));
+    }
+    Some((keep, end))
 }
 
 /// A PEM block that is a value, bare or inside one pair of quotes (`"`, `'`
