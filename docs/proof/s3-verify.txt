@@ -11,7 +11,7 @@ AC-19 no approve request on open, Cancel or Esc; one on the Approve click   gate
 AC-20 approval bound to the dialog hash; plan changed after open is refused, dialog says reopen   approving_a_plan_that_changed_after_the_dialog_opened_is_refused (also a wrong hash burns the nonce, a replay is refused)
 AC-21 closing the dialog returns focus to the gate button   gate_runs_from_... (Cancel and Esc)
 AC-22 only existing allow-listed files are listed, native textarea with a visible label   editor_lists_opens_types_reviews_saves_and_a_saved_approved_plan_needs_re_approval
-AC-23 Review diff with + and - signs before Save; reviewing writes nothing   same test
+AC-23 Review diff with + and - signs (replaced line shows - and +, appended line shows +) before Save; reviewing writes nothing   same test
 AC-24 concurrent write: nothing written, role=alert, text kept, Save disabled until Reload   a_concurrent_write_keeps_the_owners_text_disables_save_and_reload_recovers (s3-editor-conflict.png)
 AC-25 saving an approved plan.md shows Plan changed: re-approve through the gate push   editor_lists_opens_types_... 
 

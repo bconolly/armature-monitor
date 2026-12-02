@@ -283,6 +283,11 @@ impl Page {
         self.send("Input.insertText", json!({"text": text})).await;
     }
 
+    /// Inserts `text` at the current selection of the focused element.
+    pub async fn insert_text(&mut self, text: &str) {
+        self.send("Input.insertText", json!({"text": text})).await;
+    }
+
     /// Saves a PNG of the viewport to `path`.
     pub async fn screenshot(&mut self, path: &Path) {
         let r = self

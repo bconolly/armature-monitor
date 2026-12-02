@@ -462,6 +462,11 @@ async fn editor_lists_opens_types_reviews_saves_and_a_saved_approved_plan_needs_
     assert_eq!(s[2], json!(true), "Save waits for a review");
 
     // Type, then review: AC-23 shows the edit against disk with signs, before Save.
+    // Replace one line and append another, so the diff has a removed row and added rows.
+    page.eval("(() => { const t = document.getElementById('editor-text'); t.focus(); \
+         const i = t.value.indexOf('Build the thing.'); t.setSelectionRange(i, i + 'Build the thing.'.length); return true; })()")
+        .await;
+    page.insert_text("Build it.").await;
     page.type_into("#editor-text", "A new line.\n").await;
     page.wait_for_js("!document.getElementById('editor-review').disabled")
         .await;
@@ -478,6 +483,11 @@ async fn editor_lists_opens_types_reviews_saves_and_a_saved_approved_plan_needs_
         .await;
     let rows = diff.as_array().unwrap();
     assert!(rows.contains(&json!(["add", "+ A new line."])), "{diff}");
+    assert!(rows.contains(&json!(["add", "+ Build it."])), "{diff}");
+    assert!(
+        rows.contains(&json!(["del", "- Build the thing."])),
+        "{diff}"
+    );
     assert!(
         rows.iter()
             .all(|r| (r[0] == json!("add")) == r[1].as_str().unwrap().starts_with("+ ")),
@@ -495,8 +505,13 @@ async fn editor_lists_opens_types_reviews_saves_and_a_saved_approved_plan_needs_
     page.click("#editor-save").await;
     page.wait_for_text("Plan changed: re-approve").await;
     let saved = std::fs::read_to_string(plan_path(&rig)).unwrap();
-    assert!(saved.ends_with("A new line.\n"), "{saved:?}");
-    assert_eq!(saved.len(), TICKED.len() + "A new line.\n".len());
+    assert_eq!(
+        saved,
+        format!(
+            "{}A new line.\n",
+            TICKED.replace("Build the thing.", "Build it.")
+        )
+    );
     assert!(!gate_text(&mut page).await.starts_with("Plan approved"));
     assert_console_errors(&mut page, &[]).await;
 }
