@@ -1,13 +1,41 @@
-// The server pieces are wired together by later tasks; until then only their tests use them.
-#[allow(dead_code)]
 mod adapters;
-#[allow(dead_code)]
 mod app;
-#[allow(dead_code)]
 mod cli;
-#[allow(dead_code)]
 mod http;
-#[allow(dead_code)]
 mod ports;
 
-fn main() {}
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
+
+use cli::CliError;
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let home = std::env::var_os("HOME").map(Into::into);
+    let cli = match cli::parse(std::env::args_os().skip(1), cwd, home) {
+        Ok(c) => c,
+        Err(CliError::Help) => {
+            println!("{}", cli::USAGE);
+            return ExitCode::SUCCESS;
+        }
+        Err(CliError::Bad(why)) => {
+            eprintln!("armature-monitor: {why}\n{}", cli::USAGE);
+            return ExitCode::from(2);
+        }
+    };
+    // Hints go to stderr; the launch URL is the only line written to stdout.
+    let diag: http::static_files::Diag = Arc::new(Mutex::new(std::io::stderr()));
+    let opener = adapters::opener::SystemOpener;
+    match app::boot::start(&cli, &opener, &mut std::io::stdout(), diag).await {
+        Ok(_) => {
+            // The server and the follower run as tasks until the process is stopped.
+            std::future::pending::<()>().await;
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("armature-monitor: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}

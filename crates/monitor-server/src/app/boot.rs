@@ -1,0 +1,262 @@
+//! Starts the monitor: finds the session, follows it, serves the page.
+
+use std::io::Write;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use monitor_core::TaskRow;
+
+use crate::adapters::clock::SystemClock;
+use crate::adapters::entropy::OsEntropy;
+use crate::adapters::progress::ProgressWatch;
+use crate::adapters::session::{Discovery, FsLocator};
+use crate::adapters::tail::{run_with, Follower};
+use crate::app::launch::Launch;
+use crate::app::state::{spawn_state, spawn_ticker};
+use crate::cli::Cli;
+use crate::http::static_files::Diag;
+use crate::ports::{BrowserOpener, SessionLocator};
+
+const RESCAN_EVERY: Duration = Duration::from_secs(1);
+const IDLE: Duration = Duration::from_millis(200);
+
+/// Looks again for session files and for a changed task table, at most once a second.
+struct Rescan {
+    project: PathBuf,
+    home: PathBuf,
+    discovery: Discovery,
+    progress: ProgressWatch,
+    last: Option<Instant>,
+}
+
+impl Rescan {
+    fn run(&mut self, follower: &mut Follower) -> Option<Vec<TaskRow>> {
+        if self.last.is_some_and(|t| t.elapsed() < RESCAN_EVERY) {
+            return None;
+        }
+        self.last = Some(Instant::now());
+        if let Some(files) = FsLocator.newest(&self.project, &self.home) {
+            self.discovery.sync(&files, follower);
+        }
+        self.progress.poll()
+    }
+}
+
+/// Prints the launch URL, once, to `out`, and opens it when asked. The URL is
+/// the only place the launch code is ever written.
+pub fn announce(
+    url: &str,
+    open: bool,
+    opener: &dyn BrowserOpener,
+    out: &mut dyn Write,
+    diag: &Diag,
+) {
+    let _ = writeln!(out, "armature-monitor: open {url}");
+    if open && opener.open(url).is_err() {
+        if let Ok(mut d) = diag.lock() {
+            let _ = writeln!(d, "could not open a browser; open the URL above yourself");
+        }
+    }
+}
+
+/// Binds the loopback port, starts every task and prints the launch URL.
+pub async fn start(
+    cli: &Cli,
+    opener: &dyn BrowserOpener,
+    out: &mut dyn Write,
+    diag: Diag,
+) -> Result<SocketAddr, String> {
+    // Claude Code names the session directory after the directory it was started in.
+    let project = std::fs::canonicalize(&cli.project)
+        .map_err(|_| "the project directory does not exist".to_string())?;
+    let launch = Arc::new(Launch::new(&mut OsEntropy).map_err(|_| "no random bytes".to_string())?);
+    let listener = crate::http::bind_loopback(cli.port)
+        .await
+        .map_err(|e| format!("cannot listen on port {}: {}", cli.port, e.kind()))?;
+    let addr = listener.local_addr().map_err(|e| e.kind().to_string())?;
+
+    let state = spawn_state(cli.active_window_secs.saturating_mul(1000));
+    spawn_ticker(state.clone(), Arc::new(SystemClock), Duration::from_secs(1));
+    let mut rescan = Rescan {
+        discovery: Discovery::default(),
+        progress: ProgressWatch::new(&project),
+        project,
+        home: cli.claude_home.clone(),
+        last: None,
+    };
+    tokio::spawn(run_with(Follower::new(), state.clone(), IDLE, move |f| {
+        rescan.run(f)
+    }));
+
+    let url = launch
+        .launch_url(addr.port())
+        .ok_or_else(|| "launch code unavailable".to_string())?;
+    let app = crate::http::app(launch, addr.port(), state, diag.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    announce(&url, cli.open, opener, out, &diag);
+    Ok(addr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::testing::get_raw;
+    use futures_util::StreamExt;
+    use std::io;
+    use std::sync::Mutex;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::Message;
+
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<String>>);
+    impl BrowserOpener for Recorder {
+        fn open(&self, url: &str) -> io::Result<()> {
+            self.0.lock().unwrap().push(url.to_string());
+            Ok(())
+        }
+    }
+    struct Failing;
+    impl BrowserOpener for Failing {
+        fn open(&self, _: &str) -> io::Result<()> {
+            Err(io::Error::other("no browser"))
+        }
+    }
+
+    struct Rig {
+        _dir: tempfile::TempDir,
+        cli: Cli,
+    }
+
+    /// A project holding a progress table, and a Claude home with one session.
+    fn rig(open: bool) -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let project = std::fs::canonicalize(dir.path()).unwrap().join("app");
+        std::fs::create_dir_all(project.join("docs/plan")).unwrap();
+        std::fs::write(
+            project.join("docs/plan/progress.md"),
+            "| T1 | building | 1 | base: x |\n",
+        )
+        .unwrap();
+        let home = dir.path().join("home");
+        let sessions = home
+            .join("projects")
+            .join(crate::adapters::session::slug(&project));
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join("s1.jsonl"), "").unwrap();
+        let cli = Cli {
+            project,
+            port: 0,
+            open,
+            claude_home: home,
+            active_window_secs: 30,
+        };
+        Rig { _dir: dir, cli }
+    }
+
+    type Buf = Arc<Mutex<Vec<u8>>>;
+
+    async fn boot(rig: &Rig, opener: &dyn BrowserOpener) -> (SocketAddr, String, Buf) {
+        let buf: Buf = Arc::default();
+        let diag: Diag = buf.clone();
+        let mut out = Vec::new();
+        let addr = start(&rig.cli, opener, &mut out, diag).await.unwrap();
+        (addr, String::from_utf8(out).unwrap(), buf)
+    }
+
+    fn diag_text(buf: &Buf) -> String {
+        String::from_utf8(buf.lock().unwrap().clone()).unwrap()
+    }
+
+    fn code_of(out: &str) -> &str {
+        out.trim().split("?launch=").nth(1).unwrap()
+    }
+
+    fn page_token(body: &str) -> &str {
+        body.split("name=\"monitor-token\" content=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_launch_url_is_printed_once_and_the_page_shows_the_progress_table() {
+        let rig = rig(false);
+        let (addr, out, diag) = boot(&rig, &Recorder::default()).await;
+        assert_eq!(out.matches("?launch=").count(), 1);
+        assert!(out.contains(&format!("http://127.0.0.1:{}/?launch=", addr.port())));
+
+        let host = format!("127.0.0.1:{}", addr.port());
+        let page = get_raw(addr, &host, &format!("/?launch={}", code_of(&out))).await;
+        assert_eq!(page.status, 200);
+        let token = page_token(&page.body).to_string();
+        assert_eq!(token.len(), 64);
+
+        // The socket delivers the task table read from progress.md.
+        let mut req = format!("ws://{host}/ws").into_client_request().unwrap();
+        req.headers_mut()
+            .insert("Origin", format!("http://{host}").parse().unwrap());
+        req.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            format!("monitor.{token}").parse().unwrap(),
+        );
+        let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        let seen = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(Message::Text(t))) = ws.next().await {
+                if t.contains(r#""id":"T1""#) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        assert_eq!(seen, Ok(true));
+
+        // Nothing but the launch line was written, and the token appears nowhere.
+        let logged = diag_text(&diag);
+        assert!(!logged.contains(&token) && !out.contains(&token));
+    }
+
+    #[tokio::test]
+    async fn logs_contain_no_token() {
+        let rig = rig(true);
+        let (addr, out, diag) = boot(&rig, &Failing).await;
+        let host = format!("127.0.0.1:{}", addr.port());
+        let path = format!("/?launch={}", code_of(&out));
+        let token = page_token(&get_raw(addr, &host, &path).await.body).to_string();
+        // A second visit finds the code burned and logs the restart hint.
+        assert_eq!(get_raw(addr, &host, &path).await.status, 403);
+        let logged = diag_text(&diag);
+        assert!(logged.contains("could not open a browser"), "{logged}");
+        assert!(logged.contains("restart armature-monitor"), "{logged}");
+        assert!(!logged.contains(&token) && !logged.contains(code_of(&out)));
+        assert!(!out.contains(&token));
+    }
+
+    #[tokio::test]
+    async fn open_is_called_once_with_the_url_only_when_asked() {
+        let rec = Recorder::default();
+        let (_, out, _) = boot(&rig(true), &rec).await;
+        assert_eq!(
+            *rec.0.lock().unwrap(),
+            [out.trim().trim_start_matches("armature-monitor: open ")]
+        );
+        let rec = Recorder::default();
+        boot(&rig(false), &rec).await;
+        assert!(rec.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_missing_project_is_an_error() {
+        let mut rig = rig(false);
+        rig.cli.project = rig.cli.project.join("nope");
+        let diag: Diag = Arc::new(Mutex::new(Vec::new()));
+        let r = start(&rig.cli, &Recorder::default(), &mut Vec::new(), diag).await;
+        assert!(r.is_err());
+    }
+}
