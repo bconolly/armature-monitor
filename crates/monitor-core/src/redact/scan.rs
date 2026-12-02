@@ -273,13 +273,14 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     }
 }
 
-/// Indent of the line holding the key at `i`. A line start not found within a
-/// short look-back counts as 0, which redacts more.
+/// Indent of the line holding the key at `i`, with lines split on `\n` as
+/// `next_line_start` does. A line start not found within a short look-back
+/// counts as 0, which redacts more.
 fn key_indent(c: &[char], i: usize) -> usize {
     let from = i.saturating_sub(IDENT_SCAN_CAP * 4);
     let start = c[from..i]
         .iter()
-        .rposition(|&ch| ch == '\n' || ch == '\r')
+        .rposition(|&ch| ch == '\n')
         .map_or(if from == 0 { 0 } else { i }, |p| from + p + 1);
     run_len(c, start, is_blank_char).min(i - start)
 }
@@ -317,6 +318,19 @@ fn indented_run_end(c: &[char], mut line: usize, base: usize, mut end: usize) ->
     }
 }
 
+/// Indent of the first non-blank line from `line` on, if it is indented.
+fn first_content_indent(c: &[char], mut line: usize) -> Option<usize> {
+    loop {
+        let indent = run_len(c, line, is_blank_char);
+        let body = line + indent;
+        let eol = body + run_len(c, body, |ch| ch != '\n' && ch != '\r');
+        if eol > body {
+            return (indent > 0).then_some(indent);
+        }
+        line = next_line_start(c, eol)?;
+    }
+}
+
 /// A PEM block that starts inside `c[from..end]` and runs past `end` moves
 /// `end` to its close, so a block whose END line is indented less than the
 /// text around it is still taken whole.
@@ -350,13 +364,13 @@ fn block_scalar(c: &[char], j: usize, key_indent: usize) -> Option<(usize, usize
         k += run_len(c, k, |ch| ch != '\n' && ch != '\r');
     }
     let first_line = next_line_start(c, k).filter(|_| matches!(c.get(k), Some('\n' | '\r')))?;
-    let end = indented_run_end(c, first_line, key_indent + 1, j);
+    let base = first_content_indent(c, first_line)?.min(key_indent + 1);
+    let end = indented_run_end(c, first_line, base, j);
     (end > j).then(|| (j, extend_over_pem(c, j, end)))
 }
 
-/// YAML puts a long value on the line after its key, indented under it. A
-/// next line that is not deeper than the key is a sibling key or a list item,
-/// not a value.
+/// YAML puts a long value on the line after its key, indented under it. An
+/// unindented next line is a sibling key or a list item, not a value.
 fn next_line_value(c: &[char], nl: usize, key_indent: usize) -> Option<(usize, usize)> {
     let mut k = nl;
     if c.get(k) == Some(&'\r') {
@@ -367,7 +381,7 @@ fn next_line_value(c: &[char], nl: usize, key_indent: usize) -> Option<(usize, u
     }
     k += 1;
     let indent = run_len(c, k, |ch| ch == ' ' || ch == '\t');
-    if indent <= key_indent {
+    if indent == 0 {
         return None;
     }
     let start = k + indent;
@@ -378,7 +392,7 @@ fn next_line_value(c: &[char], nl: usize, key_indent: usize) -> Option<(usize, u
     let Some(next) = next_line_start(c, rest) else {
         return Some((keep, end));
     };
-    let run_end = indented_run_end(c, next, key_indent + 1, end);
+    let run_end = indented_run_end(c, next, indent.min(key_indent + 1), end);
     if run_end > end {
         return Some((start, extend_over_pem(c, start, run_end)));
     }
