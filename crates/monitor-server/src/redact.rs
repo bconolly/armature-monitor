@@ -1,6 +1,15 @@
 //! Redaction of secrets and patient-identifier-like values, plus a deny-list
 //! for paths that must never be read. This is a security control: when in
 //! doubt, redact.
+//!
+//! Usage contract:
+//! - `redact` must be applied to RAW text, before any JSON serialisation.
+//!   Escaped forms are only partly handled (`\"password\":\"x\"` is).
+//! - `path_denied` is lexical only. It does not resolve symlinks or `..`;
+//!   the caller must canonicalise and confine paths first.
+//! - Known limits, NOT covered by `redact`: PEM private key blocks, JWTs,
+//!   URL userinfo (`https://user:pass@host`), `Authorization: Basic ...`,
+//!   and secret values placed on the line after their key.
 
 const MAX_BYTES: usize = 16 * 1024;
 const MARK: &str = "[REDACTED]";
@@ -132,16 +141,29 @@ fn medicare_like(c: &[char], i: usize) -> Option<usize> {
     let is_digit = |ch: char| ch.is_ascii_digit();
     let n = run_len(c, i, is_digit);
     match n {
-        10 | 11 => Some(i + n),
-        4 => {
-            let sep = |k: usize| matches!(c.get(k), Some(' ') | Some('-'));
-            if !sep(i + 4) || run_len(c, i + 5, is_digit) != 5 || !sep(i + 10) {
-                return None;
-            }
-            (run_len(c, i + 11, is_digit) == 1).then_some(i + 12)
-        }
+        10 | 11 | 16 => Some(i + n),
+        4 => grouped(c, i, &[4, 5, 1]).or_else(|| grouped(c, i, &[4, 4, 4, 4])),
         _ => None,
     }
+}
+
+/// Digit groups of the given sizes separated by single spaces or hyphens,
+/// with no digit directly before or after. Returns the end index.
+fn grouped(c: &[char], i: usize, sizes: &[usize]) -> Option<usize> {
+    let mut k = i;
+    for (g, &size) in sizes.iter().enumerate() {
+        if g > 0 {
+            if !matches!(c.get(k), Some(' ') | Some('-')) {
+                return None;
+            }
+            k += 1;
+        }
+        if run_len(c, k, |ch| ch.is_ascii_digit()) != size {
+            return None;
+        }
+        k += size;
+    }
+    Some(k)
 }
 
 /// `password|passwd|secret|token|api_key|apikey` (also as part of a longer
@@ -155,7 +177,9 @@ fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     while j < lim && (c[j].is_alphanumeric() || c[j] == '_' || c[j] == '-') {
         j += 1;
     }
-    if matches!(c.get(j), Some('"') | Some('\'')) {
+    if c.get(j) == Some(&'\\') && matches!(c.get(j + 1), Some('"')) {
+        j += 2; // closing quote of a key inside an escaped JSON string
+    } else if matches!(c.get(j), Some('"') | Some('\'')) {
         j += 1; // closing quote of a JSON-style key
     }
     j += run_len(c, j, |ch| ch == ' ' || ch == '\t');
@@ -169,7 +193,17 @@ fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     j += run_len(c, j, |ch| ch == ' ' || ch == '\t');
     let keep_end = j;
     let first = *c.get(j)?;
-    let end = if first == '"' || first == '\'' {
+    let end = if first == '\\' && c.get(j + 1) == Some(&'"') {
+        // escaped JSON string value: \"x\"
+        let mut k = j + 2;
+        loop {
+            match c.get(k) {
+                None | Some('\n') => break k,
+                Some('\\') if c.get(k + 1) == Some(&'"') => break k + 2,
+                Some(_) => k += 1,
+            }
+        }
+    } else if first == '"' || first == '\'' {
         let mut k = j + 1;
         loop {
             match c.get(k) {
@@ -188,27 +222,86 @@ fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     (end > keep_end).then_some((keep_end, end))
 }
 
+// Deny-list tables. Keep in step with the deny list in Armature's
+// settings.json; all entries are lowercase and matched against lowercased
+// path components.
+/// Directories denied anywhere in the path (also when they are the last component).
+const DENY_DIRS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".git",
+    ".kube",
+    ".wrangler",
+    "secrets",
+    ".secrets",
+];
+/// Exact file names.
+const DENY_NAMES: &[&str] = &[
+    "token.json",
+    ".git-credentials",
+    "kubeconfig",
+    ".npmrc",
+    ".netrc",
+    ".pypirc",
+    ".pgpass",
+    ".htpasswd",
+    ".vault-token",
+    ".envrc",
+    ".secrets",
+];
+/// File-name prefixes.
+const DENY_PREFIXES: &[&str] = &[
+    ".env",
+    ".dev.vars",
+    "id_rsa",
+    "id_dsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "secrets.",
+    "kubeconfig",
+];
+/// File-name prefixes that are denied only when the name ends in `.json`.
+const DENY_JSON_PREFIXES: &[&str] = &["credentials", "client_secret"];
+/// File-name suffixes.
+const DENY_SUFFIXES: &[&str] = &[
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".jks",
+    ".keystore",
+    ".ppk",
+    ".kdbx",
+    ".tfvars",
+    ".tfstate",
+];
+/// Substrings of the file name (e.g. `terraform.tfstate.backup`).
+const DENY_CONTAINS: &[&str] = &[".tfstate."];
+
 /// True for paths that must never be read or surfaced. Accepts `/` and `\\`
-/// separators; file-name checks are case-insensitive.
+/// separators; matching is case-insensitive and ignores trailing dots and
+/// spaces on a component (`server.pem.`). Lexical only.
 pub fn path_denied(path: &str) -> bool {
     let norm = path.replace('\\', "/").to_lowercase();
-    let comps: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+    let comps: Vec<&str> = norm
+        .split('/')
+        .map(|s| s.trim_end_matches(['.', ' ']))
+        .filter(|s| !s.is_empty())
+        .collect();
     let Some((name, dirs)) = comps.split_last() else {
         return false;
     };
-    let secret_dir = |d: &&str| matches!(*d, ".ssh" | ".aws" | ".git");
-    if dirs.iter().any(secret_dir) || secret_dir(name) {
+    if dirs.iter().chain([name]).any(|d| DENY_DIRS.contains(d)) {
         return true;
     }
-    name.starts_with(".env")
-        || name.starts_with(".dev.vars")
-        || name.starts_with("id_rsa")
-        || name.starts_with("secrets.")
-        || (name.starts_with("credentials") && name.ends_with(".json"))
-        || name.ends_with(".pem")
-        || name.ends_with(".key")
-        || name.ends_with(".tfstate")
-        || name.contains(".tfstate.")
+    if *name == "config.json" && dirs.last() == Some(&".docker") {
+        return true;
+    }
+    DENY_NAMES.contains(name)
+        || DENY_PREFIXES.iter().any(|p| name.starts_with(p))
+        || (name.ends_with(".json") && DENY_JSON_PREFIXES.iter().any(|p| name.starts_with(p)))
+        || DENY_SUFFIXES.iter().any(|x| name.ends_with(x))
+        || DENY_CONTAINS.iter().any(|x| name.contains(x))
 }
 
 #[cfg(test)]
@@ -304,6 +397,37 @@ mod tests {
             r"proj\.ssh\known_hosts",
             "A/SERVER.PEM",
             "a/Secrets.json",
+            "a/store.p12",
+            "a/store.pfx",
+            "a/store.jks",
+            "a/app.keystore",
+            "a/putty.ppk",
+            "a/db.kdbx",
+            "a/id_dsa",
+            "a/id_ed25519",
+            "a/id_ecdsa",
+            "a/client_secret_123.json",
+            "a/token.json",
+            "a/.git-credentials",
+            "infra/prod.tfvars",
+            "infra/terraform.tfstate.backup",
+            "a/kubeconfig",
+            "a/.kube/config",
+            "a/.npmrc",
+            "a/.netrc",
+            "a/.pypirc",
+            "a/.pgpass",
+            "a/.htpasswd",
+            "a/.vault-token",
+            "a/.envrc",
+            "a/.wrangler/state/x",
+            "a/.docker/config.json",
+            "a/secrets/x.txt",
+            "a/.secrets/x.txt",
+            "a/.secrets",
+            "a/server.pem.",
+            "a/server.pem ",
+            "a/.ENV. ",
         ] {
             assert!(path_denied(p), "{p}");
         }
@@ -318,8 +442,41 @@ mod tests {
             ".gitignore",
             "docs/environment.md",
             "src/keyboard.rs",
+            "a/.docker/other.json",
+            "a/config.json",
+            "a/tokens.rs",
         ] {
             assert!(!path_denied(p), "{p}");
         }
+    }
+
+    #[test]
+    fn redacts_long_identifier_numbers() {
+        assert!(!redact("ihi 8003000000000000 x").contains("8003"));
+        assert!(!redact("ihi 8003 0000 0000 0000 x").contains("8003"));
+        assert!(!redact("ihi 8003-0000-0000-0000 x").contains("0000"));
+    }
+
+    #[test]
+    fn redacts_json_forms() {
+        let plain = redact("{\"password\":\"x1y2\",\"a\":1}");
+        assert!(!plain.contains("x1y2"), "{plain}");
+        assert!(plain.contains("\"a\":1"), "{plain}");
+        let escaped = redact("\"content\": \"{\\\"password\\\":\\\"x1y2\\\",\\\"a\\\":1}\"");
+        assert!(!escaped.contains("x1y2"), "{escaped}");
+        assert!(escaped.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn truncates_exactly_at_cap_with_multibyte_boundary() {
+        // 'é' occupies bytes 16383..16385, straddling the 16384 cap.
+        let text = format!("{}é{}", "a".repeat(16_383), "b".repeat(10));
+        let out = redact(&text);
+        assert!(std::str::from_utf8(out.as_bytes()).is_ok());
+        assert!(out.len() <= 16_384 + "…[truncated]".len());
+        assert_eq!(out, format!("{}…[truncated]", "a".repeat(16_383)));
+        // exactly at the cap: no truncation
+        let exact = "a".repeat(16_384);
+        assert_eq!(redact(&exact), exact);
     }
 }
