@@ -32,7 +32,7 @@ Adapters (behind ports): file tail, notify watcher + poll, fs plan store, clock,
 
 ### HTTP and WebSocket API
 
-All routes are served on `127.0.0.1:<port>` only. "Guard" means: `Host` is exactly `127.0.0.1:<port>` or `localhost:<port>`; `Origin` is exactly `http://127.0.0.1:<port>` or `http://localhost:<port>`; the browser token matches in constant time. No route emits CORS headers, so foreign origins fail preflight on every JSON request.
+All routes are served on `127.0.0.1:<port>` only. "Guard" means: `Host` is exactly `127.0.0.1:<port>` or `localhost:<port>`; `Origin` is exactly `http://127.0.0.1:<port>` or `http://localhost:<port>`, except that a `GET` may also carry no `Origin` (browsers omit it on same-origin GET fetches; owner ruling at T24, T10-code-3), while `PUT`, `POST` and the approve route always require the exact `Origin`; the browser token, sent in the `x-monitor-token` header on `/api` routes, matches in constant time. No route emits CORS headers, so foreign origins fail preflight on every JSON request.
 
 | Route | Guard | Purpose | Responses |
 |---|---|---|---|
@@ -42,7 +42,7 @@ All routes are served on `127.0.0.1:<port>` only. "Guard" means: `Host` is exact
 | `GET /ws` | Guard; token in `Sec-WebSocket-Protocol` (`monitor.<token>`) so it never appears in a URL | First message `snapshot`, then deltas; client frames other than ping/close close the socket; at most 8 sockets | 101, 403 |
 | `POST /hook` | Host; hook token header `x-monitor-hook-token` (a separate token, see decisions); Origin absent or exact | Ingest one hook event; can only produce Session activity events | 204, 400, 403, 413 |
 | `GET /api/docs` | Guard | List editable docs that exist, with hash | 200, 404 when no `docs/plan/` |
-| `GET /api/docs/{name}` | Guard | `{content, hash}`, exact bytes, not redacted (D-2) | 200, 403 (name not allowed), 404, 413 |
+| `GET /api/docs/{name}` | Guard | `{content, hash}`, exact bytes, not redacted (D-2) | 200, 403 (name not allowed), 404, 413, 422 `{error: "not_utf8"}` when the file is not valid UTF-8 |
 | `PUT /api/docs/{name}` | Guard; `Content-Type: application/json`; body cap 256 KiB | `{content, base_hash}` compare-and-write | 200 `{hash}`, 409 `{current_hash}`, 403, 413 |
 | `POST /api/gate/dialog` | Guard; JSON | Read plan.md, compute the ticked plan, issue the nonce bound to both hashes, return the ticked bytes (exactly what will be written and hashed) | 200 `{nonce, plan_text, hash, short_hash, ticked_line}` where `hash` is the approved hash; 409 when the gate is Hidden or Approved; 422 `{reason: "approval_line_missing" or "approval_line_duplicated"}` |
 | `POST /api/gate/approve` | Guard; JSON; `Sec-Fetch-Site: same-origin` required (defence in depth only, forgeable) | `{nonce, hash}`; writes the ticked plan.md, then the marker | 200 `{date}`, 409 `{reason: "plan_changed" or "nonce_invalid"}`, 403 |
