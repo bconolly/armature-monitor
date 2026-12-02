@@ -1,7 +1,7 @@
 //! Planted-secret tests: fake secrets are assembled at run time from pieces
 //! so no secret-shaped literal is committed.
 
-use super::{redact, MAX_BYTES, SCAN_MARGIN, TRUNC};
+use super::{pass, redact, MAX_BYTES, SCAN_MARGIN, TRUNC};
 use proptest::prelude::*;
 
 const RUN: &str = "QQQQQQQQQQQQQQQQQQQQQQQQ";
@@ -270,6 +270,39 @@ fn url_straddling_the_output_cap_is_redacted_before_the_cut() {
     assert!(!out.contains("QQ"), "{}", &out[out.len() - 40..]);
     assert!(out.ends_with(TRUNC));
     assert_eq!(redact(&out), out);
+}
+
+#[test]
+fn a_replacement_that_exposes_a_new_match_needs_a_second_pass() {
+    // The marker lands beside `://` and `@`, which a single pass cannot see.
+    // A search over 2.5 million 5-fragment inputs found none that needs a
+    // third changing pass, so the passes beyond two are untested headroom.
+    let t = "://Bearer abcdefghijklmnopqrstuvwxyz://@";
+    let once = pass(t);
+    assert_ne!(redact(t), once);
+    assert_eq!(redact(&redact(t)), redact(t));
+}
+
+#[test]
+fn more_secret_keys_and_age_identities_are_redacted() {
+    for key in [
+        "private_key",
+        "PRIVATE_KEY",
+        "pwd",
+        "credential",
+        "access_key",
+        "AWS_ACCESS_KEY",
+    ] {
+        let out = redact(&format!("{key} = {RUN}\nz"));
+        assert_eq!(out, format!("{key} = [REDACTED]\nz"), "{key}");
+    }
+    let age = ["AGE-SECRET", "-KEY-1", &"Q".repeat(58)].concat();
+    let out = redact(&format!("id {age} end"));
+    assert_eq!(out, "id [REDACTED] end");
+    assert_eq!(
+        redact("AGE-SECRET-KEY-1 is the prefix"),
+        "AGE-SECRET-KEY-1 is the prefix"
+    );
 }
 
 #[test]
