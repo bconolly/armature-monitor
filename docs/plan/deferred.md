@@ -57,8 +57,8 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T9-sec-4 | T9 | crates/monitor-core/src/ingest/extract.rs cleaned does not strip bidi and format characters such as U+202E, so a name or path can mislead in the UI; strip them or handle in the client | security-reviewer | open |
 | T10-code-1 | T10 | crates/monitor-server/src/http/bootstrap.rs:14 Entropy now lives in ports.rs; move Launch to the app layer | code-reviewer | fixed in T12 |
 | T10-code-2 | T10 | crates/monitor-server/src/http/guard.rs:33 Guard::new accepts an empty token and subtle ct_eq treats two empty slices as equal; refuse an empty token at construction and test it | code-reviewer | open |
-| T10-code-3 | T10 | crates/monitor-server/src/http/guard.rs:50 browsers send no Origin on same-origin GET fetches, so guarded GET routes need AbsentOrExact or the architecture Guard definition must allow a missing Origin on GETs | code-reviewer | planned in T24 |
-| T10-sec-1 | T10 | docs/plan/security.md row 39 stays open until the /api routes exist; T13 added the DOM textContent test and row 51 can be set to mitigated | security-reviewer | planned in T24 |
+| T10-code-3 | T10 | crates/monitor-server/src/http/guard.rs:50 browsers send no Origin on same-origin GET fetches, so guarded GET routes need AbsentOrExact or the architecture Guard definition must allow a missing Origin on GETs | code-reviewer | fixed in T24 |
+| T10-sec-1 | T10 | docs/plan/security.md row 39 stays open until the /api routes exist; T13 added the DOM textContent test and row 51 can be set to mitigated | security-reviewer | fixed in T24 |
 | T10-sec-2 | T10 | crates/monitor-server/src/http/bootstrap.rs if the launch code is burned by another process the owner sees a 403; print a restart hint or exit on a 403 after the code is burned | security-reviewer | fixed in T12 |
 | T10-sec-3 | T10 | crates/monitor-server/src/http/headers.rs consider base-uri none and form-action none in the CSP; default-src does not cover them | security-reviewer | open |
 | T10-sec-4 | T10 | crates/monitor-server/src/http/guard.rs matches_authority builds the port string on every call; store the two expected authority strings at construction | security-reviewer | open |
@@ -152,3 +152,9 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T23-sec-2 | T23 | crates/monitor-server/src/adapters/plan_store.rs path-based operations after check_dir leave a same-user directory swap window; directory-relative calls would close it | security-reviewer | open |
 | T23-sec-3 | T23 | crates/monitor-server/src/adapters/plan_store.rs a crash between temp create and rename leaves a full-content temp file in docs/plan; sweep at startup | security-reviewer | open |
 | T23-sec-4 | T23 | crates/monitor-server/src/adapters/plan_store.rs present and list read and hash up to 10 MiB to test existence; use lstat once routes poll them | security-reviewer | open |
+| T24-code-1 | T24 | crates/monitor-server/src/app/docs.rs:327 two property tests rarely reach the success branch or an allowed name; derive base from old and pick names from a small set | code-reviewer | open |
+| T24-code-2 | T24 | crates/monitor-server/src/app/boot.rs:87 plan store is built once at start so docs created later 404 until restart and an Unsafe refusal is silent; create lazily and log the reason | code-reviewer | open |
+| T24-sec-1 | T24 | docs/plan/security.md rows 49 and 53 name tests that differ from the code names get_returns_exact_bytes_unredacted and oversize_body_is_413_and_nothing_is_written | security-reviewer | open |
+| T24-sec-2 | T24 | crates/monitor-server/src/http/docs.rs Path extractor runs before the guard so a bad percent-encoding answers 400 before 403 | security-reviewer | open |
+| T24-sec-3 | T24 | crates/monitor-server/src/http/docs.rs optionally refuse Sec-Fetch-Site cross-site on GET when Origin is absent as defence in depth | security-reviewer | open |
+| T24-sec-4 | T24 | crates/monitor-server/src/http/docs.rs put_needs_a_json_content_type has dead h.clear test code | security-reviewer | open |
