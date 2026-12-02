@@ -55,3 +55,6 @@ main { max-width: 60rem; }
 #editor-diff .add { background: #58c9a830; }
 #editor-diff .del { background: #e0705a30; }
 #editor-diff div { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+#stage canvas { display: block; width: 100%; height: auto; aspect-ratio: 8 / 3; background: #0f1a24; border-radius: 6px; }
+#stage p[role=alert] { margin: 0; padding: 1rem; border: 2px solid #b3261e; border-radius: 6px; font-weight: 600; }

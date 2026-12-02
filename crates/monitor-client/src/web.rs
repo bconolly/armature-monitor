@@ -5,6 +5,7 @@ use crate::gate::{
     approve_body, parse_approve_reply, parse_dialog_reply, Gate, Input, Modal, Request, APPROVE_ID,
     BUTTON_ID, CANCEL_ID, DIALOG_ID, GATE_ID,
 };
+use crate::gpu::{self, device::WgpuRenderer, Stage, Unavailable};
 use crate::net::{protocols, Session};
 use crate::{render, Dom};
 use monitor_core::editor::is_doc;
@@ -317,12 +318,47 @@ pub fn start() {
         return;
     };
     let dom = Rc::new(WebDom { doc });
-    if connect(&dom).is_err() {
+    let stage = Rc::new(RefCell::new(Stage::<WgpuRenderer>::default()));
+    start_scene(&dom, &stage);
+    if connect(&dom, &stage).is_err() {
         status(&dom, "Could not open the connection.");
     }
 }
 
-fn connect(dom: &Rc<WebDom>) -> Result<(), JsValue> {
+/// Makes the canvas only when the browser has WebGPU; otherwise the page shows the banner and no
+/// canvas exists. Runs in the background: the roster and the rest work either way.
+fn start_scene(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) {
+    let Some(host) = dom.by_id("stage") else {
+        return;
+    };
+    if !gpu::device::navigator_gpu_present() {
+        gpu::show_unavailable(&**dom, &host, Unavailable::NoWebGpu);
+        return;
+    }
+    let canvas = dom
+        .create("canvas")
+        .dyn_into::<web_sys::HtmlCanvasElement>()
+        .ok();
+    let Some(canvas) = canvas else {
+        gpu::show_unavailable(&**dom, &host, Unavailable::NoDevice);
+        return;
+    };
+    canvas.set_width(gpu::CANVAS_W);
+    canvas.set_height(gpu::CANVAS_H);
+    let (dom, stage) = (dom.clone(), stage.clone());
+    wasm_bindgen_futures::spawn_local(async move {
+        match WgpuRenderer::init(canvas.clone()).await {
+            Ok(renderer) => {
+                dom.set_attr(&canvas, "aria-hidden", "true");
+                dom.append(&host, canvas.into());
+                stage.borrow_mut().attach(renderer);
+            }
+            Err(why) => gpu::show_unavailable(&*dom, &host, why),
+        }
+    });
+}
+
+fn connect(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) -> Result<(), JsValue> {
     let token = token(&dom.doc);
     if token.is_empty() {
         status(
@@ -370,6 +406,7 @@ fn connect(dom: &Rc<WebDom>) -> Result<(), JsValue> {
     ws.set_onopen(Some(on_open.as_ref().unchecked_ref()));
     let on_message = {
         let dom = dom.clone();
+        let stage = stage.clone();
         Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
             let Some(text) = ev.data().as_string() else {
                 return;
@@ -379,6 +416,7 @@ fn connect(dom: &Rc<WebDom>) -> Result<(), JsValue> {
                 Ok(true) => {
                     if let Some(snap) = s.snapshot() {
                         render(&*dom, snap, &code_panel);
+                        stage.borrow_mut().set_specs(gpu::crab_specs(snap));
                         dispatch(&gate_page, Input::State(snap.gate));
                         let now = snap.gate;
                         if last.replace(Some(now)) != Some(now)
