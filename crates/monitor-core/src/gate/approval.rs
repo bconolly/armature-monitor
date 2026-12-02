@@ -16,7 +16,10 @@ pub enum Step {
     PlanUnchanged,
     MarkerWritten,
     Done,
+    /// A step failed; the nonce is still live and must be consumed next.
     Failed(Failure),
+    /// The nonce is consumed after a failure, so a retry needs a fresh dialog.
+    FailedConsumed(Failure),
 }
 
 /// What the store reported for the step that just ran.
@@ -49,6 +52,7 @@ impl Step {
             (S::PlanTicked | S::PlanUnchanged, O::MarkerWritten) => Ok(S::MarkerWritten),
             (S::MarkerWritten, O::NonceConsumed) => Ok(S::Done),
             (S::Validated | S::PlanTicked | S::PlanUnchanged, O::Failed(f)) => Ok(S::Failed(f)),
+            (S::Failed(f), O::NonceConsumed) => Ok(S::FailedConsumed(f)),
             _ => Err(IllegalTransition {
                 from: self,
                 outcome,
@@ -57,7 +61,7 @@ impl Step {
     }
 
     pub fn is_terminal(self) -> bool {
-        matches!(self, Step::Done | Step::Failed(_))
+        matches!(self, Step::Done | Step::FailedConsumed(_))
     }
 
     /// True once the marker has been written, the only point from which Approved is allowed.
@@ -75,13 +79,14 @@ mod tests {
     use crate::gate::tick::{approval_line_ticked, tick_plan_approved};
     use proptest::prelude::*;
 
-    const STEPS: [Step; 6] = [
+    const STEPS: [Step; 7] = [
         Step::Validated,
         Step::PlanTicked,
         Step::PlanUnchanged,
         Step::MarkerWritten,
         Step::Done,
         Step::Failed(Failure::Refused),
+        Step::FailedConsumed(Failure::Refused),
     ];
     const OUTCOMES: [Outcome; 6] = [
         Outcome::Ticked,
@@ -102,6 +107,20 @@ mod tests {
         };
         assert_eq!(run(Outcome::Ticked), Ok(Step::Done));
         assert_eq!(run(Outcome::AlreadyTicked), Ok(Step::Done));
+    }
+
+    #[test]
+    fn every_failure_ends_with_the_nonce_consumed() {
+        for f in [Failure::Refused, Failure::PlanWrite, Failure::MarkerWrite] {
+            for s in [Step::Validated, Step::PlanTicked, Step::PlanUnchanged] {
+                let failed = s.apply(Outcome::Failed(f)).unwrap();
+                assert!(!failed.is_terminal());
+                assert_eq!(
+                    failed.apply(Outcome::NonceConsumed),
+                    Ok(Step::FailedConsumed(f))
+                );
+            }
+        }
     }
 
     #[test]
@@ -139,7 +158,10 @@ mod tests {
                             Step::PlanTicked | Step::PlanUnchanged,
                             Outcome::MarkerWritten
                         )
-                        | (Step::MarkerWritten, Outcome::NonceConsumed)
+                        | (
+                            Step::MarkerWritten | Step::Failed(_),
+                            Outcome::NonceConsumed
+                        )
                         | (
                             Step::Validated | Step::PlanTicked | Step::PlanUnchanged,
                             Outcome::Failed(_)
@@ -194,8 +216,12 @@ mod tests {
                         Failure::MarkerWrite,
                         Failure::MarkerWrite,
                     ][action];
-                    // The nonce is consumed whatever happens, so action 2 cannot fail.
-                    return step.apply(Outcome::Failed(f)).unwrap_or(step);
+                    // Consumption is infallible, so action 2 cannot fail. A failure still
+                    // consumes the nonce: a retry needs a fresh dialog.
+                    return step
+                        .apply(Outcome::Failed(f))
+                        .and_then(|s| s.apply(Outcome::NonceConsumed))
+                        .expect("failure then consume is legal");
                 }
                 _ => {}
             }
@@ -276,6 +302,9 @@ mod tests {
             if approved(s.gate()) {
                 prop_assert!(s.marker_written);
             }
+            if matches!(f, Fault::Fail(_)) {
+                prop_assert!(matches!(step, Step::FailedConsumed(_)));
+            }
             if matches!(f, Fault::None) {
                 prop_assert_eq!(step, Step::Done);
                 prop_assert!(approved(s.gate()));
@@ -287,7 +316,7 @@ mod tests {
             let step = run(&mut s, f);
             let plan_written = matches!(f, Fault::Crash(n) if n >= 1) || matches!(f, Fault::Fail(1));
             if plan_written && !s.marker_written {
-                prop_assert!(!step.is_terminal() || matches!(step, Step::Failed(_)));
+                prop_assert!(!step.is_terminal() || matches!(step, Step::FailedConsumed(_)));
                 // D-8 option b: a ticked line without a matching marker is never Review and approve.
                 prop_assert_eq!(s.gate(), GateState::PlanChanged);
             }
