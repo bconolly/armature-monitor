@@ -6,3 +6,10 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 
 | id | task | finding | reviewer | status |
 |----|------|---------|----------|--------|
+| T3-sec-1 | T3 | crates/monitor-server/src/redact.rs:23 redact() does not cover PEM private key blocks | carry-over from pre-Armature self-review, not an Armature reviewer | planned in T6 |
+| T3-sec-2 | T3 | crates/monitor-server/src/redact.rs:23 redact() does not cover JWT, Stripe and Slack token shapes | carry-over from pre-Armature self-review, not an Armature reviewer | planned in T7 |
+| T3-sec-3 | T3 | crates/monitor-server/src/redact.rs:23 redact() does not cover URL userinfo (user:pass@host) | carry-over from pre-Armature self-review, not an Armature reviewer | planned in T6 |
+| T3-sec-4 | T3 | crates/monitor-server/src/redact.rs:23 redact() does not cover Authorization: Basic or x-api-key headers | carry-over from pre-Armature self-review, not an Armature reviewer | planned in T7 |
+| T3-sec-5 | T3 | crates/monitor-server/src/redact.rs:23 redact() does not cover next-line YAML values after a secret key | carry-over from pre-Armature self-review, not an Armature reviewer | planned in T6 |
+| T3-sec-6 | T3 | crates/monitor-server/src/redact.rs:24 collects the whole input into Vec<char>, so callers must bound reads before redact | carry-over from pre-Armature self-review, not an Armature reviewer | planned in T6 |
+| T3-sec-7 | T3 | redact must run on raw text before JSON serialisation, never on serialised output (ingest contract) | carry-over from pre-Armature self-review, not an Armature reviewer | planned in T9 |
