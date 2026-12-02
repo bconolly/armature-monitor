@@ -1,5 +1,6 @@
 //! Plan gate domain: blob hash, approval marker, gate state and nonce lifecycle. Pure, no IO.
 
+pub mod approval;
 pub mod hash;
 pub mod marker;
 pub mod nonce;
