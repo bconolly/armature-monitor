@@ -28,12 +28,12 @@ pub trait Dom {
 }
 
 /// Redraw every panel from the snapshot. A missing container is skipped.
-pub fn render<D: Dom>(dom: &D, snap: &Snapshot) {
+pub fn render<D: Dom>(dom: &D, snap: &Snapshot, code: &code::CodePanel) {
     if let Some(list) = dom.by_id(roster::LIST_ID) {
         roster::render(dom, &list, &roster::rows(snap));
     }
     if let Some(panel) = dom.by_id(code::PANEL_ID) {
-        code::render(dom, &panel, &monitor_core::code_view::build(snap));
+        code.draw(dom, &panel, &monitor_core::code_view::build(snap));
     }
     if let Some(container) = dom.by_id(lane::LANE_ID) {
         lane::render(dom, &container, &snap.lane);
@@ -70,7 +70,7 @@ mod tests {
             ts_ms: 0,
         }));
         let dom = FakeDom::with_containers();
-        render(&dom, &snap);
+        render(&dom, &snap, &code::CodePanel::default());
         let tags = dom.tags();
         assert!(
             tags.iter()
@@ -107,7 +107,7 @@ mod tests {
             fn append(&self, _: &(), _: ()) {}
             fn clear(&self, _: &()) {}
         }
-        render(&Empty, &Snapshot::default());
+        render(&Empty, &Snapshot::default(), &code::CodePanel::default());
     }
 
     #[test]

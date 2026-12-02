@@ -89,6 +89,7 @@ fn connect(dom: &Rc<WebDom>) -> Result<(), JsValue> {
     status(dom, "Connecting...");
 
     let session = Rc::new(RefCell::new(Session::default()));
+    let code_panel = crate::code::CodePanel::default();
     let on_open = {
         let dom = dom.clone();
         Closure::<dyn FnMut()>::new(move || status(&dom, "Connected."))
@@ -104,7 +105,7 @@ fn connect(dom: &Rc<WebDom>) -> Result<(), JsValue> {
             match s.apply_text(&text) {
                 Ok(true) => {
                     if let Some(snap) = s.snapshot() {
-                        render(&*dom, snap);
+                        render(&*dom, snap, &code_panel);
                     }
                     status(&dom, "Connected.");
                 }

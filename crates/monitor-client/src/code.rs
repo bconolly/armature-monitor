@@ -6,6 +6,7 @@ use crate::Dom;
 use monitor_core::code_view::{CodeView, Row, Tab};
 use monitor_core::diff::DiffKind;
 use monitor_core::palette::TokenKind;
+use std::cell::RefCell;
 
 pub const PANEL_ID: &str = "code";
 
@@ -20,9 +21,10 @@ fn token_class(k: TokenKind) -> &'static str {
     }
 }
 
-fn row_class(r: &Row) -> &'static str {
+fn row_class(r: &Row, typing: bool) -> &'static str {
     match r.kind {
-        DiffKind::Added => "ln add typing",
+        DiffKind::Added if typing => "ln add typing",
+        DiffKind::Added => "ln add",
         DiffKind::Removed => "ln del",
         DiffKind::Context => "ln",
     }
@@ -55,9 +57,9 @@ fn render_tab<D: Dom>(dom: &D, tab: &Tab) -> D::Node {
     b
 }
 
-fn render_row<D: Dom>(dom: &D, r: &Row) -> D::Node {
+fn render_row<D: Dom>(dom: &D, r: &Row, typing: bool) -> D::Node {
     let line = dom.create("div");
-    dom.set_attr(&line, "class", row_class(r));
+    dom.set_attr(&line, "class", row_class(r, typing));
     dom.append(&line, with_text(dom, "i", &r.no));
     dom.append(&line, with_text(dom, "s", r.sign));
     for s in &r.spans {
@@ -68,7 +70,27 @@ fn render_row<D: Dom>(dom: &D, r: &Row) -> D::Node {
     line
 }
 
-pub fn render<D: Dom>(dom: &D, panel: &D::Node, view: &CodeView) {
+/// Remembers the last drawn view so a redraw that changes nothing is skipped
+/// (the 1 s tick would otherwise reset scroll and focus and replay the
+/// typing-in animation) and only rows that are new get the animation.
+#[derive(Default)]
+pub struct CodePanel {
+    last: RefCell<Option<CodeView>>,
+}
+
+impl CodePanel {
+    pub fn draw<D: Dom>(&self, dom: &D, panel: &D::Node, view: &CodeView) {
+        let mut last = self.last.borrow_mut();
+        if last.as_ref() == Some(view) {
+            return;
+        }
+        render(dom, panel, view, last.as_ref());
+        *last = Some(view.clone());
+    }
+}
+
+/// Draw `view`; added rows animate unless `prev` already showed the same row.
+pub fn render<D: Dom>(dom: &D, panel: &D::Node, view: &CodeView, prev: Option<&CodeView>) {
     dom.clear(panel);
     if view.tabs.is_empty() {
         return;
@@ -83,7 +105,8 @@ pub fn render<D: Dom>(dom: &D, panel: &D::Node, view: &CodeView) {
     dom.set_attr(&pane, "role", "tabpanel");
     dom.set_attr(&pane, "class", "code");
     for r in &view.rows {
-        dom.append(&pane, render_row(dom, r));
+        let typing = prev.is_none_or(|p| !p.rows.contains(r));
+        dom.append(&pane, render_row(dom, r, typing));
     }
     if view.more > 0 {
         let more = with_text(dom, "div", &format!("... {} more lines", view.more));
@@ -113,7 +136,7 @@ mod tests {
 
     fn drawn(s: &Snapshot) -> FakeDom {
         let dom = FakeDom::with_containers();
-        render(&dom, &1, &build(s));
+        render(&dom, &1, &build(s), None);
         dom
     }
 
@@ -196,8 +219,38 @@ mod tests {
         assert!(dom.children_of(1).is_empty());
         s.apply(&edit("1", "a.rs", None, "", "x"));
         let dom = FakeDom::with_containers();
-        render(&dom, &1, &build(&s));
-        render(&dom, &1, &build(&s));
+        render(&dom, &1, &build(&s), None);
+        render(&dom, &1, &build(&s), None);
         assert_eq!(dom.children_of(1).len(), 2);
+    }
+
+    fn typing_rows(dom: &FakeDom) -> usize {
+        (0..dom.nodes.borrow().len())
+            .filter(|i| {
+                dom.attr_of(*i, "class")
+                    .is_some_and(|c| c.contains("typing"))
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_tick_redraw_does_not_replay_typing_and_only_new_rows_animate() {
+        let mut s = Snapshot::default();
+        s.apply(&edit("1", "a.rs", None, "", "one"));
+        let (dom, panel) = (FakeDom::with_containers(), CodePanel::default());
+        panel.draw(&dom, &1, &build(&s));
+        assert_eq!(typing_rows(&dom), 1, "first draw animates");
+        let nodes = dom.nodes.borrow().len();
+        s.apply(&Event::Tick { now_ms: 1_000 });
+        panel.draw(&dom, &1, &build(&s));
+        assert_eq!(
+            dom.nodes.borrow().len(),
+            nodes,
+            "unchanged view is not redrawn"
+        );
+        s.apply(&edit("2", "a.rs", None, "one", "one\ntwo"));
+        panel.draw(&dom, &1, &build(&s));
+        // Only the new line animates; "one" is context now.
+        assert_eq!(typing_rows(&dom), 2);
     }
 }

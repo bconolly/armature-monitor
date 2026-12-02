@@ -266,6 +266,13 @@ impl View {
             .iter()
             .map(|t| t.path.clone())
             .collect();
+        out.extend(
+            code_view::build(snap)
+                .tabs
+                .iter()
+                .filter_map(|t| t.chip.as_ref())
+                .map(|c| format!("{}: writing", c.agent)),
+        );
         for e in &snap.recent_edits {
             let rows = code_view::view_of(snap, &e.path).rows;
             out.extend(rows.iter().map(|r| {
