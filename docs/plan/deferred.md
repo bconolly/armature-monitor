@@ -195,3 +195,6 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T29-sec-2 | T29 | T35 harness takes extra Chrome launch flags from a fixed allow-list in test code not from environment input and enable-unsafe-webgpu stays out of user-facing docs | security-reviewer | planned in T35 |
 | T29-sec-3 | T29 | the client must not send or log requestAdapter info vendor and arch | security-reviewer | planned in T32 |
 | T29-sec-4 | T29 | if T32 adopts wasm-opt or binaryen it needs the dependency check and an SBOM entry | security-reviewer | planned in T32 |
+| T30-code-1 | T30 | crates/monitor-core/src/persona.rs:182 the totality proptest cannot fail on unknown names getting the generic persona; assert against a reference key | code-reviewer | open |
+| T30-code-2 | T30 | crates/monitor-core/src/persona.rs:188 the separator and case proptest is a 7-value loop that never tries underscores or mixed case; generate variations | code-reviewer | open |
+| T30-sec-1 | T30 | crates/monitor-core/src/persona.rs the doc comment says hyphens are treated alike but they pass through unchanged and non-ASCII lookalikes fall back to generic; align the comment | security-reviewer | open |
