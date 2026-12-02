@@ -26,7 +26,7 @@ fn error(status: u16, code: &str) -> Reply {
 
 /// One status per store failure. Bodies carry a short code, never a path or an
 /// OS message.
-fn from_store_error(e: &StoreError) -> Reply {
+pub(crate) fn from_store_error(e: &StoreError) -> Reply {
     match e {
         StoreError::NameNotAllowed => error(403, "name_not_allowed"),
         StoreError::Unsafe => error(403, "unsafe_path"),
