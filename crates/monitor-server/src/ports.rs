@@ -34,3 +34,40 @@ pub trait TranscriptSource: Send {
     /// At most [`MAX_POLL_BYTES`]. A missing file is an empty chunk, not an error.
     fn poll(&mut self) -> io::Result<Chunk>;
 }
+
+#[cfg(test)]
+pub mod fake {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    /// A transcript the test appends to; each `poll` returns what was pushed since.
+    #[derive(Clone, Default)]
+    pub struct MemSource(Arc<Mutex<VecDeque<Chunk>>>);
+
+    impl MemSource {
+        pub fn push(&self, bytes: &[u8]) {
+            self.queue().push_back(Chunk {
+                bytes: bytes.to_vec(),
+                rotated: false,
+            });
+        }
+
+        pub fn rotate(&self, bytes: &[u8]) {
+            self.queue().push_back(Chunk {
+                bytes: bytes.to_vec(),
+                rotated: true,
+            });
+        }
+
+        fn queue(&self) -> std::sync::MutexGuard<'_, VecDeque<Chunk>> {
+            self.0.lock().unwrap()
+        }
+    }
+
+    impl TranscriptSource for MemSource {
+        fn poll(&mut self) -> io::Result<Chunk> {
+            Ok(self.queue().pop_front().unwrap_or_default())
+        }
+    }
+}
