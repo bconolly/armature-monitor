@@ -535,6 +535,16 @@ mod tests {
             }
 
             #[test]
+            fn bound_input_cuts_only_past_the_limit_on_a_char_boundary(s in ".{20000,21000}") {
+                let (b, cut) = bound_input(&s);
+                prop_assert!(b.len() <= MAX_BYTES + SCAN_MARGIN);
+                prop_assert_eq!(cut, s.len() > MAX_BYTES + SCAN_MARGIN);
+                prop_assert!(s.starts_with(b));
+                // The margin itself is pinned: a cut keeps nearly all of 20 KiB.
+                prop_assert!(!cut || b.len() >= 20 * 1024 - 3);
+            }
+
+            #[test]
             fn never_panics(s in prop_oneof![any::<String>(), spicy()]) {
                 let _ = redact(&s);
             }

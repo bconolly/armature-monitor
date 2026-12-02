@@ -259,6 +259,20 @@ fn yaml_plain_multi_line_next_line_value_is_redacted() {
 }
 
 #[test]
+fn url_straddling_the_output_cap_is_redacted_before_the_cut() {
+    // The password starts 6 bytes before the cap; only the scan margin lets
+    // the scan see the `@` that proves it is userinfo.
+    let t = format!(
+        "{}https://fake:{RUN}@example.invalid/path",
+        "a".repeat(16_365)
+    );
+    let out = redact(&t);
+    assert!(!out.contains("QQ"), "{}", &out[out.len() - 40..]);
+    assert!(out.ends_with(TRUNC));
+    assert_eq!(redact(&out), out);
+}
+
+#[test]
 fn input_is_bounded_before_the_scan() {
     let big = format!("{}{}", "a".repeat(MAX_BYTES + SCAN_MARGIN + 10), pem());
     let out = redact(&big);
