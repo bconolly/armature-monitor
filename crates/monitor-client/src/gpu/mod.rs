@@ -1,6 +1,8 @@
 //! The crab scene's drawing port. `Renderer` is what the page calls each time the state
 //! changes; the real adapter (WebGPU through wgpu) is wasm only, a recording fake serves tests.
 
+pub mod accessory;
+pub mod anim;
 pub mod crab;
 #[cfg(target_arch = "wasm32")]
 pub mod device;
