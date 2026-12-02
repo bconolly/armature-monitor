@@ -112,5 +112,9 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T16-code-4 | T16 | crates/monitor-core/src/plan.rs:39 any earlier table row with a cell named id can be taken as the header so the real task table is skipped; accept a header only when it opens a table | code-reviewer | open |
 | T16-sec-1 | T16 | crates/monitor-core/src/plan.rs:127 bidi and invisible format characters (Cf) pass through names; drop them (same as T9-sec-4) or isolate fields in the UI | security-reviewer | open |
 | T16-sec-2 | T16 | crates/monitor-core/src/plan.rs the id charset keeps dots so a bare dot-dot id is valid; any consumer that builds paths from ids must reject it | security-reviewer | open |
-| T16-sec-3 | T16 | crates/monitor-core/src/plan.rs parse_plan has no total input size cap; the plan.md reader adapter must cap bytes and refuse symlinks (T17) | security-reviewer | planned in T17 |
+| T16-sec-3 | T16 | crates/monitor-core/src/plan.rs parse_plan has no total input size cap; the plan.md reader adapter must cap bytes and refuse symlinks (T17) | security-reviewer | fixed in T17 |
 | T16-sec-4 | T16 | crates/monitor-core/src/plan.rs the first table with an id column wins so an earlier table can shadow the task table; display only | security-reviewer | open |
+| T17-code-1 | T17 | crates/monitor-server/src/adapters/watch.rs:45 symlink check then open can be raced; open with O_NOFOLLOW and check is_file on the handle | code-reviewer | open |
+| T17-sec-1 | T17 | crates/monitor-server/src/adapters/watch.rs read_capped opens without O_NOFOLLOW or O_NONBLOCK so a swapped FIFO blocks the plan feed; add both flags | security-reviewer | open |
+| T17-sec-2 | T17 | crates/monitor-server/src/app/plan.rs PlanFeed::step does blocking filesystem calls inside a tokio task; move changed and read into spawn_blocking, same for the progress reader | security-reviewer | open |
+| T17-sec-3 | T17 | crates/monitor-server/src/adapters/watch.rs only the file itself is checked for links, a symlinked docs or docs/plan directory is followed; consistent with the trust model | security-reviewer | open |
