@@ -1,4 +1,4 @@
-# S1 DOM text, headless Chrome, replayed fake session (2026-12-02T11:16:55Z)
+# S1 DOM text, headless Chrome, replayed fake session (2026-12-02T11:30:55Z)
 # The launch URL and token are not recorded.
  Armature Monitor 
  Armature Monitor 
@@ -10,7 +10,8 @@
 fn parse() { todo!() } 
 ok   roster lists the developer
 ok   roster lists the code-reviewer
-ok   agents are asleep after the window
+ok   the developer is asleep after the window
+ok   the code-reviewer is asleep after the window
 ok   the edit shows its file
 ok   the secret is shown as [REDACTED]
 ok   the planted secret is absent

@@ -34,7 +34,8 @@ mkdir -p "$work/app" "$work/home"
 start_server() {
   ./target/release/armature-monitor --project "$work/app" --claude-home "$work/home" \
     --active-window "$window" >"$work/out" 2>"$work/err" &
-  pids+=("$!")
+  server_pid=$!
+  pids+=("$server_pid")
   for _ in $(seq 1 50); do
     url="$(grep -o 'http://[^ ]*' "$work/out" 2>/dev/null | head -1 || true)"
     [ -n "$url" ] && return 0
@@ -84,8 +85,17 @@ fi
 wait "$replay_pid"
 sleep "$((window + 2))"
 mkdir -p "$(dirname "$proof")"
-"$chrome" --headless=new --disable-gpu --no-first-run --user-data-dir="$work/chrome" \
-  --virtual-time-budget=8000 --dump-dom "$url" >"$work/dom.html" 2>/dev/null
+# Headless Chrome sometimes dumps before the socket has delivered the snapshot
+# ("Connecting..."), so try up to five times. Each try needs a fresh launch
+# code, hence a fresh server on the same finished session.
+for attempt in 1 2 3 4 5; do
+  "$chrome" --headless=new --disable-gpu --no-first-run --user-data-dir="$work/chrome$attempt" \
+    --virtual-time-budget=8000 --dump-dom "$url" >"$work/dom.html" 2>/dev/null || true
+  if grep -q 'asleep' "$work/dom.html"; then break; fi
+  echo "attempt $attempt: page had not connected, retrying" >&2
+  kill "$server_pid" 2>/dev/null || true
+  start_server
+done
 text="$(sed -e 's/<[^>]*>/ /g' "$work/dom.html" | tr -s ' \n' | grep -v '^ *$' || true)"
 
 fail=0
@@ -101,7 +111,8 @@ check() { # description, grep -F needle, expected presence
 {
   check "roster lists the developer" "developer" yes
   check "roster lists the code-reviewer" "code-reviewer" yes
-  check "agents are asleep after the window" "asleep" yes
+  check "the developer is asleep after the window" "developer asleep" yes
+  check "the code-reviewer is asleep after the window" "code-reviewer asleep" yes
   check "the edit shows its file" "src/parser.rs" yes
   check "the secret is shown as [REDACTED]" "[REDACTED]" yes
   check "the planted secret is absent" "$secret" no

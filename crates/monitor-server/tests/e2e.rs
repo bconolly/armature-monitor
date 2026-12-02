@@ -340,8 +340,15 @@ async fn a_replayed_fixture_session_shows_its_agents_asleep_and_leaks_no_secret(
     let rig = Rig::start(&fixture);
     let mut v = rig.watch().await;
     // The fixture is stamped long ago, so replaying it never wakes anyone.
-    assert!(v.until(|s| s.recent_edits.len() >= 4).await);
-    assert!(v.until(|s| s.activity.len() >= 2).await);
+    // Wait for the last line of the fixture to be applied (the final main-agent
+    // record), so every planted-secret line, the Bash result and the denied
+    // edit included, has been read and redacted before anything is checked.
+    let last = |s: &Snapshot| {
+        s.activity.iter().any(|a| {
+            a.name == "main" && a.last_ms.map(iso).as_deref() == Some("2026-01-01T10:00:22.000Z")
+        }) && s.recent_edits.iter().any(|e| e.id == "toolu_denied")
+    };
+    assert!(v.until(last).await);
     let shown = v.code_text();
     assert!(shown.contains("src/parser.rs by developer"), "{shown}");
     assert!(shown.contains("[REDACTED]"), "{shown}");
