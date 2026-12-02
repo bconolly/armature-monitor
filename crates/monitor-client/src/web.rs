@@ -400,6 +400,7 @@ fn connect(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) -> Result
     let last = std::cell::Cell::new(None);
     let session = Rc::new(RefCell::new(Session::default()));
     let code_panel = crate::code::CodePanel::default();
+    let announcer = RefCell::new(monitor_core::announce::Announcer::default());
     let on_open = {
         let dom = dom.clone();
         Closure::<dyn FnMut()>::new(move || status(&dom, "Connected."))
@@ -417,6 +418,15 @@ fn connect(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) -> Result
                 Ok(true) => {
                     if let Some(snap) = s.snapshot() {
                         render(&*dom, snap, &code_panel);
+                        if let Some(region) = dom.by_id(crate::roster::LIVE_ID) {
+                            let rows = crate::roster::rows(snap);
+                            crate::roster::announce(
+                                &*dom,
+                                &region,
+                                &mut announcer.borrow_mut(),
+                                &rows,
+                            );
+                        }
                         gpu::device::update(&stage, gpu::crab_specs(snap));
                         dispatch(&gate_page, Input::State(snap.gate));
                         let now = snap.gate;

@@ -2,6 +2,7 @@
 
 mod activity;
 pub mod anim;
+pub mod announce;
 pub mod code_view;
 pub mod contrast;
 pub mod diff;

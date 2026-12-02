@@ -279,3 +279,44 @@ async fn tasks_and_code_together_with_two_agents_leave_proof() {
     assert_eq!(&std::fs::read(&png).unwrap()[1..4], b"PNG");
     assert_no_console_errors(&mut page).await;
 }
+
+#[tokio::test]
+async fn roster_labels_and_the_polite_live_region_announce_a_state_change_once() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start();
+    let mut page = browser.open(&rig.launch_url()).await;
+    page.wait_for_text("Connected").await;
+    // The live region is polite, present from load and silent until an agent changes state.
+    let region = page
+        .eval("(() => { const r = document.getElementById('announcer'); return [r.getAttribute('aria-live'), r.children.length]; })()")
+        .await;
+    assert_eq!(region, json!(["polite", 0]));
+    rig.append_text("building");
+    page.wait_for_js("document.querySelectorAll('#announcer p').length === 1")
+        .await;
+    let said = page
+        .eval("[...document.querySelectorAll('#announcer p')].map(p => p.innerText)")
+        .await;
+    let said = said[0].as_str().unwrap().to_owned();
+    assert!(said.ends_with("started working"), "{said}");
+    // Each agent has a text label in the roster, and the canvas (when there is one) is hidden
+    // from assistive technology so nothing is read twice.
+    let labels = page
+        .eval("[...document.querySelectorAll('#roster li')].map(li => li.innerText)")
+        .await;
+    let first = labels[0].as_str().unwrap().to_lowercase();
+    assert!(first.contains("working"), "{labels}");
+    let canvas = page
+        .eval("[...document.querySelectorAll('#stage canvas')].every(c => c.getAttribute('aria-hidden') === 'true' && c.tabIndex < 0)")
+        .await;
+    assert_eq!(canvas, json!(true));
+    // The same state again adds nothing.
+    rig.append_text("still building");
+    // Nothing on the page shows this line, so give the update time to arrive and be ignored.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let count = page
+        .eval("document.querySelectorAll('#announcer p').length")
+        .await;
+    assert_eq!(count, json!(1));
+    assert_no_console_errors(&mut page).await;
+}

@@ -17,10 +17,10 @@ pub struct FakeDom {
 }
 
 impl FakeDom {
-    /// A dom holding the three containers the client draws into.
+    /// A dom holding the four containers the client draws into.
     pub fn with_containers() -> Self {
         let d = Self::default();
-        for tag in ["ul", "div", "div"] {
+        for tag in ["ul", "div", "div", "div"] {
             d.create(tag);
         }
         d
@@ -56,6 +56,7 @@ impl Dom for FakeDom {
             crate::roster::LIST_ID => Some(0),
             crate::code::PANEL_ID => Some(1),
             crate::lane::LANE_ID => Some(2),
+            crate::roster::LIVE_ID => Some(3),
             _ => None,
         }
     }

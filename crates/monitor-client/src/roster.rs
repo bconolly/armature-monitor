@@ -1,9 +1,13 @@
 //! The agent roster: one row per agent with its state as real text.
 
 use crate::Dom;
+use monitor_core::announce::{Announcer, Entry, State};
 use monitor_core::{Activity, AgentStatus, Snapshot};
 
 pub const LIST_ID: &str = "roster";
+/// The polite live region. The list above is the per-agent label (name, state
+/// and role line as text); this region carries only changes.
+pub const LIVE_ID: &str = "announcer";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -54,6 +58,35 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
             detail: None,
         });
     known.chain(seen).collect()
+}
+
+fn announce_state(text: &str) -> State {
+    match text {
+        "working" => State::Working,
+        "reviewing" => State::Reviewing,
+        "done" => State::Done,
+        _ => State::Asleep,
+    }
+}
+
+/// Announces state changes in `region`, one child per line. The region is
+/// left untouched when nothing changed, so an unchanged snapshot is silent.
+pub fn announce<D: Dom>(dom: &D, region: &D::Node, announcer: &mut Announcer, rows: &[Row]) {
+    let entries: Vec<Entry> = rows
+        .iter()
+        .map(|r| Entry {
+            name: r.name.clone(),
+            state: announce_state(r.state),
+        })
+        .collect();
+    let lines = announcer.observe(&entries);
+    if lines.is_empty() {
+        return;
+    }
+    dom.clear(region);
+    for l in &lines {
+        text_child(dom, region, "p", l);
+    }
 }
 
 fn text_child<D: Dom>(dom: &D, parent: &D::Node, tag: &str, text: &str) {
@@ -166,6 +199,32 @@ mod tests {
             ]
         );
         assert!(r.iter().all(|x| x.detail.is_none()));
+    }
+
+    fn row(name: &str, state: &'static str) -> Row {
+        Row {
+            name: name.into(),
+            state,
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn the_live_region_changes_only_on_a_state_change_and_as_text() {
+        let dom = FakeDom::with_containers();
+        let region = dom.by_id(LIVE_ID).unwrap();
+        let mut a = Announcer::default();
+        announce(&dom, &region, &mut a, &[row("<b>dev</b>", "asleep")]);
+        assert!(dom.children_of(region).is_empty(), "baseline is silent");
+        announce(&dom, &region, &mut a, &[row("<b>dev</b>", "working")]);
+        let kids = dom.children_of(region);
+        assert_eq!(kids.len(), 1);
+        assert_eq!(dom.texts()[kids[0]], "<b>dev</b> started working");
+        let before = dom.nodes.borrow().len();
+        announce(&dom, &region, &mut a, &[row("<b>dev</b>", "working")]);
+        assert_eq!(dom.nodes.borrow().len(), before, "same state, no new nodes");
+        assert_eq!(dom.children_of(region).len(), 1, "old line kept");
+        assert!(dom.tags().iter().all(|t| t != "script" && t != "b"));
     }
 
     #[test]
