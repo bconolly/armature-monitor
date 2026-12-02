@@ -102,8 +102,9 @@ fn connect(dom: &Rc<WebDom>) -> Result<(), JsValue> {
                     if let Some(snap) = s.snapshot() {
                         render(&*dom, snap);
                     }
+                    status(&dom, "Connected.");
                 }
-                Ok(false) => {}
+                Ok(false) => status(&dom, "Connected."),
                 Err(_) => status(&dom, "Ignored a frame the client could not read."),
             }
         })
