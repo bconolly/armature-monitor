@@ -21,6 +21,6 @@ wasm-bindgen = "=0.2.129"
 js-sys = "=0.3.106"
 web-sys = { version = "=0.3.106", features = [
     "CloseEvent", "Document", "Element", "Event", "EventTarget", "HtmlButtonElement",
-    "HtmlDialogElement", "HtmlElement", "Location", "MessageEvent", "Window", "WebSocket",
+    "HtmlDialogElement", "HtmlElement", "HtmlTextAreaElement", "Location", "MessageEvent", "Window", "WebSocket",
     "XmlHttpRequest",
 ] }

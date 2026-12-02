@@ -1,17 +1,19 @@
 //! Browser glue: the real DOM and the real WebSocket behind the pure logic.
 
+use crate::editor::{self, EditorUi, Form};
 use crate::gate::{
     approve_body, parse_approve_reply, parse_dialog_reply, Gate, Input, Modal, Request, APPROVE_ID,
     BUTTON_ID, CANCEL_ID, DIALOG_ID, GATE_ID,
 };
 use crate::net::{protocols, Session};
 use crate::{render, Dom};
+use monitor_core::editor::is_doc;
 use std::cell::RefCell;
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use web_sys::{
-    Document, Element, Event, HtmlButtonElement, HtmlDialogElement, HtmlElement, MessageEvent,
-    WebSocket, XmlHttpRequest,
+    Document, Element, Event, HtmlButtonElement, HtmlDialogElement, HtmlElement,
+    HtmlTextAreaElement, MessageEvent, WebSocket, XmlHttpRequest,
 };
 
 struct WebDom {
@@ -74,6 +76,22 @@ impl Modal for WebDom {
     }
 }
 
+impl Form for WebDom {
+    fn set_value(&self, node: &Element, value: &str) {
+        if let Some(t) = node.dyn_ref::<HtmlTextAreaElement>() {
+            t.set_value(value);
+        }
+    }
+
+    fn set_enabled(&self, node: &Element, enabled: bool) {
+        if let Some(b) = node.dyn_ref::<HtmlButtonElement>() {
+            b.set_disabled(!enabled);
+        } else if let Some(t) = node.dyn_ref::<HtmlTextAreaElement>() {
+            t.set_disabled(!enabled);
+        }
+    }
+}
+
 /// The page's gate: its state machine, and what it needs to talk to the server.
 struct GatePage {
     dom: Rc<WebDom>,
@@ -108,32 +126,50 @@ fn dispatch(page: &Rc<GatePage>, input: Input) {
 /// A same-origin JSON POST with the page token. A network failure is reported as status 0, which
 /// the reply parsers treat as a refusal.
 fn post(page: &Rc<GatePage>, path: &str, body: String, done: fn(u16, &str) -> Input) {
+    let page = page.clone();
+    let token = page.token.clone();
+    call(&token, "POST", path, Some(body), move |s, b| {
+        dispatch(&page, done(s, b))
+    });
+}
+
+/// One same-origin request with the page token; `done` gets the status (0 on a network
+/// failure) and the body text exactly once.
+fn call(
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<String>,
+    done: impl Fn(u16, &str) + 'static,
+) {
+    let done = Rc::new(done);
     let Ok(xhr) = XmlHttpRequest::new() else {
-        dispatch(page, done(0, ""));
+        done(0, "");
         return;
     };
-    let sent = xhr
-        .open_with_async("POST", path, true)
-        .and_then(|()| xhr.set_request_header("content-type", "application/json"))
-        .and_then(|()| xhr.set_request_header("x-monitor-token", &page.token))
-        .and_then(|()| xhr.send_with_opt_str(Some(&body)));
-    if sent.is_err() {
-        dispatch(page, done(0, ""));
+    let mut sent = xhr
+        .open_with_async(method, path, true)
+        .and_then(|()| xhr.set_request_header("x-monitor-token", token));
+    if body.is_some() {
+        sent = sent.and_then(|()| xhr.set_request_header("content-type", "application/json"));
+    }
+    if sent
+        .and_then(|()| xhr.send_with_opt_str(body.as_deref()))
+        .is_err()
+    {
+        done(0, "");
         return;
     }
     let finish = {
-        let (page, xhr) = (page.clone(), xhr.clone());
+        let (done, xhr) = (done.clone(), xhr.clone());
         Closure::<dyn FnMut()>::new(move || {
             let status = xhr.status().unwrap_or(0);
             let text = xhr.response_text().ok().flatten().unwrap_or_default();
-            dispatch(&page, done(status, &text));
+            done(status, &text);
         })
     };
     xhr.set_onload(Some(finish.as_ref().unchecked_ref()));
-    let failed = {
-        let page = page.clone();
-        Closure::<dyn FnMut()>::new(move || dispatch(&page, done(0, "")))
-    };
+    let failed = Closure::<dyn FnMut()>::new(move || done(0, ""));
     xhr.set_onerror(Some(failed.as_ref().unchecked_ref()));
     // One pair per request; the browser drops the request object when it is done.
     finish.forget();
@@ -184,6 +220,81 @@ fn wire_gate(page: &Rc<GatePage>) {
     listen(dom, DIALOG_ID, "close", move |_| {
         dispatch(&p, Input::Dismissed)
     });
+}
+
+/// The page's editor: its state machine, and what it needs to talk to the server.
+struct EditorPage {
+    dom: Rc<WebDom>,
+    ui: RefCell<EditorUi>,
+    token: String,
+}
+
+fn edispatch(page: &Rc<EditorPage>, event: editor::Event) {
+    let request = match page.ui.try_borrow_mut() {
+        Ok(mut ui) => ui.handle(&*page.dom, event),
+        Err(_) => return,
+    };
+    let p = page.clone();
+    match request {
+        Some(editor::Request::List) => call(&page.token, "GET", "/api/docs", None, move |s, b| {
+            edispatch(&p, editor::Event::Listed(editor::parse_list_reply(s, b)))
+        }),
+        Some(editor::Request::Read(name)) if is_doc(&name) => {
+            let path = format!("/api/docs/{name}");
+            call(&page.token, "GET", &path, None, move |s, b| {
+                edispatch(&p, editor::Event::Loaded(editor::parse_read_reply(s, b)))
+            });
+        }
+        Some(editor::Request::Put {
+            name,
+            content,
+            base_hash,
+        }) if is_doc(&name) => {
+            let path = format!("/api/docs/{name}");
+            let body = editor::put_body(&content, &base_hash);
+            call(&page.token, "PUT", &path, Some(body), move |s, b| {
+                edispatch(&p, editor::Event::Saved(editor::parse_put_reply(s, b)))
+            });
+        }
+        _ => {}
+    }
+}
+
+fn wire_editor(page: &Rc<EditorPage>) {
+    let dom = &page.dom;
+    let p = page.clone();
+    listen(dom, editor::DOCS_ID, "click", move |e| {
+        let name = e
+            .target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+            .and_then(|el| el.get_attribute(editor::DOC_ATTR));
+        if let Some(name) = name {
+            edispatch(&p, editor::Event::Open(name));
+        }
+    });
+    let p = page.clone();
+    listen(dom, editor::TEXT_ID, "input", move |e| {
+        let text = e
+            .target()
+            .and_then(|t| t.dyn_into::<HtmlTextAreaElement>().ok())
+            .map(|t| t.value());
+        if let Some(text) = text {
+            edispatch(&p, editor::Event::Edit(text));
+        }
+    });
+    for (id, event) in [
+        (editor::REVIEW_ID, editor::Event::Review),
+        (editor::SAVE_ID, editor::Event::Save),
+        (editor::RELOAD_ID, editor::Event::Reload),
+    ] {
+        let p = page.clone();
+        listen(dom, id, "click", move |e| {
+            // Only a click from a real user action saves; a script's `click()` does not.
+            if event != editor::Event::Save || e.is_trusted() {
+                edispatch(&p, event.clone());
+            }
+        });
+    }
 }
 
 fn status(dom: &WebDom, text: &str) {
@@ -240,6 +351,16 @@ fn connect(dom: &Rc<WebDom>) -> Result<(), JsValue> {
         token: token.clone(),
     });
     wire_gate(&gate_page);
+    let editor_page = Rc::new(EditorPage {
+        dom: dom.clone(),
+        ui: RefCell::new(EditorUi::default()),
+        token: token.clone(),
+    });
+    wire_editor(&editor_page);
+    // The editor first asks for the list once the gate says plan.md exists (the gate is Hidden
+    // without it, and without `docs/plan/` the server answers 404, which the browser reports as
+    // an error). It looks again on a change to the gate and never replaces text the owner typed.
+    let last = std::cell::Cell::new(None);
     let session = Rc::new(RefCell::new(Session::default()));
     let code_panel = crate::code::CodePanel::default();
     let on_open = {
@@ -259,6 +380,12 @@ fn connect(dom: &Rc<WebDom>) -> Result<(), JsValue> {
                     if let Some(snap) = s.snapshot() {
                         render(&*dom, snap, &code_panel);
                         dispatch(&gate_page, Input::State(snap.gate));
+                        let now = snap.gate;
+                        if last.replace(Some(now)) != Some(now)
+                            && now != monitor_core::gate::GateState::Hidden
+                        {
+                            edispatch(&editor_page, editor::Event::Pushed);
+                        }
                     }
                     status(&dom, "Connected.");
                 }

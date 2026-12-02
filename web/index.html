@@ -22,6 +22,19 @@
 <button type="button" id="gate-approve">Approve plan</button>
 </p>
 </dialog>
+<section id="editor" aria-labelledby="editor-h">
+<h2 id="editor-h">Plan documents</h2>
+<ul id="editor-docs"></ul>
+<p><label id="editor-label" for="editor-text">Edit document</label></p>
+<textarea id="editor-text" rows="16" spellcheck="false" disabled></textarea>
+<p class="editor-actions">
+<button type="button" id="editor-review" disabled>Review diff</button>
+<button type="button" id="editor-save" disabled>Save</button>
+<button type="button" id="editor-reload" disabled>Reload from disk</button>
+</p>
+<p id="editor-note" role="alert"></p>
+<pre id="editor-diff" aria-label="Changes against the file on disk"></pre>
+</section>
 <section aria-labelledby="roster-h">
 <h2 id="roster-h">Agents</h2>
 <ul id="roster"></ul>
