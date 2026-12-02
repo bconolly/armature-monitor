@@ -123,9 +123,13 @@ impl StateHandle {
 }
 
 pub fn spawn_state(active_window_ms: u64) -> StateHandle {
+    spawn_state_with(active_window_ms, DELTA_BACKLOG)
+}
+
+pub fn spawn_state_with(active_window_ms: u64, backlog: usize) -> StateHandle {
     let (tx, mut rx) = mpsc::channel(INBOX);
     tokio::spawn(async move {
-        let mut st = State::new(active_window_ms);
+        let mut st = State::with_capacity(active_window_ms, backlog);
         while let Some(msg) = rx.recv().await {
             match msg {
                 Msg::Observed(events) => st.observed(events),
