@@ -32,6 +32,31 @@ fn find_chrome() -> Option<PathBuf> {
     .find(|p| p.exists())
 }
 
+/// The only extra Chrome flags a test may ask for. A closed list in test code: nothing
+/// from the environment or a string reaches the command line.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LaunchFlag {
+    /// No GPU: `navigator.gpu` is present but `requestAdapter()` resolves to `null`.
+    DisableGpu,
+}
+
+impl LaunchFlag {
+    fn arg(self) -> &'static str {
+        match self {
+            LaunchFlag::DisableGpu => "--disable-gpu",
+        }
+    }
+}
+
+/// What a page needs set before its first script runs.
+#[derive(Default, Clone)]
+pub struct PageSetup {
+    /// Scripts run in every new document before the page's own (test-authored text).
+    pub init_scripts: Vec<String>,
+    /// Emulates `prefers-reduced-motion: reduce`.
+    pub reduced_motion: bool,
+}
+
 pub struct Browser {
     child: Child,
     ws_url: String,
@@ -51,9 +76,14 @@ impl Browser {
     /// `DevToolsActivePort` on a cold start, so a failed start is retried with a fresh
     /// profile before the test is failed; nothing else about the test is relaxed.
     pub fn launch() -> Option<Browser> {
+        Browser::launch_with(&[])
+    }
+
+    /// As `launch`, with some of the allow-listed extra flags.
+    pub fn launch_with(flags: &[LaunchFlag]) -> Option<Browser> {
         let chrome = find_chrome()?;
         for attempt in 1..=LAUNCH_ATTEMPTS {
-            if let Some(b) = Browser::try_launch(&chrome) {
+            if let Some(b) = Browser::try_launch(&chrome, flags) {
                 return Some(b);
             }
             eprintln!("Chrome start {attempt}/{LAUNCH_ATTEMPTS} gave no DevToolsActivePort");
@@ -61,7 +91,7 @@ impl Browser {
         panic!("Chrome did not publish DevToolsActivePort in {LAUNCH_ATTEMPTS} attempts");
     }
 
-    fn try_launch(chrome: &Path) -> Option<Browser> {
+    fn try_launch(chrome: &Path, flags: &[LaunchFlag]) -> Option<Browser> {
         let profile = tempfile::tempdir().unwrap();
         let child = Command::new(chrome)
             .args([
@@ -70,6 +100,7 @@ impl Browser {
                 "--no-first-run",
             ])
             .args(["--no-default-browser-check", "--window-size=1280,900"])
+            .args(flags.iter().map(|f| f.arg()))
             .arg(format!("--user-data-dir={}", profile.path().display()))
             .arg("about:blank")
             .stdout(Stdio::null())
@@ -102,6 +133,11 @@ impl Browser {
 
     /// Opens a new tab at `url` and returns it, ready to query.
     pub async fn open(&self, url: &str) -> Page {
+        self.open_with(url, &PageSetup::default()).await
+    }
+
+    /// As `open`, with the setup applied before the page loads.
+    pub async fn open_with(&self, url: &str, setup: &PageSetup) -> Page {
         let (ws, _) = tokio_tungstenite::connect_async(&self.ws_url)
             .await
             .unwrap();
@@ -124,6 +160,15 @@ impl Browser {
         page.session = Some(a["sessionId"].as_str().unwrap().to_string());
         for domain in ["Runtime", "Log", "Page"] {
             page.send(&format!("{domain}.enable"), json!({})).await;
+        }
+        for source in &setup.init_scripts {
+            let p = json!({"source": source});
+            page.send("Page.addScriptToEvaluateOnNewDocument", p).await;
+        }
+        if setup.reduced_motion {
+            let features = json!([{"name": "prefers-reduced-motion", "value": "reduce"}]);
+            page.send("Emulation.setEmulatedMedia", json!({"features": features}))
+                .await;
         }
         page.send("Page.navigate", json!({"url": url})).await;
         page
@@ -215,7 +260,11 @@ impl Page {
     }
 
     pub async fn wait_for_text(&mut self, needle: &str) {
-        let js = format!("document.body.innerText.includes({})", json!(needle));
+        // `body` is null until the first parse, and a fresh tab can be asked before that.
+        let js = format!(
+            "document.body !== null && document.body.innerText.includes({})",
+            json!(needle)
+        );
         self.wait_for_js(&js).await;
     }
 
@@ -290,10 +339,16 @@ impl Page {
 
     /// Saves a PNG of the viewport to `path`.
     pub async fn screenshot(&mut self, path: &Path) {
+        let data = self.screenshot_base64().await;
+        std::fs::write(path, base64_decode(&data)).unwrap();
+    }
+
+    /// The viewport as base64 PNG, for a test that decodes it in the page.
+    pub async fn screenshot_base64(&mut self) -> String {
         let r = self
             .send("Page.captureScreenshot", json!({"format": "png"}))
             .await;
-        std::fs::write(path, base64_decode(r["data"].as_str().unwrap())).unwrap();
+        r["data"].as_str().unwrap().to_string()
     }
 
     /// Console errors and uncaught exceptions seen so far. A round trip first, then
