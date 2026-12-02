@@ -318,13 +318,11 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     Some(continue_value(c, j, m, ki))
 }
 
-/// Skips up to four YAML tags (`!!str`) or anchors (`&a`) and the blanks
-/// after them; returns the index of what follows.
+/// Skips YAML tags (`!!str`) and anchors (`&a`), and the blanks after them;
+/// returns the index of what follows. Each step eats a whole word, and a word
+/// that starts with `!` or `&` never holds a key, so the work is linear.
 fn skip_tags(c: &[char], mut j: usize) -> usize {
-    for _ in 0..4 {
-        if !matches!(c.get(j), Some('!' | '&')) {
-            break;
-        }
+    while matches!(c.get(j), Some('!' | '&')) {
         j += run_len(c, j, |ch| !ch.is_whitespace());
         j += run_len(c, j, is_blank_char);
     }

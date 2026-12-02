@@ -411,6 +411,22 @@ fn yaml_tag_or_anchor_before_a_plain_or_quoted_value_is_redacted_with_it() {
 }
 
 #[test]
+fn tags_and_anchors_in_sibling_shapes_do_not_leak() {
+    for t in [
+        format!("token:\n  !!str {RUN}"),
+        format!("{{\"token\": \"{RUN}\"}}"),
+        format!("token: !a !b !c !d !e {RUN}"),
+        format!("secret = &x {RUN}\n  {RUN}2"),
+        format!("token: &a [REDACTED]\n  {RUN}"),
+        format!("password: !!str {RUN}   \n  {RUN}2 # c"),
+    ] {
+        let out = redact(&t);
+        assert!(!out.contains("QQQQ"), "{t:?} -> {out:?}");
+        assert_eq!(redact(&out), out);
+    }
+}
+
+#[test]
 fn url_with_an_at_then_a_delimiter_fails_closed_when_the_window_is_cut() {
     for sep in ["/", "?", "#"] {
         for n in [300, 2100] {
