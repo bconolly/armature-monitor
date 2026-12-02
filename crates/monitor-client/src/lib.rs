@@ -4,6 +4,7 @@
 //! `web` (wasm32 only).
 
 pub mod code;
+pub mod gate;
 pub mod lane;
 pub mod net;
 pub mod roster;

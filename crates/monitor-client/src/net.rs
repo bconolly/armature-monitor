@@ -15,8 +15,16 @@ pub fn protocols(token: &str) -> [String; 2] {
 }
 
 /// Delta kinds this client understands; any other kind is skipped.
-const KNOWN_KINDS: [&str; 8] = [
-    "agent", "tasks", "plan", "edit", "gate", "activity", "tick", "lane",
+const KNOWN_KINDS: [&str; 9] = [
+    "agent",
+    "tasks",
+    "plan",
+    "edit",
+    "gate",
+    "gate_state",
+    "activity",
+    "tick",
+    "lane",
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -172,6 +180,23 @@ mod tests {
         let f = r#"{"seq":2,"kind":"lane","data":[{"name":"S1","tasks":[{"name":"A","id":"T1","state":"Done","state_text":"done"}]}]}"#;
         assert_eq!(s.apply_text(f), Ok(true));
         assert_eq!(s.snapshot().unwrap().lane[0].tasks[0].id, "T1");
+    }
+
+    #[test]
+    fn a_gate_state_delta_sets_the_gate_the_page_draws() {
+        use monitor_core::gate::{ApprovalDate, GateState};
+        let mut s = Session::default();
+        s.apply_text(&snap(1)).unwrap();
+        assert_eq!(s.snapshot().unwrap().gate, GateState::Hidden);
+        let f = r#"{"seq":2,"kind":"gate_state","data":{"Approved":{"date":{"day":2,"month":12,"year":2026}}}}"#;
+        assert_eq!(s.apply_text(f), Ok(true));
+        let want = GateState::Approved {
+            date: ApprovalDate::new(2, 12, 2026).unwrap(),
+        };
+        assert_eq!(s.snapshot().unwrap().gate, want);
+        let f = r#"{"seq":3,"kind":"gate_state","data":"PlanChanged"}"#;
+        assert_eq!(s.apply_text(f), Ok(true));
+        assert_eq!(s.snapshot().unwrap().gate, GateState::PlanChanged);
     }
 
     #[test]

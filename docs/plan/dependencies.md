@@ -2,7 +2,7 @@
 
 | Name | Version | Kind | Registry | Last release | Why |
 |---|---|---|---|---|---|
-| proptest | 1.12 | dev-dependency (monitor-core, monitor-server) | https://crates.io/crates/proptest (repo https://github.com/proptest-rs/proptest) | 2026-10-10 | Property tests for the event model (T1), the redactor (T3) and later pure logic |
+| proptest | 1.12 | dev-dependency (monitor-core, monitor-server, monitor-client) | https://crates.io/crates/proptest (repo https://github.com/proptest-rs/proptest) | 2026-10-10 | Property tests for the event model (T1), the redactor (T3) and later pure logic |
 | cargo-audit | 0.23.0 | CI tool (not a crate dependency) | https://crates.io/crates/cargo-audit | 2026-11-10 | Advisory scan in CI before PR acceptance (T4) |
 | cargo-cyclonedx | 0.5.10 | CI tool | https://crates.io/crates/cargo-cyclonedx | 2026-11-06 | SBOM `sbom.cdx.json` per crate, uploaded as artifact (T4) |
 | cargo-nextest | 0.9.152 | CI tool | https://crates.io/crates/cargo-nextest | 2026-11-13 | Test runner named in CLAUDE.md (T4) |
