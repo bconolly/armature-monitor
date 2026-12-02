@@ -331,8 +331,42 @@ fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Edit, Event};
+    use proptest::prelude::*;
+    use serde_json::{json, Value};
 
     const T: &str = "2026-01-01T10:00:00.000Z";
+    const AID: &str = "a0000000000000001";
+
+    fn run(ex: &mut Extractor, v: &Value) -> Vec<Event> {
+        ex.line(v.to_string().as_bytes())
+    }
+
+    fn tool_line(agent: Option<&str>, ts: Option<&str>, block: Value) -> Value {
+        let mut v = json!({"type":"assistant","message":{"role":"assistant","content":[block]}});
+        if let Some(a) = agent {
+            v["agentId"] = json!(a);
+        }
+        if let Some(t) = ts {
+            v["timestamp"] = json!(t);
+        }
+        v
+    }
+
+    fn edit_block(path: &str, old: &str, new: &str) -> Value {
+        json!({"type":"tool_use","id":"toolu_e","name":"Edit",
+               "input":{"file_path":path,"old_string":old,"new_string":new}})
+    }
+
+    fn edits(events: &[Event]) -> Vec<Edit> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Edit(x) => Some(x.clone()),
+                _ => None,
+            })
+            .collect()
+    }
 
     #[test]
     fn parses_timestamps_and_rejects_bad_ones() {
@@ -353,6 +387,212 @@ mod tests {
             "２０２６-01-01T10:00:00Z",
         ] {
             assert_eq!(parse_ts(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn main_line_is_activity_for_main() {
+        let mut ex = Extractor::new();
+        let v = tool_line(None, Some(T), json!({"type":"text","text":"hi"}));
+        assert_eq!(
+            run(&mut ex, &v),
+            vec![Event::Activity {
+                agent: "main".into(),
+                ts_ms: parse_ts(T).unwrap()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_line_without_a_timestamp_gives_no_events() {
+        let mut ex = Extractor::new();
+        let v = tool_line(None, None, edit_block("/p/a.rs", "a", "b"));
+        assert!(run(&mut ex, &v).is_empty());
+        assert_eq!(ex.stats().no_timestamp, 1);
+        let bad = tool_line(None, Some("yesterday"), json!({"type":"text"}));
+        assert!(run(&mut ex, &bad).is_empty());
+    }
+
+    #[test]
+    fn edit_is_attributed_by_line_agent_id_to_the_named_agent() {
+        let mut ex = Extractor::new();
+        assert!(ex.name_agent(AID, "developer"));
+        let v = tool_line(Some(AID), Some(T), edit_block("/p/a.rs", "old", "new"));
+        let out = run(&mut ex, &v);
+        let e = edits(&out);
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].agent.as_deref(), Some("developer"));
+        assert_eq!((e[0].old.as_str(), e[0].new.as_str()), ("old", "new"));
+        assert_eq!(e[0].path, "/p/a.rs");
+        assert_eq!(e[0].id, "toolu_e");
+        assert_eq!(e[0].ts_ms, parse_ts(T).unwrap());
+        assert!(matches!(&out[0], Event::Activity { agent, .. } if agent == "developer"));
+    }
+
+    #[test]
+    fn unnamed_agent_gets_the_generic_name() {
+        let mut ex = Extractor::new();
+        let v = tool_line(Some(AID), Some(T), json!({"type":"text","text":"x"}));
+        assert!(
+            matches!(&run(&mut ex, &v)[0], Event::Activity { agent, .. } if agent == "subagent")
+        );
+    }
+
+    #[test]
+    fn spawn_result_names_the_agent_for_later_lines() {
+        let mut ex = Extractor::new();
+        let spawn = tool_line(
+            None,
+            Some(T),
+            json!({"type":"tool_use","id":"toolu_s","name":"Agent","input":{"subagent_type":"code-reviewer","prompt":"p"}}),
+        );
+        run(&mut ex, &spawn);
+        let result = json!({"type":"user","timestamp":T,
+            "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_s","content":"ok"}]},
+            "toolUseResult":{"agentId":AID,"status":"async_launched"}});
+        run(&mut ex, &result);
+        let v = tool_line(Some(AID), Some(T), json!({"type":"text","text":"x"}));
+        assert!(
+            matches!(&run(&mut ex, &v)[0], Event::Activity { agent, .. } if agent == "code-reviewer")
+        );
+    }
+
+    #[test]
+    fn untrusted_agent_ids_drop_the_line() {
+        let mut ex = Extractor::new();
+        for id in [
+            json!("../etc/passwd"),
+            json!(""),
+            json!("a".repeat(65)),
+            json!(7),
+            json!("a b"),
+        ] {
+            let mut v = tool_line(None, Some(T), edit_block("/p/a.rs", "a", "b"));
+            v["agentId"] = id;
+            assert!(run(&mut ex, &v).is_empty());
+        }
+        assert_eq!(ex.stats().bad_agent_id, 5);
+        assert!(!ex.name_agent("../x", "developer"));
+        // a bad id in toolUseResult never becomes a name
+        let result = json!({"type":"user","timestamp":T,
+            "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"ok"}]},
+            "toolUseResult":{"agentId":"../x"}});
+        assert!(run(&mut ex, &result).len() == 1);
+    }
+
+    #[test]
+    fn write_and_multiedit_shapes() {
+        let mut ex = Extractor::new();
+        let w = tool_line(
+            None,
+            Some(T),
+            json!({"type":"tool_use","id":"toolu_w","name":"Write","input":{"file_path":"/p/a.rs","content":"body"}}),
+        );
+        let e = edits(&run(&mut ex, &w));
+        assert_eq!((e[0].old.as_str(), e[0].new.as_str()), ("", "body"));
+        let m = tool_line(
+            None,
+            Some(T),
+            json!({"type":"tool_use","id":"toolu_m","name":"MultiEdit","input":{"file_path":"/p/a.rs","edits":[{"old_string":"a","new_string":"b"},7,{"old_string":"c","new_string":"d"}]}}),
+        );
+        let e = edits(&run(&mut ex, &m));
+        assert_eq!(e.len(), 2);
+        assert_ne!(e[0].id, e[1].id);
+        assert_eq!(e[1].new, "d");
+        for input in [
+            json!({}),
+            json!({"file_path":3}),
+            json!({"file_path":"/p/a","edits":"x"}),
+            json!(null),
+        ] {
+            let odd = tool_line(
+                None,
+                Some(T),
+                json!({"type":"tool_use","id":"t","name":"MultiEdit","input":input}),
+            );
+            assert!(edits(&run(&mut ex, &odd)).is_empty());
+        }
+    }
+
+    #[test]
+    fn denied_path_keeps_the_edit_but_no_content() {
+        let mut ex = Extractor::new();
+        let v = tool_line(
+            None,
+            Some(T),
+            edit_block("/home/dev/project/.env", "OLD_BODY", "NEW_BODY"),
+        );
+        let e = edits(&run(&mut ex, &v));
+        assert_eq!(e.len(), 1);
+        assert!(e[0].old.is_empty() && e[0].new.is_empty());
+        assert_eq!(ex.stats().denied_edits, 1);
+        // a control character cannot hide the name from the deny list
+        let v = tool_line(None, Some(T), edit_block("/p/.env\u{1}", "OLD_BODY", "x"));
+        assert!(edits(&run(&mut ex, &v))[0].old.is_empty());
+    }
+
+    #[test]
+    fn the_name_table_is_bounded() {
+        let mut ex = Extractor::new();
+        for i in 0..MAX_NAMES {
+            assert!(ex.name_agent(&format!("a{i}"), "x"));
+        }
+        assert!(!ex.name_agent("overflow", "x"));
+        assert!(ex.name_agent("a0", "renamed"));
+    }
+
+    #[test]
+    fn names_are_length_capped() {
+        let mut ex = Extractor::new();
+        ex.name_agent(AID, &"n".repeat(500));
+        let v = tool_line(Some(AID), Some(T), json!({"type":"text"}));
+        match &run(&mut ex, &v)[0] {
+            Event::Activity { agent, .. } => assert!(agent.chars().count() <= 64, "{agent}"),
+            e => panic!("{e:?}"),
+        }
+    }
+
+    #[test]
+    fn never_forwarded_content_stays_out() {
+        let mut ex = Extractor::new();
+        let think = tool_line(
+            None,
+            Some(T),
+            json!({"type":"thinking","thinking":"PRIVATE_THOUGHT","signature":"SIG"}),
+        );
+        let bash = tool_line(
+            None,
+            Some(T),
+            json!({"type":"tool_use","id":"b","name":"Bash","input":{"command":"PRIVATE_CMD"}}),
+        );
+        let res = json!({"type":"user","timestamp":T,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"b","content":"PRIVATE_OUT"}]},
+            "toolUseResult":{"stdout":"PRIVATE_OUT","originalFile":"PRIVATE_FILE"}});
+        let human = json!({"type":"user","timestamp":T,"message":{"role":"user","content":"PRIVATE_PROMPT"}});
+        let all: Vec<Event> = [think, bash, res, human]
+            .iter()
+            .flat_map(|v| run(&mut ex, v))
+            .collect();
+        assert_eq!(all.len(), 4);
+        assert!(all.iter().all(|e| matches!(e, Event::Activity { .. })));
+    }
+
+    #[test]
+    fn unknown_types_and_bad_json_are_counted_not_forwarded() {
+        let mut ex = Extractor::new();
+        assert!(ex.line(b"{\"type\":\"future-thing\",\"x\":1}").is_empty());
+        assert!(ex.line(b"{\"type\":\"system\"}").is_empty());
+        assert!(ex.line(b"not json \xff").is_empty());
+        assert!(ex.line(b"   ").is_empty());
+        assert!(ex.line(b"[1,2]").is_empty());
+        let s = ex.stats();
+        assert_eq!((s.unknown_type, s.bad_json), (2, 1));
+    }
+
+    proptest! {
+        #[test]
+        fn arbitrary_bytes_never_panic(b in prop::collection::vec(any::<u8>(), 0..400)) {
+            let mut ex = Extractor::new();
+            let _ = ex.line(&b);
         }
     }
 }
