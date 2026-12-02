@@ -240,6 +240,7 @@ proptest! {
         let mut e = Editor::default();
         let mut base: Option<String> = None;
         let mut asked = false; // a Reload or Open read is out
+        let mut reading = false; // any read is out
         for ev in events {
             let (state, text) = (e.state(), e.text().to_string());
             let request = e.step(ev.clone());
@@ -250,6 +251,7 @@ proptest! {
             match &request {
                 Some(Request::Read(n)) => {
                     prop_assert!(is_doc(n));
+                    reading = true;
                     asked = asked || matches!(ev, Event::Open(_) | Event::Reload);
                 }
                 Some(Request::Put { base_hash, .. }) => {
@@ -269,11 +271,12 @@ proptest! {
                         }
                     }
                     if let Ok(l) = r {
-                        if e.text() == l.content && v.state == State::Clean {
+                        if reading && e.text() == l.content && v.state == State::Clean {
                             base = Some(l.hash.clone());
                         }
                     }
                     asked = false;
+                    reading = false;
                 }
                 Event::Edit(t) => prop_assert!(e.text() == text || e.text() == t),
                 _ => prop_assert_eq!(e.text(), text.as_str()),
