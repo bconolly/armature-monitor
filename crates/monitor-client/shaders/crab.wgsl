@@ -1,12 +1,14 @@
 // Cel-shaded crab. One instance per crab; a quad is built from the vertex index and the crab is
 // drawn as signed-distance shapes in the fragment stage. Only numbers reach this file.
+// accessory.wgsl is appended to this file when the module is built.
 
 struct Instance {
   @location(0) rect: vec4<f32>,   // left, top, right, bottom in clip space
   @location(1) body: vec4<f32>,
   @location(2) shade: vec4<f32>,
   @location(3) ink: vec4<f32>,
-  @location(4) look: vec4<f32>,   // x: asleep (0 or 1), y: accessory id (drawn elsewhere)
+  @location(4) look: vec4<f32>,   // x: asleep (0 or 1), y: accessory id, z: glow (0 to 1)
+  @location(5) accent: vec4<f32>, // accessory colour
 };
 
 struct Varying {
@@ -16,6 +18,9 @@ struct Varying {
   @location(2) shade: vec4<f32>,
   @location(3) ink: vec4<f32>,
   @location(4) asleep: f32,
+  @location(5) accessory: f32,
+  @location(6) glow: f32,
+  @location(7) accent: vec4<f32>,
 };
 
 @vertex
@@ -31,6 +36,9 @@ fn vs_main(@builtin(vertex_index) i: u32, inst: Instance) -> Varying {
   out.shade = inst.shade;
   out.ink = inst.ink;
   out.asleep = inst.look.x;
+  out.accessory = inst.look.y;
+  out.glow = inst.look.z;
+  out.accent = inst.accent;
   return out;
 }
 
@@ -77,6 +85,10 @@ fn fs_main(v: Varying) -> @location(0) vec4<f32> {
   let ow = 0.022;
   var o = vec4<f32>(0.0);
 
+  // Halo behind a working crab, fading to nothing before the quad's edge.
+  let halo = sd_ellipse(p, vec2<f32>(0.5, 0.56), vec2<f32>(0.49, 0.43));
+  o = over(o, v.body.rgb, v.glow * 0.4 * (1.0 - smoothstep(-0.22, 0.0, halo)));
+
   // Legs, three a side, tucked under the shell.
   for (var k = 0; k < 3; k = k + 1) {
     let y = 0.62 + f32(k) * 0.1;
@@ -115,5 +127,5 @@ fn fs_main(v: Varying) -> @location(0) vec4<f32> {
     let pupil = min(length(p - el - vec2<f32>(0.0, 0.012)), length(p - er - vec2<f32>(0.0, 0.012))) - 0.03;
     o = over(o, v.ink.rgb, cover(pupil, aa));
   }
-  return o;
+  return accessory(o, p, v.accessory, v.accent.rgb, v.ink.rgb, ow, aa);
 }

@@ -1,17 +1,21 @@
 //! Crab body: turns scene placements and persona colours into per-crab instance data for the
 //! shader. Pure; only numbers leave this module, never agent text.
 
+use super::accessory;
+use super::anim::{CrabAnim, FrameAnim};
+use monitor_core::anim::hop_offset;
 use monitor_core::palette::Rgb;
-use monitor_core::persona::{persona_for, Accessory, Persona, INK};
+use monitor_core::persona::{persona_for, Persona, INK};
 use monitor_core::scene::{AgentState, Placement, Scene};
 
-/// Floats per instance: rect, body, shade, ink, look (4 each).
-pub const FLOATS: usize = 20;
+/// Floats per instance: rect, body, shade, ink, look, accent (4 each).
+pub const FLOATS: usize = 24;
 /// Bytes per instance, the vertex buffer stride.
 pub const STRIDE: usize = FLOATS * 4;
 
 /// One crab as the shader reads it. `rect` is left, top, right, bottom in clip space; `look`
-/// is asleep (0 or 1), accessory id, then two spare slots.
+/// is asleep (0 or 1), accessory id, glow (0 to 1) and a spare slot; `accent` colours the
+/// accessory.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Instance {
     pub rect: [f32; 4],
@@ -19,12 +23,20 @@ pub struct Instance {
     pub shade: [f32; 4],
     pub ink: [f32; 4],
     pub look: [f32; 4],
+    pub accent: [f32; 4],
 }
 
 impl Instance {
     pub fn floats(&self) -> [f32; FLOATS] {
         let mut out = [0.0; FLOATS];
-        let parts = [self.rect, self.body, self.shade, self.ink, self.look];
+        let parts = [
+            self.rect,
+            self.body,
+            self.shade,
+            self.ink,
+            self.look,
+            self.accent,
+        ];
         for (i, part) in parts.iter().enumerate() {
             out[i * 4..i * 4 + 4].copy_from_slice(part);
         }
@@ -56,32 +68,28 @@ fn greyed(c: [f32; 4]) -> [f32; 4] {
     [mix(c[0]), mix(c[1]), mix(c[2]), 1.0]
 }
 
-fn accessory_id(a: Accessory) -> f32 {
-    match a {
-        Accessory::None => 0.0,
-        Accessory::ScrollAndGlasses => 1.0,
-        Accessory::Headset => 2.0,
-        Accessory::Magnifier => 3.0,
-        Accessory::ShieldAndVisor => 4.0,
-        Accessory::WigAndGavel => 5.0,
-        Accessory::BeretAndBrush => 6.0,
-        Accessory::Book => 7.0,
-    }
-}
-
 /// Pixel space (y down) to clip space (y up). A zero viewport is treated as one pixel.
 fn clip(x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
     (x / w * 2.0 - 1.0, 1.0 - y / h * 2.0)
 }
 
-fn instance(p: &Placement, look: Persona, w: f32, h: f32) -> Instance {
-    let (x0, y0) = clip(p.left, p.top(), w, h);
-    let (x1, y1) = clip(p.right(), p.bottom, w, h);
+fn instance(p: &Placement, look: Persona, view: (f32, f32, f32), a: CrabAnim) -> Instance {
+    let (w, h, shelf_top) = view;
     let asleep = p.state == AgentState::Asleep;
+    // A waking crab starts down on the shelf and hops up to its stage spot.
+    let dy = if asleep {
+        0.0
+    } else {
+        hop_offset(a.hop, (shelf_top - p.bottom).max(0.0), p.size)
+    };
+    let (x0, y0) = clip(p.left, p.top() + dy, w, h);
+    let (x1, y1) = clip(p.right(), p.bottom + dy, w, h);
     let (mut body, mut shade) = (colour(look.body), colour(look.shade));
+    let mut accent = accessory::accent(look.accessory);
     if asleep {
         body = greyed(body);
         shade = greyed(shade);
+        accent = greyed(accent);
     }
     Instance {
         rect: [x0, y0, x1, y1],
@@ -90,26 +98,40 @@ fn instance(p: &Placement, look: Persona, w: f32, h: f32) -> Instance {
         ink: colour(INK),
         look: [
             if asleep { 1.0 } else { 0.0 },
-            accessory_id(look.accessory),
-            0.0,
+            accessory::id(look.accessory),
+            if asleep { 0.0 } else { a.glow },
             0.0,
         ],
+        accent,
     }
+}
+
+/// The settled scene: every crab in its spot, awake crabs lit.
+pub fn instances(scene: &Scene, looks: &[Persona], width: f32, height: f32) -> Vec<Instance> {
+    instances_at(scene, looks, width, height, &FrameAnim::settled())
 }
 
 /// One instance per placement, in scene order. `looks[placement.index]` is the persona; a
 /// missing entry falls back to the generic crab.
-pub fn instances(scene: &Scene, looks: &[Persona], width: f32, height: f32) -> Vec<Instance> {
+pub fn instances_at(
+    scene: &Scene,
+    looks: &[Persona],
+    width: f32,
+    height: f32,
+    anim: &FrameAnim,
+) -> Vec<Instance> {
     let (w, h) = (width.max(1.0), height.max(1.0));
     scene
         .crabs
         .iter()
-        .map(|p| {
+        .enumerate()
+        .map(|(n, p)| {
             let look = looks
                 .get(p.index)
                 .copied()
                 .unwrap_or_else(|| persona_for(""));
-            instance(p, look, w, h)
+            let a = anim.crab(n, p.state == AgentState::Asleep);
+            instance(p, look, (w, h, scene.shelf_top), a)
         })
         .collect()
 }
@@ -159,12 +181,21 @@ mod tests {
     }
 
     #[test]
-    fn each_named_persona_gets_a_distinct_accessory_id() {
-        let ids: std::collections::HashSet<u32> = NAMED
-            .iter()
-            .map(|p| accessory_id(p.accessory) as u32)
-            .collect();
-        assert_eq!(ids.len(), NAMED.len());
+    fn a_waking_crab_starts_on_the_shelf_and_a_settled_one_is_in_place() {
+        let scene = layout(800.0, 600.0, (0.0, 0.0), &[AgentState::Working]);
+        let settled = instances(&scene, &NAMED, 800.0, 600.0)[0];
+        let start = FrameAnim {
+            crabs: vec![CrabAnim {
+                hop: 0.0,
+                glow: 0.0,
+            }],
+            ..FrameAnim::default()
+        };
+        let hop = instances_at(&scene, &NAMED, 800.0, 600.0, &start)[0];
+        let drop_clip = (scene.shelf_top - scene.crabs[0].bottom) / 600.0 * 2.0;
+        assert!((settled.rect[3] - hop.rect[3] - drop_clip).abs() < 1e-5);
+        assert_eq!((settled.look[2], hop.look[2]), (1.0, 0.0));
+        assert_eq!(settled.accent, accessory::accent(NAMED[0].accessory));
     }
 
     #[test]

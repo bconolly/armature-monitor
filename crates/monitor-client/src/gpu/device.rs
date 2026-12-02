@@ -3,7 +3,9 @@
 //! Nothing here logs or sends adapter information, and no error text is surfaced: a failure
 //! becomes an [`Unavailable`] and the page shows its banner.
 
-use super::{acquire, crab, FrameView, Renderer, Unavailable, MAX_AGENTS};
+use super::{acquire, crab, FrameView, Renderer, Stage, Unavailable, MAX_AGENTS};
+use std::{cell::RefCell, rc::Rc};
+use wasm_bindgen::{prelude::Closure, JsCast};
 use web_sys::HtmlCanvasElement;
 
 /// The page background the crabs are drawn over.
@@ -13,6 +15,9 @@ const CLEAR: wgpu::Color = wgpu::Color {
     b: 0.141,
     a: 1.0,
 };
+
+/// A frame callback that can hold itself, so it can ask for the next frame.
+type FrameCallback = Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>>;
 
 pub struct WgpuRenderer {
     surface: wgpu::Surface<'static>,
@@ -57,13 +62,29 @@ impl WgpuRenderer {
             .get_default_config(&adapter, width, height)
             .ok_or(Unavailable::NoDevice)?;
         surface.configure(&device, &config);
-        let pipeline = pipeline(&device, config.format);
-        let instances = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("crab instances"),
-            size: (MAX_AGENTS * crab::STRIDE) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let crab_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4];
+        // The accessory shapes are appended to the crab shader's source.
+        let crab_src = concat!(
+            include_str!("../../shaders/crab.wgsl"),
+            include_str!("../../shaders/accessory.wgsl")
+        );
+        let pipeline = pipeline_for(
+            &device,
+            config.format,
+            "crab",
+            crab_src,
+            crab::STRIDE,
+            &crab_attrs,
+        );
+        let buffer = |label, stride: usize| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: (MAX_AGENTS * stride) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let instances = buffer("crab instances", crab::STRIDE);
         Ok(Self {
             surface,
             device,
@@ -74,23 +95,30 @@ impl WgpuRenderer {
     }
 }
 
-fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+/// One instanced-quad pipeline: a strip of four vertices per instance, alpha blended.
+fn pipeline_for(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    label: &'static str,
+    source: &str,
+    stride: usize,
+    attrs: &[wgpu::VertexAttribute],
+) -> wgpu::RenderPipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("crab"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/crab.wgsl").into()),
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
     });
-    let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("crab"),
+        label: Some(label),
         layout: None,
         vertex: wgpu::VertexState {
             module: &module,
             entry_point: Some("vs_main"),
             compilation_options: Default::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: crab::STRIDE as u64,
+                array_stride: stride as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &attrs,
+                attributes: attrs,
             })],
         },
         primitive: wgpu::PrimitiveState {
@@ -117,7 +145,11 @@ fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderP
 impl Renderer for WgpuRenderer {
     fn frame(&mut self, view: &FrameView) {
         let bytes = crab::to_bytes(&view.instances);
-        self.queue.write_buffer(&self.instances, 0, &bytes);
+        // The buffer holds MAX_AGENTS entries and the view is capped to that, so a write never
+        // overruns; an empty write is skipped.
+        if !bytes.is_empty() {
+            self.queue.write_buffer(&self.instances, 0, &bytes);
+        }
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -154,5 +186,72 @@ impl Renderer for WgpuRenderer {
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(texture);
+    }
+}
+
+/// True when the viewer asked the system for less motion. Read at each update, so a change in
+/// the setting applies without a reload.
+pub fn reduced_motion() -> bool {
+    web_sys::window()
+        .and_then(|w| {
+            w.match_media("(prefers-reduced-motion: reduce)")
+                .ok()
+                .flatten()
+        })
+        .is_some_and(|m| m.matches())
+}
+
+fn now_ms() -> f64 {
+    web_sys::window()
+        .and_then(|w| w.performance())
+        .map_or(0.0, |p| p.now())
+}
+
+/// Hands the stage the latest crabs with the current time and motion preference, then makes
+/// sure a frame loop runs if anything is animating.
+pub fn update(stage: &Rc<RefCell<Stage<WgpuRenderer>>>, specs: Vec<super::CrabSpec>) {
+    {
+        let mut s = stage.borrow_mut();
+        s.set_reduced(reduced_motion());
+        s.set_specs_at(specs, now_ms());
+    }
+    kick(stage);
+}
+
+/// Starts the frame loop unless one is running. It stops itself once nothing animates, so an
+/// idle page, and any page under reduced motion, schedules no frames.
+pub fn kick(stage: &Rc<RefCell<Stage<WgpuRenderer>>>) {
+    {
+        let mut s = stage.borrow_mut();
+        s.set_reduced(reduced_motion());
+        if s.looping || !s.animating() {
+            return;
+        }
+        s.looping = true;
+    }
+    let slot: FrameCallback = Rc::new(RefCell::new(None));
+    let (stage, again) = (stage.clone(), slot.clone());
+    *slot.borrow_mut() = Some(Closure::new(move |t: f64| {
+        let more = {
+            let mut s = stage.borrow_mut();
+            s.set_reduced(reduced_motion());
+            let more = s.tick(t);
+            s.looping = more;
+            more
+        };
+        if more {
+            request_frame(again.borrow().as_ref());
+        } else {
+            // Drop the closure, which also drops its own handle on `again`.
+            again.borrow_mut().take();
+        }
+    }));
+    request_frame(slot.borrow().as_ref());
+}
+
+fn request_frame(cb: Option<&Closure<dyn FnMut(f64)>>) {
+    if let (Some(w), Some(cb)) = (web_sys::window(), cb) {
+        // A refused request just ends the loop: the next state change starts it again.
+        let _ = w.request_animation_frame(cb.as_ref().unchecked_ref());
     }
 }

@@ -352,6 +352,7 @@ fn start_scene(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) {
                 dom.set_attr(&canvas, "aria-hidden", "true");
                 dom.append(&host, canvas.into());
                 stage.borrow_mut().attach(renderer);
+                gpu::device::kick(&stage);
             }
             Err(why) => gpu::show_unavailable(&*dom, &host, why),
         }
@@ -416,7 +417,7 @@ fn connect(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) -> Result
                 Ok(true) => {
                     if let Some(snap) = s.snapshot() {
                         render(&*dom, snap, &code_panel);
-                        stage.borrow_mut().set_specs(gpu::crab_specs(snap));
+                        gpu::device::update(&stage, gpu::crab_specs(snap));
                         dispatch(&gate_page, Input::State(snap.gate));
                         let now = snap.gate;
                         if last.replace(Some(now)) != Some(now)

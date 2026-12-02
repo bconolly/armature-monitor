@@ -8,6 +8,7 @@ pub mod crab;
 pub mod device;
 
 use crate::roster::rows;
+use anim::{FrameAnim, Tracker};
 use monitor_core::persona::{persona_for, Persona};
 use monitor_core::scene::{layout, AgentState, Scene};
 use monitor_core::Snapshot;
@@ -38,13 +39,18 @@ pub struct CrabSpec {
     pub state: AgentState,
 }
 
-/// Tools that put bytes in a file; an awake agent using one gets a beam to the code panel.
-const WRITE_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+/// How long after its latest edit an awake agent still counts as writing.
+const WRITING_WINDOW_MS: u64 = 5_000;
 
-fn is_writing(detail: Option<&str>) -> bool {
-    detail
-        .and_then(|d| d.strip_prefix("using "))
-        .is_some_and(|t| WRITE_TOOLS.contains(&t))
+/// True when `name` has an edit within [`WRITING_WINDOW_MS`] of the snapshot clock. Without a
+/// clock nothing is writing: a beam needs a time to end by.
+fn is_writing(snap: &Snapshot, name: &str) -> bool {
+    let Some(now) = snap.now_ms else {
+        return false;
+    };
+    snap.recent_edits.iter().any(|e| {
+        e.agent.as_deref() == Some(name) && now.saturating_sub(e.ts_ms) <= WRITING_WINDOW_MS
+    })
 }
 
 /// The crabs for a snapshot, at most [`MAX_AGENTS`], in roster order. Only the persona and
@@ -56,7 +62,7 @@ pub fn crab_specs(snap: &Snapshot) -> Vec<CrabSpec> {
         .map(|r| CrabSpec {
             look: persona_for(&r.name),
             state: match r.state {
-                "working" | "reviewing" if is_writing(r.detail.as_deref()) => AgentState::Writing,
+                "working" | "reviewing" if is_writing(snap, &r.name) => AgentState::Writing,
                 "working" | "reviewing" => AgentState::Working,
                 _ => AgentState::Asleep,
             },
@@ -74,11 +80,16 @@ pub struct FrameView {
 }
 
 impl FrameView {
+    /// The settled scene: no animation in progress.
     pub fn build(width: f32, height: f32, specs: &[CrabSpec]) -> Self {
+        Self::build_at(width, height, specs, &FrameAnim::settled())
+    }
+
+    pub fn build_at(width: f32, height: f32, specs: &[CrabSpec], anim: &FrameAnim) -> Self {
         let states: Vec<AgentState> = specs.iter().take(MAX_AGENTS).map(|s| s.state).collect();
         let looks: Vec<Persona> = specs.iter().take(MAX_AGENTS).map(|s| s.look).collect();
         let scene = layout(width, height, (width, 0.0), &states);
-        let instances = crab::instances(&scene, &looks, width, height);
+        let instances = crab::instances_at(&scene, &looks, width, height, anim);
         Self {
             width,
             height,
@@ -130,10 +141,15 @@ pub const CANVAS_W: u32 = 960;
 pub const CANVAS_H: u32 = 360;
 
 /// Holds the latest crabs so a renderer that finishes starting after the first snapshot still
-/// draws it. Draws only on a change; there is no animation loop yet.
+/// draws it. Draws on a change, and on each tick while an animation runs.
 pub struct Stage<R: Renderer> {
     renderer: Option<R>,
     specs: Vec<CrabSpec>,
+    tracker: Tracker,
+    now_ms: f64,
+    reduced: bool,
+    /// Set by the page while its frame loop is scheduled, so only one runs.
+    pub looping: bool,
 }
 
 impl<R: Renderer> Default for Stage<R> {
@@ -141,13 +157,28 @@ impl<R: Renderer> Default for Stage<R> {
         Self {
             renderer: None,
             specs: Vec::new(),
+            tracker: Tracker::default(),
+            now_ms: 0.0,
+            reduced: false,
+            looping: false,
         }
     }
 }
 
 impl<R: Renderer> Stage<R> {
+    /// Takes `prefers-reduced-motion`: with it set every animation is at its end value.
+    pub fn set_reduced(&mut self, reduced: bool) {
+        self.reduced = reduced;
+    }
+
     pub fn set_specs(&mut self, specs: Vec<CrabSpec>) {
+        self.set_specs_at(specs, self.now_ms);
+    }
+
+    pub fn set_specs_at(&mut self, specs: Vec<CrabSpec>, now_ms: f64) {
         self.specs = specs;
+        self.now_ms = now_ms;
+        self.tracker.update(&self.states(), now_ms);
         self.redraw();
     }
 
@@ -156,16 +187,42 @@ impl<R: Renderer> Stage<R> {
         self.redraw();
     }
 
+    /// Draws the frame for `now_ms`; true while another frame will look different.
+    pub fn tick(&mut self, now_ms: f64) -> bool {
+        self.now_ms = now_ms;
+        self.redraw();
+        self.animating()
+    }
+
+    pub fn animating(&self) -> bool {
+        self.renderer.is_some()
+            && self
+                .tracker
+                .animating(&self.states(), self.now_ms, self.reduced)
+    }
+
     pub fn renderer(&self) -> Option<&R> {
         self.renderer.as_ref()
     }
 
+    fn states(&self) -> Vec<AgentState> {
+        self.specs
+            .iter()
+            .take(MAX_AGENTS)
+            .map(|s| s.state)
+            .collect()
+    }
+
     fn redraw(&mut self) {
+        let anim = self
+            .tracker
+            .sample(&self.states(), self.now_ms, self.reduced);
         if let Some(r) = self.renderer.as_mut() {
-            r.frame(&FrameView::build(
+            r.frame(&FrameView::build_at(
                 CANVAS_W as f32,
                 CANVAS_H as f32,
                 &self.specs,
+                &anim,
             ));
         }
     }
@@ -327,18 +384,31 @@ mod tests {
         );
     }
 
+    fn edit(agent: &str, ts_ms: u64) -> monitor_core::Edit {
+        monitor_core::Edit {
+            id: format!("{agent}{ts_ms}"),
+            path: "src/x.rs".into(),
+            agent: Some(agent.into()),
+            old: String::new(),
+            new: String::new(),
+            ts_ms,
+        }
+    }
+
     fn states_of(
-        agents: &[(&str, AgentStatus, Option<&str>)],
+        agents: &[(&str, AgentStatus)],
         act: &[(&str, monitor_core::Activity)],
+        edits: Vec<monitor_core::Edit>,
+        now_ms: Option<u64>,
     ) -> Vec<AgentState> {
         let mut s = Snapshot::default();
-        for (n, status, tool) in agents {
+        for (n, status) in agents {
             s.apply(&Event::Agent(AS {
                 id: (*n).into(),
                 name: (*n).into(),
                 parent: None,
                 status: *status,
-                last_tool: tool.map(Into::into),
+                last_tool: None,
             }));
         }
         s.activity = act
@@ -349,32 +419,54 @@ mod tests {
                 last_ms: None,
             })
             .collect();
+        s.recent_edits = edits;
+        s.now_ms = now_ms;
         crab_specs(&s).iter().map(|c| c.state).collect()
+    }
+
+    const AGENTS: [(&str, AgentStatus); 6] = [
+        ("w", AgentStatus::Active),
+        ("r", AgentStatus::Active),
+        ("a", AgentStatus::Idle),
+        ("d", AgentStatus::Done),
+        ("e", AgentStatus::Active),
+        ("sleepy", AgentStatus::Idle),
+    ];
+
+    fn acts() -> [(&'static str, monitor_core::Activity); 6] {
+        use monitor_core::Activity as A;
+        [
+            ("w", A::Working),
+            ("r", A::Reviewing),
+            ("a", A::Asleep),
+            ("d", A::Working),
+            ("e", A::Working),
+            ("sleepy", A::Asleep),
+        ]
     }
 
     #[test]
     fn roster_states_map_to_scene_states() {
-        use monitor_core::Activity as A;
-        let got = states_of(
-            &[
-                ("w", AgentStatus::Active, Some("Read")),
-                ("r", AgentStatus::Active, None),
-                ("a", AgentStatus::Idle, Some("Read")),
-                ("d", AgentStatus::Done, Some("Edit")),
-                ("e", AgentStatus::Active, Some("Edit")),
-                ("sleepy", AgentStatus::Idle, Some("Edit")),
-            ],
-            &[
-                ("w", A::Working),
-                ("r", A::Reviewing),
-                ("a", A::Asleep),
-                ("d", A::Working),
-                ("e", A::Working),
-                ("sleepy", A::Asleep),
-            ],
-        );
         use AgentState::*;
+        let got = states_of(&AGENTS, &acts(), vec![], Some(100_000));
+        assert_eq!(got, [Working, Working, Asleep, Asleep, Working, Asleep]);
+    }
+
+    #[test]
+    fn an_awake_agent_with_a_fresh_edit_is_writing_and_others_are_not() {
+        use AgentState::*;
+        let edits = vec![
+            edit("e", 98_000),
+            edit("d", 99_000),
+            edit("sleepy", 99_000),
+            edit("w", 10_000),
+        ];
+        let got = states_of(&AGENTS, &acts(), edits.clone(), Some(100_000));
         assert_eq!(got, [Working, Working, Asleep, Asleep, Writing, Asleep]);
+        let late = states_of(&AGENTS, &acts(), edits.clone(), Some(104_001));
+        assert_eq!(late[4], Working, "the edit is older than the window");
+        let no_clock = states_of(&AGENTS, &acts(), edits, None);
+        assert_eq!(no_clock[4], Working);
     }
 
     #[test]
