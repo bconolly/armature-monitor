@@ -7,10 +7,17 @@
 //!   Escaped forms are only partly handled (`\"password\":\"x\"` is).
 //! - `path_denied` is lexical only. It does not resolve symlinks or `..`;
 //!   the caller must canonicalise and confine paths first.
-//! - Known limits, NOT covered by `redact` yet: JWTs, Stripe and Slack
-//!   tokens, `Authorization: Basic ...` and `x-api-key` headers, PuTTY `.ppk`
-//!   key files, and a bare `auth` key (it would also take `author:`).
-//!   Accepted over-redaction (fail closed): a URL tail of digits followed by
+//! - Known limits, NOT covered by `redact`: PuTTY `.ppk` key files, a bare
+//!   `auth` key (it would also take `author:`), a bare `Basic <b64>` without
+//!   its `Authorization` header, other `Authorization` schemes, and Stripe
+//!   `pk_` keys (public by design). An unquoted value shows every word after
+//!   its first (`password: two words`), and ends early at `;` or `)`. A typed
+//!   binding (`const API_KEY: &str = "x"`) takes the type as the value and
+//!   leaves the literal. A YAML continuation at the key's own indent is a
+//!   sibling, not part of the value.
+//!   Accepted over-redaction (fail closed): a JWT segment longer than 1 KiB
+//!   is taken whole; token prefixes need no word boundary (`task_live_` plus
+//!   ten letters reads as a Stripe key); a URL tail of digits followed by
 //!   `@` in the same token is read as a password (`https://host:8080/a@b`);
 //!   with a `:` before the first `/`, a token that outruns 256 chars with no
 //!   `@` is redacted from the colon to its end; a password followed by `@`
@@ -22,6 +29,7 @@
 #[cfg(test)]
 mod planted;
 mod scan;
+mod tokens;
 
 use scan::match_at;
 

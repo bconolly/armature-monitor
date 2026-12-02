@@ -1,7 +1,7 @@
 //! Pattern matchers over a char slice. Each returns the end index of a match
 //! starting at `i`; the caller decides what to keep.
 
-use super::{IDENT_SCAN_CAP, MARK};
+use super::{tokens, IDENT_SCAN_CAP, MARK};
 
 pub(super) fn starts_with_ci(c: &[char], i: usize, pat: &str) -> bool {
     let mut k = i;
@@ -128,6 +128,16 @@ pub(super) fn match_at(c: &[char], i: usize, prev: Option<char>) -> Option<(usiz
     }
     if let Some(m) = url_userinfo(c, i) {
         return Some(m);
+    }
+    // Token shapes with a long distinctive prefix need no boundary either.
+    if let Some(m) = tokens::basic_auth(c, i) {
+        return Some(m);
+    }
+    if let Some(end) = tokens::jwt(c, i)
+        .or_else(|| tokens::stripe(c, i))
+        .or_else(|| tokens::slack(c, i))
+    {
+        return Some((i, end));
     }
     let boundary = !prev.is_some_and(char::is_alphanumeric);
     if boundary {
@@ -260,7 +270,7 @@ fn wide_userinfo(c: &[char], start: usize, run: usize) -> Option<(usize, usize)>
 /// identifier, e.g. `DB_PASSWORD`) followed by `=` or `:`. Keeps the key and
 /// separator, redacts the value, which may sit on the next indented line.
 pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
-    const KEYS: [&str; 11] = [
+    const KEYS: [&str; 12] = [
         "password",
         "passwd",
         "pwd",
@@ -272,6 +282,8 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
         "access_key",
         "credential",
         "privatekey",
+        // Matches inside `x-api-key` too.
+        "api-key",
     ];
     let key = KEYS.iter().find(|k| starts_with_ci(c, i, k))?;
     let mut j = i + key.len();
@@ -284,7 +296,7 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     } else if matches!(c.get(j), Some('"') | Some('\'')) {
         j += 1; // closing quote of a JSON-style key
     }
-    j += run_len(c, j, |ch| ch == ' ' || ch == '\t');
+    j += run_len(c, j, is_inline_space);
     match c.get(j) {
         Some(':') | Some('=') => j += 1,
         _ => return None,
@@ -292,7 +304,7 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     if matches!(c.get(j), Some('=') | Some('>')) {
         j += 1; // `==`, `:=`, `=>`
     }
-    j += run_len(c, j, |ch| ch == ' ' || ch == '\t');
+    j += run_len(c, j, is_inline_space);
     if matches!(c.get(j)?, '\n' | '\r') {
         return next_line_value(c, j, key_indent(c, i));
     }
@@ -303,10 +315,15 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
             return Some((j, end));
         }
     }
-    if v != j {
+    // A `#` after blanks starts a comment, so the value is on the next line.
+    let comment = c.get(v) == Some(&'#') && v > 0 && c[v - 1].is_whitespace();
+    if v != j || comment {
         // A tag or anchor goes with its value: both are redacted.
         let inner = if matches!(c.get(v), Some('\n' | '\r')) {
             next_line_value(c, v, ki)
+        } else if comment {
+            let eol = v + run_len(c, v, |ch| ch != '\n' && ch != '\r');
+            next_line_value(c, eol, ki)
         } else {
             value_end(c, v, false).map(|m| continue_value(c, v, m, ki))
         };
@@ -362,6 +379,12 @@ fn key_indent(c: &[char], i: usize) -> usize {
         .rposition(|&ch| ch == '\n' || ch == '\r')
         .map_or(if from == 0 { 0 } else { i }, |p| from + p + 1);
     run_len(c, start, is_blank_char).min(i - start)
+}
+
+/// Whitespace that does not end the line. Wider than `is_blank_char` so a
+/// non-breaking or ideographic space after a separator cannot hide a value.
+fn is_inline_space(ch: char) -> bool {
+    ch.is_whitespace() && ch != '\n' && ch != '\r'
 }
 
 fn is_blank_char(ch: char) -> bool {

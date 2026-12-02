@@ -598,6 +598,50 @@ fn input_is_bounded_before_the_scan() {
     assert!(redact(&huge).len() <= MAX_BYTES + TRUNC.len());
 }
 
+#[test]
+fn unicode_space_around_the_separator_does_not_hide_the_value() {
+    for sp in ["\u{a0}", "\u{3000}", "\u{2003}", " \u{a0} "] {
+        for s in [
+            format!("password:{sp}{RUN}"),
+            format!("password{sp}={sp}\"{RUN}\""),
+            format!("{{\"token\":{sp}\"{RUN}\"}}"),
+        ] {
+            let out = redact(&s);
+            assert!(!out.contains("QQQQ"), "{s:?} -> {out:?}");
+            assert_eq!(redact(&out), out, "{s:?}");
+        }
+    }
+    // A line break is not inline space: the value is still the next line.
+    assert!(!redact(&format!("token:\u{a0}\n  {RUN}")).contains("QQQQ"));
+}
+
+#[test]
+fn yaml_comment_after_a_tag_or_key_is_not_the_value() {
+    for s in [
+        format!("token: !!str # c\n  {RUN}"),
+        format!("token: &a !!str  # a longer comment\n  {RUN}"),
+        format!("token: # c\n  {RUN}"),
+        format!("token: !!str # c\r\n  {RUN}\n  {RUN}2"),
+    ] {
+        let out = redact(&s);
+        assert!(!out.contains("QQQQ"), "{s:?} -> {out:?}");
+        assert_eq!(redact(&out), out, "{s:?}");
+    }
+    // Nothing follows the comment: only the comment line is at stake.
+    let out = redact("token: !!str # c\nnext: 1");
+    assert!(out.ends_with("\nnext: 1"), "{out}");
+}
+
+/// Indent of the line the planted key lands on: the leading blanks of the last
+/// line of what precedes it, or none when a padding run of text comes first.
+fn key_line_indent(pre: &str, pad: Option<usize>) -> usize {
+    if pad.is_some() {
+        return 0;
+    }
+    let line = pre.rsplit(['\n', '\r']).next().unwrap_or("");
+    line.chars().take_while(|&c| c == ' ' || c == '\t').count()
+}
+
 proptest! {
     #[test]
     fn planted_secret_wrapped_in_text_never_survives(
@@ -606,18 +650,21 @@ proptest! {
         which in 0usize..19,
         pad in prop::option::of(16_300usize..16_420),
     ) {
+        // A continuation must be deeper than the key to belong to its value, so
+        // it is indented from the key line's own indent, whatever `pre` holds.
+        let ind = " ".repeat(key_line_indent(&pre, pad) + 2);
         let secret = [pem(), pem_no_end(), url(), yaml(), format!("token: {}", pem()),
             format!("token: |\n  a\n  {RUN}\n  b"), format!("token:\n  a\n  {RUN}\n  b"),
             format!("https://user:p@ss/{RUN}@host.invalid/x"),
             format!("https://user:12/{}@host.invalid", RUN.repeat(14)),
             format!("token: !!str |\n  {RUN}"),
-            format!("token: {RUN}\n  {RUN}2"),
+            format!("token: {RUN}\n{ind}{RUN}2"),
             format!("password:\r  {RUN}"),
-            format!("token: \"{RUN}\n  {RUN}\""),
+            format!("token: \"{RUN}\n{ind}{RUN}\""),
             format!("token: !!str {RUN}"),
             format!("token: &a {RUN}"),
             format!("token: &a !!str \"{RUN}\""),
-            format!("token: !!str {RUN}\n  {RUN}2"),
+            format!("token: !!str {RUN}\n{ind}{RUN}2"),
             format!("https://user:p@ss/{}@host.invalid", RUN.repeat(14)),
             format!("https://user:p@ss?{}@host.invalid/x", "Q".repeat(300))][which].clone();
         let pre = pad.map_or(pre.clone(), |n| format!("{}{pre}", "a".repeat(n)));
