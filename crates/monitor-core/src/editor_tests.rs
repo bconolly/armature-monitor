@@ -1,6 +1,8 @@
 use super::*;
+use proptest::prelude::*;
 
 const H1: &str = "1111111111111111111111111111111111111111";
+const H2: &str = "2222222222222222222222222222222222222222";
 
 fn loaded(content: &str, hash: &str) -> Event {
     Event::Loaded(Ok(Loaded {
@@ -27,6 +29,25 @@ fn reviewed() -> Editor {
     e.step(Event::Edit("new\n".into()));
     e.step(Event::Review);
     e
+}
+
+#[test]
+fn only_the_five_documents_are_offered_or_opened() {
+    let mut e = Editor::default();
+    e.step(Event::Start);
+    e.step(Event::Listed(
+        ["plan.md", "../secret", "progress.md", "ux.md", "plan.md"]
+            .map(String::from)
+            .to_vec(),
+    ));
+    assert_eq!(e.view().docs, ["plan.md", "ux.md"]);
+    assert_eq!(e.step(Event::Open("progress.md".into())), None);
+    assert_eq!(e.step(Event::Open("../plan.md".into())), None);
+    assert_eq!(
+        e.step(Event::Open("security.md".into())),
+        None,
+        "not listed"
+    );
 }
 
 #[test]
@@ -59,4 +80,214 @@ fn editing_after_review_needs_a_new_review() {
     assert_eq!(e.step(Event::Save), None);
     e.step(Event::Edit("old\n".into()));
     assert_eq!(e.state(), State::Clean, "back to the disk text");
+}
+
+#[test]
+fn review_diff_has_signs_against_disk() {
+    let v = reviewed().view();
+    let signs: Vec<_> = v.diff.iter().map(|l| (l.kind, l.text.as_str())).collect();
+    use crate::diff::DiffKind::*;
+    assert_eq!(signs[0], (Removed, "old"));
+    assert_eq!(signs[1], (Added, "new"));
+}
+
+#[test]
+fn conflict_keeps_the_text_and_blocks_save_until_reload() {
+    let mut e = reviewed();
+    e.step(Event::Save);
+    e.step(Event::Saved(Err(SaveError::Conflict)));
+    let v = e.view();
+    assert_eq!(e.state(), State::Conflict);
+    assert_eq!(v.text, "new\n");
+    assert!(!v.can_save && !v.can_review);
+    assert!(v.notice.unwrap().contains("changed on disk"));
+    // Editing in a conflict neither saves nor leaves it.
+    e.step(Event::Edit("more\n".into()));
+    assert_eq!((e.state(), e.text()), (State::Conflict, "more\n"));
+    assert_eq!(e.step(Event::Save), None);
+    assert_eq!(e.step(Event::Review), None);
+    // A push does not rescue it either.
+    assert_eq!(e.step(Event::Pushed), None);
+    assert_eq!(e.step(Event::Reload), Some(Request::Read("plan.md".into())));
+    assert_eq!(e.state(), State::Conflict, "until the new text arrives");
+    e.step(loaded("disk\n", H2));
+    assert_eq!((e.state(), e.text()), (State::Clean, "disk\n"));
+}
+
+#[test]
+fn a_failed_reload_keeps_the_owner_text() {
+    let mut e = reviewed();
+    e.step(Event::Reload);
+    e.step(Event::Loaded(Err(LoadError::Refused)));
+    assert_eq!((e.state(), e.text()), (State::Reviewed, "new\n"));
+    assert!(e.view().notice.is_some());
+}
+
+#[test]
+fn a_save_succeeds_to_a_clean_editor_on_the_new_base() {
+    let mut e = reviewed();
+    e.step(Event::Save);
+    e.step(Event::Saved(Ok(H2.into())));
+    assert_eq!((e.state(), e.text()), (State::Clean, "new\n"));
+    e.step(Event::Edit("x\n".into()));
+    e.step(Event::Review);
+    match e.step(Event::Save) {
+        Some(Request::Put { base_hash, .. }) => assert_eq!(base_hash, H2),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_failed_save_keeps_text_and_allows_a_retry() {
+    for err in [SaveError::TooLarge, SaveError::Failed] {
+        let mut e = reviewed();
+        e.step(Event::Save);
+        e.step(Event::Saved(Err(err)));
+        assert_eq!((e.state(), e.text()), (State::Reviewed, "new\n"));
+        assert!(e.view().notice.is_some());
+    }
+}
+
+#[test]
+fn a_push_never_clobbers_unsaved_text() {
+    for mut e in [reviewed(), {
+        let mut d = open();
+        d.step(Event::Edit("typed\n".into()));
+        d
+    }] {
+        let before = (e.state(), e.text().to_string());
+        assert_eq!(e.step(Event::Pushed), None);
+        e.step(loaded("other\n", H2));
+        assert_eq!((e.state(), e.text().to_string()), before);
+    }
+}
+
+#[test]
+fn a_push_refreshes_a_clean_editor_but_not_one_the_owner_typed_into_meanwhile() {
+    let mut e = open();
+    assert_eq!(e.step(Event::Pushed), Some(Request::Read("plan.md".into())));
+    e.step(loaded("disk2\n", H2));
+    assert_eq!(e.text(), "disk2\n");
+    assert_eq!(e.step(Event::Pushed), Some(Request::Read("plan.md".into())));
+    e.step(Event::Edit("mine\n".into()));
+    e.step(loaded("disk3\n", H1));
+    assert_eq!((e.state(), e.text()), (State::Dirty, "mine\n"));
+}
+
+#[test]
+fn a_reply_nobody_asked_for_changes_nothing() {
+    let mut e = open();
+    e.step(Event::Edit("mine\n".into()));
+    e.step(loaded("x", H2));
+    e.step(Event::Saved(Ok(H2.into())));
+    assert_eq!((e.state(), e.text()), (State::Dirty, "mine\n"));
+}
+
+#[test]
+fn not_utf8_is_refused_with_a_message() {
+    let mut e = Editor::default();
+    e.step(Event::Start);
+    e.step(Event::Listed(vec!["plan.md".into()]));
+    e.step(Event::Open("plan.md".into()));
+    e.step(Event::Loaded(Err(LoadError::NotUtf8)));
+    assert!(e.view().current.is_none());
+    assert!(e.view().notice.unwrap().contains("UTF-8"));
+}
+
+#[test]
+fn switching_documents_needs_a_clean_editor() {
+    let mut e = open();
+    e.step(Event::Edit("typed\n".into()));
+    assert_eq!(e.step(Event::Open("ux.md".into())), None);
+    assert!(!e.view().can_pick);
+}
+
+fn event() -> impl Strategy<Value = Event> {
+    let text = prop::sample::select(vec!["", "old\n", "new\n", "a\nb"]).prop_map(String::from);
+    let hash = prop::sample::select(vec![H1, H2]).prop_map(String::from);
+    let name = prop::sample::select(vec!["plan.md", "ux.md", "x.md", ".."]).prop_map(String::from);
+    prop_oneof![
+        Just(Event::Start),
+        prop::collection::vec(name.clone(), 0..5).prop_map(Event::Listed),
+        name.prop_map(Event::Open),
+        (text.clone(), hash.clone())
+            .prop_map(|(content, hash)| Event::Loaded(Ok(Loaded { content, hash }))),
+        Just(Event::Loaded(Err(LoadError::Refused))),
+        text.prop_map(Event::Edit),
+        Just(Event::Review),
+        Just(Event::Save),
+        hash.prop_map(|h| Event::Saved(Ok(h))),
+        prop::sample::select(vec![
+            SaveError::Conflict,
+            SaveError::TooLarge,
+            SaveError::Failed
+        ])
+        .prop_map(|e| Event::Saved(Err(e))),
+        Just(Event::Reload),
+        Just(Event::Pushed),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// Over any event sequence: Save is enabled only in Reviewed and never in Conflict;
+    /// the owner's text changes only by typing or by a load that a Reload or Open asked
+    /// for; Conflict ends only by a load; a Put always carries the base the editor
+    /// last read or saved.
+    #[test]
+    fn transitions_stay_legal(events in prop::collection::vec(event(), 0..60)) {
+        let mut e = Editor::default();
+        let mut base: Option<String> = None;
+        let mut asked = false; // a Reload or Open read is out
+        for ev in events {
+            let (state, text) = (e.state(), e.text().to_string());
+            let request = e.step(ev.clone());
+            let v = e.view();
+            prop_assert_eq!(v.can_save, v.state == State::Reviewed);
+            prop_assert!(!(v.state == State::Conflict && v.can_save));
+            prop_assert!(v.docs.iter().all(|d| is_doc(d)));
+            match &request {
+                Some(Request::Read(n)) => {
+                    prop_assert!(is_doc(n));
+                    asked = asked || matches!(ev, Event::Open(_) | Event::Reload);
+                }
+                Some(Request::Put { base_hash, .. }) => {
+                    prop_assert_eq!(state, State::Reviewed);
+                    prop_assert_eq!(Some(base_hash), base.as_ref());
+                }
+                _ => {}
+            }
+            match &ev {
+                Event::Loaded(r) => {
+                    if e.text() != text {
+                        // Only a successful load the owner asked for may replace text.
+                        let Ok(l) = r else { panic!("failed load changed the text") };
+                        prop_assert_eq!(&l.content, e.text());
+                        if state != State::Clean {
+                            prop_assert!(asked, "unsaved text replaced without a Reload");
+                        }
+                    }
+                    if let Ok(l) = r {
+                        if e.text() == l.content && v.state == State::Clean {
+                            base = Some(l.hash.clone());
+                        }
+                    }
+                    asked = false;
+                }
+                Event::Edit(t) => prop_assert!(e.text() == text || e.text() == t),
+                _ => prop_assert_eq!(e.text(), text.as_str()),
+            }
+            if let (Event::Saved(Ok(h)), State::Saving) = (&ev, state) {
+                base = Some(h.clone());
+            }
+            if state == State::Conflict && v.state != State::Conflict {
+                prop_assert!(matches!(ev, Event::Loaded(Ok(_))));
+            }
+            if state != State::Saving && v.state == State::Saving {
+                prop_assert_eq!(state, State::Reviewed);
+                prop_assert!(matches!(ev, Event::Save));
+            }
+        }
+    }
 }
