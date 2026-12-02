@@ -318,6 +318,28 @@ fn yaml_value_on_the_key_line_continues_on_deeper_lines() {
 }
 
 #[test]
+fn yaml_key_line_value_with_trailing_blanks_or_comment_still_continues() {
+    for tail in ["   ", "\t", "  # note", " #"] {
+        let t = format!("token: {RUN}{tail}\n  {RUN}2\nnext: 1");
+        assert_eq!(redact(&t), "token: [REDACTED]\nnext: 1", "{tail:?}");
+    }
+    let t = format!("token: \"{RUN}\n  {RUN}2\"  \nnext: 1");
+    assert_eq!(redact(&t), "token: [REDACTED]\nnext: 1");
+}
+
+#[test]
+fn yaml_quote_that_may_be_open_folds_the_next_line_in() {
+    // A backslash-escaped closing quote, and a doubled single quote, do not
+    // end the value.
+    let t = format!("token: \"{RUN}\\\"\n  {RUN}2\" \nnext: 1");
+    assert_eq!(redact(&t), "token: [REDACTED]\nnext: 1");
+    let t = format!("token: '{RUN}''{RUN}2'\nnext: 1");
+    assert_eq!(redact(&t), "token: [REDACTED]\nnext: 1");
+    let t = format!("token: '{RUN}''\n  {RUN}2'\nnext: 1");
+    assert_eq!(redact(&t), "token: [REDACTED]\nnext: 1");
+}
+
+#[test]
 fn yaml_value_on_the_next_line_is_redacted() {
     assert_eq!(redact(&yaml()), "token:\n  [REDACTED]");
     assert_eq!(
