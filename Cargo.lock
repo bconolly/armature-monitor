@@ -78,6 +78,7 @@ name = "monitor-server"
 version = "0.1.0"
 dependencies = [
  "monitor-core",
+ "serde_json",
  "tempfile",
 ]
 

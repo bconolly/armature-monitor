@@ -194,12 +194,20 @@ fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     let keep_end = j;
     let first = *c.get(j)?;
     let end = if first == '\\' && c.get(j + 1) == Some(&'"') {
-        // escaped JSON string value: \"x\"
+        // Escaped JSON string value: \"x\". The terminator is `\"` with
+        // exactly one backslash; a longer run (`\\\"`) is an escaped quote
+        // inside the value. Runs of backslashes are skipped whole.
         let mut k = j + 2;
         loop {
             match c.get(k) {
                 None | Some('\n') => break k,
-                Some('\\') if c.get(k + 1) == Some(&'"') => break k + 2,
+                Some('\\') => {
+                    let n = run_len(c, k, |ch| ch == '\\');
+                    if n == 1 && c.get(k + 1) == Some(&'"') {
+                        break k + 2;
+                    }
+                    k += n;
+                }
                 Some(_) => k += 1,
             }
         }
@@ -297,7 +305,11 @@ pub fn path_denied(path: &str) -> bool {
     if *name == "config.json" && dirs.last() == Some(&".docker") {
         return true;
     }
+    if dirs.last() == Some(&".cargo") && (*name == "credentials" || *name == "credentials.toml") {
+        return true;
+    }
     DENY_NAMES.contains(name)
+        || (name.starts_with("secrets") && name.ends_with(".toml"))
         || DENY_PREFIXES.iter().any(|p| name.starts_with(p))
         || (name.ends_with(".json") && DENY_JSON_PREFIXES.iter().any(|p| name.starts_with(p)))
         || DENY_SUFFIXES.iter().any(|x| name.ends_with(x))
@@ -478,5 +490,59 @@ mod tests {
         // exactly at the cap: no truncation
         let exact = "a".repeat(16_384);
         assert_eq!(redact(&exact), exact);
+    }
+
+    #[test]
+    fn path_denied_cargo_credentials_and_secrets_toml() {
+        for p in [
+            "a/.cargo/credentials",
+            "a/.cargo/credentials.toml",
+            "a/Secrets.toml",
+            "secrets-prod.toml",
+            "a/secretsprod.toml",
+            "a/SECRETS_x.TOML",
+        ] {
+            assert!(path_denied(p), "{p}");
+        }
+        for p in [
+            "docs/secrets_policy.md",
+            "a/credentials",
+            "a/.cargo/config.toml",
+            "a/secrets_policy.rs",
+        ] {
+            assert!(!path_denied(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn path_denied_parity_with_armature_deny_list() {
+        let raw = include_str!("../tests/fixtures/armature-deny.json");
+        let v: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let entries = v["deny"].as_array().unwrap();
+        assert!(entries.len() > 50);
+        for e in entries {
+            let e = e.as_str().unwrap();
+            let glob = e
+                .strip_prefix("Read(")
+                .and_then(|x| x.strip_suffix(')'))
+                .unwrap();
+            let sample = glob.replace("**", "a/b").replace('*', "x");
+            assert!(path_denied(&sample), "{e} -> {sample}");
+        }
+    }
+
+    #[test]
+    fn redacts_escaped_value_with_escaped_backslash_and_quote() {
+        let t = r#"{\"password\":\"a\\\"b\",\"id\":1}"#;
+        let out = redact(t);
+        assert!(!out.contains("a\\") && !out.contains("b\\\""), "{out}");
+        assert!(out.contains(r#"\"id\":1"#), "{out}");
+        // value ending in an escaped backslash, then terminator
+        let t2 = r#"{\"password\":\"ab\\\\\",\"id\":2}"#;
+        let out2 = redact(t2);
+        assert!(!out2.contains("ab"), "{out2}");
+        // unterminated: no panic
+        let _ = redact(r#"\"password\":\"abc\"#);
+        let _ = redact("\\\"password\\\":\\\"é\\\\");
     }
 }
