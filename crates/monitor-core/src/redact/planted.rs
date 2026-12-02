@@ -376,6 +376,61 @@ fn yaml_key_indent_is_found_far_back_and_at_the_start_of_the_input() {
 }
 
 #[test]
+fn yaml_tag_or_anchor_before_a_plain_or_quoted_value_is_redacted_with_it() {
+    let cases = [
+        format!("password: !!str {RUN}"),
+        format!("private_key: !!binary {RUN}"),
+        format!("token: &tok {RUN}"),
+        format!("token: !!str \"{RUN}\""),
+        format!("token: &a !!str \"{RUN}\""),
+        format!("token: !!str '{RUN}'"),
+        format!("token = !!str {RUN}"),
+    ];
+    for t in cases {
+        let key = t.split(['=', ':']).next().unwrap().trim().to_string();
+        assert_eq!(
+            redact(&t),
+            format!(
+                "{key}{}[REDACTED]",
+                &t[key.len()..t.find(['!', '&']).unwrap()]
+            ),
+            "{t}"
+        );
+    }
+    let t = format!("token: !!str {RUN}\n  {RUN}2\nnext: 1");
+    assert_eq!(redact(&t), "token: [REDACTED]\nnext: 1");
+    let t = format!("token: !!str\n  {RUN}\nnext: 1");
+    assert_eq!(redact(&t), "token: [REDACTED]\nnext: 1");
+    assert_eq!(
+        redact("token: !!str\nnext: 1"),
+        "token: [REDACTED]\nnext: 1"
+    );
+    assert_eq!(redact("token: &a [REDACTED]"), "token: [REDACTED]");
+    let once = redact(&t);
+    assert_eq!(redact(&once), once);
+}
+
+#[test]
+fn url_with_an_at_then_a_delimiter_fails_closed_when_the_window_is_cut() {
+    for sep in ["/", "?", "#"] {
+        for n in [300, 2100] {
+            let t = format!("https://user:p@ss{sep}{}@host.invalid/x", "Q".repeat(n));
+            let out = redact(&t);
+            assert!(!out.contains("QQQQ"), "{sep} {n}");
+            assert_eq!(redact(&out), out);
+        }
+    }
+    // A cut window with a later `@` still takes the whole token.
+    let t = format!(
+        "https://u:p@h/{}@x/{}@y end",
+        "Q".repeat(200),
+        "Q".repeat(200)
+    );
+    let out = redact(&t);
+    assert!(!out.contains("QQQQ") && out.ends_with(" end"), "{out}");
+}
+
+#[test]
 fn yaml_value_on_the_next_line_is_redacted() {
     assert_eq!(redact(&yaml()), "token:\n  [REDACTED]");
     assert_eq!(
@@ -532,7 +587,7 @@ proptest! {
     fn planted_secret_wrapped_in_text_never_survives(
         pre in "[^Q]{0,60}",
         post in "[^Q]{0,60}",
-        which in 0usize..13,
+        which in 0usize..19,
         pad in prop::option::of(16_300usize..16_420),
     ) {
         let secret = [pem(), pem_no_end(), url(), yaml(), format!("token: {}", pem()),
@@ -542,7 +597,13 @@ proptest! {
             format!("token: !!str |\n  {RUN}"),
             format!("token: {RUN}\n  {RUN}2"),
             format!("password:\r  {RUN}"),
-            format!("token: \"{RUN}\n  {RUN}\"")][which].clone();
+            format!("token: \"{RUN}\n  {RUN}\""),
+            format!("token: !!str {RUN}"),
+            format!("token: &a {RUN}"),
+            format!("token: &a !!str \"{RUN}\""),
+            format!("token: !!str {RUN}\n  {RUN}2"),
+            format!("https://user:p@ss/{}@host.invalid", RUN.repeat(14)),
+            format!("https://user:p@ss?{}@host.invalid/x", "Q".repeat(300))][which].clone();
         let pre = pad.map_or(pre.clone(), |n| format!("{}{pre}", "a".repeat(n)));
         let out = redact(&format!("{pre}{secret}{post}"));
         prop_assert!(!out.contains("QQQQ"), "{}", out);
