@@ -8,6 +8,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use monitor_core::lane::LaneSlice;
 use monitor_core::{Event, Snapshot, TaskRow};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -78,6 +79,12 @@ impl State {
         self.push(Event::Tasks(rows));
     }
 
+    /// The lane built from the planning files, by its own adapter, never from
+    /// a transcript.
+    pub fn set_lane(&mut self, lane: Vec<LaneSlice>) {
+        self.push(Event::Lane(lane));
+    }
+
     /// The clock moved. Called only with a reading from the `Clock` port.
     pub fn tick(&mut self, now_ms: u64) {
         self.push(Event::Tick { now_ms });
@@ -106,6 +113,7 @@ enum Msg {
     Observed(Vec<Event>),
     Tick(u64),
     Tasks(Vec<TaskRow>),
+    Lane(Vec<LaneSlice>),
     Subscribe(oneshot::Sender<Subscription>),
 }
 
@@ -121,6 +129,10 @@ impl StateHandle {
 
     pub async fn tasks(&self, rows: Vec<TaskRow>) {
         let _ = self.tx.send(Msg::Tasks(rows)).await;
+    }
+
+    pub async fn lane(&self, lane: Vec<LaneSlice>) {
+        let _ = self.tx.send(Msg::Lane(lane)).await;
     }
 
     pub async fn tick(&self, now_ms: u64) {
@@ -148,6 +160,7 @@ pub fn spawn_state_with(active_window_ms: u64, backlog: usize) -> StateHandle {
                 Msg::Observed(events) => st.observed(events),
                 Msg::Tick(now) => st.tick(now),
                 Msg::Tasks(rows) => st.set_tasks(rows),
+                Msg::Lane(lane) => st.set_lane(lane),
                 Msg::Subscribe(reply) => {
                     let _ = reply.send(st.subscribe());
                 }
@@ -229,11 +242,15 @@ mod tests {
             Event::Gate { approved: true },
             Event::PlanPresent(true),
             Event::Tasks(vec![]),
+            Event::Lane(vec![LaneSlice {
+                name: "planted".into(),
+                tasks: vec![],
+            }]),
             seen("main", 5),
         ]);
         let snap = st.subscribe().snapshot;
         assert_eq!(snap.now_ms, None);
-        assert!(!snap.gate_approved && !snap.plan_present);
+        assert!(!snap.gate_approved && !snap.plan_present && snap.lane.is_empty());
         assert_eq!(st.seq(), 1, "only the activity record was applied");
         st.tick(10);
         assert_eq!(st.subscribe().snapshot.now_ms, Some(10));

@@ -13,13 +13,16 @@ use crate::adapters::entropy::OsEntropy;
 use crate::adapters::progress::ProgressWatch;
 use crate::adapters::session::{Discovery, FsLocator};
 use crate::adapters::tail::{run_with, Follower};
+use crate::adapters::watch::FsPlanSource;
 use crate::app::launch::Launch;
+use crate::app::plan::spawn_plan_feed;
 use crate::app::state::{spawn_state, spawn_ticker};
 use crate::cli::Cli;
 use crate::http::static_files::Diag;
 use crate::ports::{BrowserOpener, SessionLocator};
 
 const RESCAN_EVERY: Duration = Duration::from_secs(1);
+const PLAN_POLL: Duration = Duration::from_millis(250);
 const IDLE: Duration = Duration::from_millis(200);
 
 /// Looks again for session files and for a changed task table, at most once a second.
@@ -79,6 +82,12 @@ pub async fn start(
 
     let state = spawn_state(cli.active_window_secs.saturating_mul(1000));
     spawn_ticker(state.clone(), Arc::new(SystemClock), Duration::from_secs(1));
+    spawn_plan_feed(
+        state.clone(),
+        FsPlanSource::new(&project),
+        Arc::new(SystemClock),
+        PLAN_POLL,
+    );
     let mut rescan = Rescan {
         discovery: Discovery::default(),
         progress: ProgressWatch::new(&project),
@@ -139,6 +148,11 @@ mod tests {
         std::fs::write(
             project.join("docs/plan/progress.md"),
             "| T1 | building | 1 | base: x |\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("docs/plan/plan.md"),
+            "| Task id | Slice | Name |\n|---|---|---|\n| T1 | S1 One | Alpha |\n",
         )
         .unwrap();
         let home = dir.path().join("home");
@@ -207,15 +221,18 @@ mod tests {
         );
         let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
         let seen = tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut tasks, mut lane) = (false, false);
             while let Some(Ok(Message::Text(t))) = ws.next().await {
-                if t.contains(r#""id":"T1""#) {
+                tasks |= t.contains(r#""id":"T1""#);
+                lane |= t.contains(r#""name":"Alpha""#);
+                if tasks && lane {
                     return true;
                 }
             }
             false
         })
         .await;
-        assert_eq!(seen, Ok(true));
+        assert_eq!(seen, Ok(true), "task table and lane both reach the socket");
 
         // Nothing but the launch line was written, and the token appears nowhere.
         let logged = diag_text(&diag);
