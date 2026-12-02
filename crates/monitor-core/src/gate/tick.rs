@@ -92,6 +92,18 @@ pub fn approval_line_ticked(bytes: &[u8]) -> bool {
         .is_some_and(|f| f.ticked)
 }
 
+/// 1-based number of the one approval line, so the dialog can name the line it ticks.
+pub fn approval_line_number(bytes: &[u8]) -> Option<usize> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let found = find_approval(text).ok()?;
+    Some(
+        1 + text.as_bytes()[..found.mark_at]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,6 +113,19 @@ mod tests {
 
     fn doc(body: &str) -> Vec<u8> {
         format!("# T\n\n## Planning gate checklist\n\n{body}\n## Next\n").into_bytes()
+    }
+
+    #[test]
+    fn the_approval_line_is_named_by_its_one_based_number() {
+        // Header, blank, heading, blank, then the line.
+        assert_eq!(approval_line_number(&doc(LINE)), Some(5));
+        assert_eq!(approval_line_number(&doc("- [x] Plan approved")), Some(5));
+        let crlf = b"## Planning gate checklist\r\n- [ ] Plan approved\r\n";
+        assert_eq!(approval_line_number(crlf), Some(2));
+        assert_eq!(approval_line_number(b"nothing"), None);
+        assert_eq!(approval_line_number(&[0xff]), None);
+        let two = doc(&format!("{LINE}\n{LINE}"));
+        assert_eq!(approval_line_number(&two), None);
     }
 
     #[test]

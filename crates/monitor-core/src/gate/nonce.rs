@@ -15,7 +15,6 @@ pub enum NonceStatus {
     },
     Consumed,
     Expired,
-    Superseded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,15 +25,34 @@ pub struct Redeemed {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NonceError {
-    /// Unknown, already consumed, expired or superseded.
+    /// Unknown, already consumed, expired, or replaced by a newer dialog's nonce.
     Invalid,
     /// The request hash is not the approved hash the nonce was bound to. The nonce is consumed.
     HashMismatch,
 }
 
-#[derive(Debug, Default)]
+/// Shortest nonce id accepted: 32 hex characters is 128 bits from the entropy port.
+pub const MIN_ID_LEN: usize = 32;
+
+/// The id given to `issue` was shorter than [`MIN_ID_LEN`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdTooShort;
+
+#[derive(Default)]
 pub struct NonceBook {
     current: Option<(String, NonceStatus)>,
+}
+
+// By hand: the id is the one-time secret, so no log line may ever print it.
+impl std::fmt::Debug for NonceBook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("NonceBook");
+        match &self.current {
+            Some((_, status)) => d.field("id", &"[redacted]").field("status", status),
+            None => d.field("current", &"none"),
+        };
+        d.finish()
+    }
 }
 
 impl NonceBook {
@@ -42,8 +60,18 @@ impl NonceBook {
         Self::default()
     }
 
-    /// Issue a nonce; any live predecessor becomes `Superseded`.
-    pub fn issue(&mut self, id: String, source: BlobHash, approved: BlobHash, now: u64) {
+    /// Issue a nonce. The book holds one, so a live predecessor stops being redeemable: its id no
+    /// longer matches. An id under [`MIN_ID_LEN`] is refused and the book is left as it was.
+    pub fn issue(
+        &mut self,
+        id: String,
+        source: BlobHash,
+        approved: BlobHash,
+        now: u64,
+    ) -> Result<(), IdTooShort> {
+        if id.len() < MIN_ID_LEN {
+            return Err(IdTooShort);
+        }
         self.current = Some((
             id,
             NonceStatus::Issued {
@@ -52,6 +80,7 @@ impl NonceBook {
                 expires_at: now.saturating_add(NONCE_TTL_MS),
             },
         ));
+        Ok(())
     }
 
     /// Expire the outstanding nonce when its time has passed.
@@ -117,9 +146,14 @@ mod tests {
         BlobHash::of_blob(&[n])
     }
 
-    fn issued(id: &str, now: u64) -> NonceBook {
+    /// A valid-length id for a short label.
+    fn id(label: &str) -> String {
+        format!("{label}_{}", "0".repeat(MIN_ID_LEN))
+    }
+
+    fn issued(label: &str, now: u64) -> NonceBook {
         let mut b = NonceBook::new();
-        b.issue(id.into(), h(1), h(2), now);
+        b.issue(id(label), h(1), h(2), now).unwrap();
         b
     }
 
@@ -136,36 +170,36 @@ mod tests {
     #[test]
     fn redeems_once() {
         let mut b = issued("n1", 0);
-        let r = b.redeem("n1", &h(2), 1).unwrap();
+        let r = b.redeem(&id("n1"), &h(2), 1).unwrap();
         assert_eq!((r.source_hash, r.approved_hash), (h(1), h(2)));
-        assert_eq!(b.redeem("n1", &h(2), 2), Err(NonceError::Invalid));
+        assert_eq!(b.redeem(&id("n1"), &h(2), 2), Err(NonceError::Invalid));
         assert_eq!(b.status().unwrap().1, &NonceStatus::Consumed);
     }
 
     #[test]
     fn wrong_hash_consumes() {
         let mut b = issued("n1", 0);
-        assert_eq!(b.redeem("n1", &h(9), 1), Err(NonceError::HashMismatch));
-        assert_eq!(b.redeem("n1", &h(2), 2), Err(NonceError::Invalid));
+        assert_eq!(b.redeem(&id("n1"), &h(9), 1), Err(NonceError::HashMismatch));
+        assert_eq!(b.redeem(&id("n1"), &h(2), 2), Err(NonceError::Invalid));
     }
 
     #[test]
     fn unknown_id_changes_nothing() {
         let mut b = issued("n1", 0);
-        assert_eq!(b.redeem("zz", &h(2), 1), Err(NonceError::Invalid));
-        assert!(b.redeem("n1", &h(2), 2).is_ok());
+        assert_eq!(b.redeem(&id("zz"), &h(2), 1), Err(NonceError::Invalid));
+        assert!(b.redeem(&id("n1"), &h(2), 2).is_ok());
     }
 
     #[test]
     fn expires_at_ttl() {
         let mut b = issued("n1", 100);
         assert_eq!(
-            b.redeem("n1", &h(2), 100 + NONCE_TTL_MS),
+            b.redeem(&id("n1"), &h(2), 100 + NONCE_TTL_MS),
             Err(NonceError::Invalid)
         );
         assert_eq!(b.status().unwrap().1, &NonceStatus::Expired);
         let mut b = issued("n1", 100);
-        assert!(b.redeem("n1", &h(2), 100 + NONCE_TTL_MS - 1).is_ok());
+        assert!(b.redeem(&id("n1"), &h(2), 100 + NONCE_TTL_MS - 1).is_ok());
     }
 
     #[test]
@@ -180,9 +214,33 @@ mod tests {
     #[test]
     fn newer_dialog_supersedes() {
         let mut b = issued("n1", 0);
-        b.issue("n2".into(), h(3), h(4), 5);
-        assert_eq!(b.redeem("n1", &h(2), 6), Err(NonceError::Invalid));
-        assert!(b.redeem("n2", &h(4), 6).is_ok());
+        b.issue(id("n2"), h(3), h(4), 5).unwrap();
+        assert_eq!(b.redeem(&id("n1"), &h(2), 6), Err(NonceError::Invalid));
+        assert!(b.redeem(&id("n2"), &h(4), 6).is_ok());
+    }
+
+    #[test]
+    fn a_short_id_is_refused_and_leaves_the_book_alone() {
+        let mut b = issued("n1", 0);
+        for short in ["", "n1", &"a".repeat(MIN_ID_LEN - 1)] {
+            assert_eq!(b.issue(short.into(), h(3), h(4), 5), Err(IdTooShort));
+        }
+        assert!(b.redeem(&id("n1"), &h(2), 6).is_ok());
+        assert!(NonceBook::new().issue(id("x"), h(1), h(2), 0).is_ok());
+    }
+
+    #[test]
+    fn debug_never_prints_the_id() {
+        let secret = "0123456789abcdef0123456789abcdef";
+        let mut b = NonceBook::new();
+        assert!(!format!("{b:?}").contains("redacted"));
+        b.issue(secret.into(), h(1), h(2), 0).unwrap();
+        let shown = format!("{b:?} {b:#?}");
+        assert!(
+            !shown.contains(secret) && !shown.contains("0123"),
+            "{shown}"
+        );
+        assert!(shown.contains("[redacted]"));
     }
 
     #[derive(Clone, Debug)]
@@ -222,9 +280,9 @@ mod tests {
                 match o {
                     Op::Issue(n) => {
                         serial += 1;
-                        let id = format!("id{serial}");
-                        book.issue(id.clone(), h(n), h(n + 10), now);
-                        ids.push(id);
+                        let new_id = id(&format!("id{serial}"));
+                        book.issue(new_id.clone(), h(n), h(n + 10), now).unwrap();
+                        ids.push(new_id);
                     }
                     Op::Redeem(i, good) => {
                         if let Some(id) = ids.get(i as usize % ids.len().max(1)).cloned() {
@@ -251,8 +309,6 @@ mod tests {
                 if let (Some((bi, bs)), Some((ai, asx))) = (&before, &after) {
                     if bi == ai {
                         prop_assert!(legal(bs, asx));
-                    } else {
-                        prop_assert!(bs != &NonceStatus::Superseded);
                     }
                 }
             }

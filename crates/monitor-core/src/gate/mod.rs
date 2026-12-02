@@ -9,5 +9,7 @@ pub mod tick;
 
 pub use hash::BlobHash;
 pub use marker::{ApprovalDate, Marker};
-pub use nonce::{NonceBook, NonceError, NonceStatus, Redeemed, NONCE_TTL_MS};
+pub use nonce::{
+    IdTooShort, NonceBook, NonceError, NonceStatus, Redeemed, MIN_ID_LEN, NONCE_TTL_MS,
+};
 pub use state::{derive_gate, GateState};
