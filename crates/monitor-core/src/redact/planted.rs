@@ -178,6 +178,38 @@ fn yaml_continuation_is_measured_from_the_key_not_the_first_value_line() {
 }
 
 #[test]
+fn yaml_value_not_deeper_than_the_key_is_still_redacted() {
+    // Fail closed: the key's indent only lengthens the run, it never rejects.
+    assert_eq!(
+        redact("  token:\n  abc\nnext: 1"),
+        "  token:\n  [REDACTED]\nnext: 1"
+    );
+    assert_eq!(
+        redact("    token:\n  abc\n  more\nnext: 1"),
+        "    token:\n  [REDACTED]\nnext: 1"
+    );
+    assert_eq!(
+        redact("  token: |\n  abc\nnext: 1"),
+        "  token: [REDACTED]\nnext: 1"
+    );
+}
+
+#[test]
+fn yaml_key_indent_follows_newline_line_ends_only() {
+    assert_eq!(
+        redact("  a:\r\n    token:\r\n      abc\r\n    sib: 1"),
+        "  a:\r\n    token:\r\n      [REDACTED]\r\n    sib: 1"
+    );
+    assert_eq!(redact("key:\r\n  secret"), "key:\r\n  secret");
+    assert_eq!(redact("token:\r\n  abc"), "token:\r\n  [REDACTED]");
+    // A lone CR is not a line start: the key line counts as indent 0.
+    assert_eq!(
+        redact("    x\r  token:\n  abc\n  more\nnext"),
+        "    x\r  token:\n  [REDACTED]\nnext"
+    );
+}
+
+#[test]
 fn yaml_value_on_the_next_line_is_redacted() {
     assert_eq!(redact(&yaml()), "token:\n  [REDACTED]");
     assert_eq!(
