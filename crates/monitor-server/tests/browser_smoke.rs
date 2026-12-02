@@ -55,6 +55,7 @@ async fn headless_chrome_reads_the_live_page() {
     // console error the S1 page may produce; any other one fails the test.
     let errors: Vec<_> = page
         .console_errors()
+        .await
         .into_iter()
         .filter(|e| !e.contains("/favicon.ico"))
         .collect();

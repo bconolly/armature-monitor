@@ -1,0 +1,36 @@
+Armature Monitor
+
+Connected.
+
+Agents
+developer
+working
+architect
+working
+Tasks
+S1 Walking skeleton
+Parse the transcript
+T1
+done
+Serve the page
+T2
+done
+S2 Tasks and code
+Task lane view
+T3
+in review, turn 2
+Code panel tabs
+T4
+building
+S3 Gate
+Approval dialog
+T5
+not started
+Recent edits
+/work/src/lane.rs
+developer: writing
+/work/src/design.rs
+architect: writing
+1-x
+1+// notes
+2+fn check() { 1 }

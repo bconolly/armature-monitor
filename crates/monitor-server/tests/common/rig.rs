@@ -7,11 +7,13 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 pub const DEV_ID: &str = "a0000000000000001";
+pub const SECOND_ID: &str = "a0000000000000002";
 
 pub struct Rig {
     dir: tempfile::TempDir,
     child: Child,
-    developer: PathBuf,
+    agents: Vec<(String, PathBuf)>,
+    project: PathBuf,
     url: String,
 }
 
@@ -25,6 +27,12 @@ impl Drop for Rig {
 impl Rig {
     /// One session with a developer subagent whose transcript the test appends to.
     pub fn start() -> Rig {
+        Rig::start_with(30, &[])
+    }
+
+    /// As `start`, with a custom active window in seconds and extra subagents
+    /// given as (agent id, agent type). Their transcripts are empty until appended to.
+    pub fn start_with(active_window_secs: u32, extra: &[(&str, &str)]) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let project = root.join("app");
@@ -38,15 +46,21 @@ impl Rig {
         let subs = home.join("projects").join(slug).join("s1/subagents");
         std::fs::create_dir_all(&subs).unwrap();
         std::fs::write(subs.ancestors().nth(2).unwrap().join("s1.jsonl"), "").unwrap();
-        let developer = subs.join(format!("agent-{DEV_ID}.jsonl"));
-        std::fs::write(&developer, "").unwrap();
-        std::fs::write(
-            subs.join(format!("agent-{DEV_ID}.meta.json")),
-            r#"{"agentType":"developer"}"#,
-        )
-        .unwrap();
+        let mut agents = Vec::new();
+        for (id, kind) in std::iter::once((DEV_ID, "developer")).chain(extra.iter().copied()) {
+            let file = subs.join(format!("agent-{id}.jsonl"));
+            std::fs::write(&file, "").unwrap();
+            std::fs::write(
+                subs.join(format!("agent-{id}.meta.json")),
+                format!(r#"{{"agentType":"{kind}"}}"#),
+            )
+            .unwrap();
+            agents.push((id.to_string(), file));
+        }
         let mut child = Command::new(env!("CARGO_BIN_EXE_armature-monitor"))
-            .args(["--port", "0", "--active-window", "30", "--project"])
+            .args(["--port", "0", "--active-window"])
+            .arg(active_window_secs.to_string())
+            .arg("--project")
             .arg(&project)
             .arg("--claude-home")
             .arg(&home)
@@ -67,7 +81,8 @@ impl Rig {
         Rig {
             dir,
             child,
-            developer,
+            agents,
+            project,
             url,
         }
     }
@@ -81,30 +96,57 @@ impl Rig {
         self.dir.path()
     }
 
-    /// Appends one plain assistant line by the developer, which wakes the agent.
-    pub fn append_text(&self, text: &str) {
-        let line = serde_json::json!({"type":"assistant","timestamp":chrono_free_now(),
-            "agentId":DEV_ID,"message":{"role":"assistant",
-            "content":[{"type":"text","text":text}]}});
-        self.append(&line);
+    /// The project directory the server watches (`docs/plan/` lives under it).
+    pub fn project(&self) -> &Path {
+        &self.project
     }
 
-    fn append(&self, line: &serde_json::Value) {
-        let mut f = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&self.developer)
-            .unwrap();
+    /// Writes `docs/plan/<name>`, creating the directory. Change the length of the
+    /// text between writes: the watcher compares size and modified time.
+    pub fn write_plan_file(&self, name: &str, text: &str) {
+        let d = self.project.join("docs/plan");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(name), text).unwrap();
+    }
+
+    pub fn write_plan(&self, text: &str) {
+        self.write_plan_file("plan.md", text);
+    }
+
+    pub fn write_progress(&self, text: &str) {
+        self.write_plan_file("progress.md", text);
+    }
+
+    /// Appends one plain assistant line by the developer, which wakes the agent.
+    pub fn append_text(&self, text: &str) {
+        self.append_text_by(DEV_ID, text);
+    }
+
+    pub fn append_text_by(&self, id: &str, text: &str) {
+        let line = serde_json::json!({"type":"assistant","timestamp":chrono_free_now(),
+            "agentId":id,"message":{"role":"assistant",
+            "content":[{"type":"text","text":text}]}});
+        self.append(id, &line);
+    }
+
+    fn append(&self, id: &str, line: &serde_json::Value) {
+        let file = &self.agents.iter().find(|(i, _)| i == id).expect("agent").1;
+        let mut f = std::fs::OpenOptions::new().append(true).open(file).unwrap();
         writeln!(f, "{line}").unwrap();
     }
 
     /// Appends one `Edit` tool call by the developer, stamped now.
     pub fn append_edit(&self, file: &str, new: &str) {
+        self.append_edit_by(DEV_ID, file, "x", new);
+    }
+
+    pub fn append_edit_by(&self, id: &str, file: &str, old: &str, new: &str) {
         let ts = chrono_free_now();
-        let line = serde_json::json!({"type":"assistant","timestamp":ts,"agentId":DEV_ID,
+        let line = serde_json::json!({"type":"assistant","timestamp":ts,"agentId":id,
             "message":{"role":"assistant","content":[{"type":"tool_use",
-            "id":format!("toolu_{file}"),"name":"Edit","input":{
-            "file_path":format!("/work/{file}"),"old_string":"x","new_string":new}}]}});
-        self.append(&line);
+            "id":format!("toolu_{id}_{file}_{ts}"),"name":"Edit","input":{
+            "file_path":format!("/work/{file}"),"old_string":old,"new_string":new}}]}});
+        self.append(id, &line);
     }
 }
 

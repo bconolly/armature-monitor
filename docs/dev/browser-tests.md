@@ -12,9 +12,9 @@ Decision: drive a real headless Chrome with a small Chrome DevTools Protocol (CD
 
 ## How it works
 
-`Browser::launch()` finds Chrome (`CHROME` env var first, then the usual macOS and Linux paths), starts it with `--headless=new --remote-debugging-port=0` and a throwaway profile, and reads the port from the `DevToolsActivePort` file in that profile. It returns `None` when there is no Chrome, and the test prints `SKIP ...` and passes. The Chrome sandbox stays on and nothing is downloaded.
+`Browser::launch()` finds Chrome (`CHROME` env var first, then the usual macOS and Linux paths), starts it with `--headless=new --remote-debugging-port=0` and a throwaway profile, and reads the port from the `DevToolsActivePort` file in that profile. A cold start that exits or never writes the file is retried up to four times with a fresh profile (the known `DevToolsActivePort` flake) before the test fails. It returns `None` when there is no Chrome, and the test prints `SKIP ...` and passes. The Chrome sandbox stays on and nothing is downloaded.
 
-`Rig::start()` (`common/rig.rs`) runs the real `armature-monitor` binary on `127.0.0.1:0` over a temp project and Claude home, and returns the one-shot launch URL. The code works once, so one rig serves one page load. The follower starts at the end of each transcript, so write lines after the page shows `Connected.`, and wake the agent with `append_text` before `append_edit`.
+`Rig::start_with(window_secs, extra_agents)` adds subagents and a short active window; `write_plan`, `write_progress`, `append_text_by` and `append_edit_by` drive the lane and the panel. `Rig::start()` (`common/rig.rs`) runs the real `armature-monitor` binary on `127.0.0.1:0` over a temp project and Claude home, and returns the one-shot launch URL. The code works once, so one rig serves one page load. The follower starts at the end of each transcript, so write lines after the page shows `Connected.`, and wake the agent with `append_text` before `append_edit`.
 
 `Page` offers: `eval`, `text`, `wait_for_text`, `wait_for_js`, `ax_nodes` (role and name pairs from the accessibility tree), `press_key` (PageDown, Home, End, arrows, Tab, Enter, Escape; add more to the table), `screenshot(path)` and `console_errors`. Console errors cover `console.error`, uncaught exceptions and failed resource loads (with the URL).
 

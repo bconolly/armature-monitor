@@ -12,6 +12,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 const WAIT: Duration = Duration::from_secs(15);
+const LAUNCH_WAIT: Duration = Duration::from_secs(8);
+const LAUNCH_ATTEMPTS: u32 = 4;
 
 /// `CHROME` first, then the usual install locations. `None` means skip.
 fn find_chrome() -> Option<PathBuf> {
@@ -45,9 +47,21 @@ impl Drop for Browser {
 
 impl Browser {
     /// Starts headless Chrome with a throwaway profile and a free debugging port.
-    /// The browser sandbox stays on. `None` when there is no Chrome.
+    /// `None` when there is no Chrome. Chrome sometimes exits or never writes
+    /// `DevToolsActivePort` on a cold start, so a failed start is retried with a fresh
+    /// profile before the test is failed; nothing else about the test is relaxed.
     pub fn launch() -> Option<Browser> {
         let chrome = find_chrome()?;
+        for attempt in 1..=LAUNCH_ATTEMPTS {
+            if let Some(b) = Browser::try_launch(&chrome) {
+                return Some(b);
+            }
+            eprintln!("Chrome start {attempt}/{LAUNCH_ATTEMPTS} gave no DevToolsActivePort");
+        }
+        panic!("Chrome did not publish DevToolsActivePort in {LAUNCH_ATTEMPTS} attempts");
+    }
+
+    fn try_launch(chrome: &Path) -> Option<Browser> {
         let profile = tempfile::tempdir().unwrap();
         let child = Command::new(chrome)
             .args([
@@ -70,7 +84,7 @@ impl Browser {
         // Chrome writes the chosen port and the browser websocket path here.
         let file = b._profile.path().join("DevToolsActivePort");
         let start = Instant::now();
-        while start.elapsed() < WAIT {
+        while start.elapsed() < LAUNCH_WAIT {
             if let Ok(s) = std::fs::read_to_string(&file) {
                 let mut lines = s.lines();
                 if let (Some(port), Some(path)) = (lines.next(), lines.next()) {
@@ -78,9 +92,12 @@ impl Browser {
                     return Some(b);
                 }
             }
+            if matches!(b.child.try_wait(), Ok(Some(_))) {
+                return None; // exited at once; Drop reaps it
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
-        panic!("Chrome started but did not publish DevToolsActivePort");
+        None
     }
 
     /// Opens a new tab at `url` and returns it, ready to query.
@@ -225,6 +242,8 @@ impl Page {
             "ArrowDown" => ("ArrowDown", 40),
             "ArrowUp" => ("ArrowUp", 38),
             "Tab" => ("Tab", 9),
+            "ArrowRight" => ("ArrowRight", 39),
+            "ArrowLeft" => ("ArrowLeft", 37),
             "Enter" => ("Enter", 13),
             "Escape" => ("Escape", 27),
             _ => panic!("press_key: add {key} to the table"),
@@ -243,8 +262,18 @@ impl Page {
         std::fs::write(path, base64_decode(r["data"].as_str().unwrap())).unwrap();
     }
 
-    /// Console errors and uncaught exceptions seen so far.
-    pub fn console_errors(&mut self) -> Vec<String> {
+    /// Console errors and uncaught exceptions seen so far. A round trip first, then
+    /// whatever is still queued on the socket, so late events are not missed.
+    pub async fn console_errors(&mut self) -> Vec<String> {
+        self.send("Runtime.evaluate", json!({"expression": "0"}))
+            .await;
+        while let Ok(Some(Ok(Message::Text(t)))) =
+            tokio::time::timeout(Duration::from_millis(300), self.ws.next()).await
+        {
+            if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                self.note_event(&v);
+            }
+        }
         self.errors.clone()
     }
 }
