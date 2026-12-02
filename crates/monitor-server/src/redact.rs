@@ -47,10 +47,12 @@ pub fn redact(text: &str) -> String {
         while !out.is_char_boundary(cut) {
             cut -= 1;
         }
-        // A cut inside a digit/space/hyphen run can leave a prefix that is
-        // itself a match (a 10-digit prefix of a longer run, a partial 4-5-1
-        // group). Drop the whole trailing run so the cut cannot create one.
-        while cut > 0 && matches!(out.as_bytes()[cut - 1], b'0'..=b'9' | b' ' | b'-') {
+        // A cut inside a digit run can leave a prefix that is itself a match
+        // (a 10-digit prefix of a longer run, a partial 4-5-1 group). Every
+        // such match ends in a digit, so dropping trailing digits is enough;
+        // stepping back over spaces or hyphens too would split a following
+        // `key = value` assignment at the cap and break idempotence.
+        while cut > 0 && out.as_bytes()[cut - 1].is_ascii_digit() {
             cut -= 1;
         }
         out.truncate(cut);
@@ -641,7 +643,42 @@ mod tests {
             }
         }
 
+        #[test]
+        fn cut_after_assignment_is_idempotent_and_hides_value() {
+            for tail in [
+                " password = \"x\"",
+                " \"key\": \"x\"",
+                " token: x",
+                " password = hunter2secret",
+            ] {
+                let s = format!("{}{tail}", "a".repeat(16_372));
+                let once = redact(&s);
+                assert_eq!(redact(&once), once, "tail {tail}");
+                assert!(!once.contains("hunter2secret"));
+            }
+        }
+
+        #[test]
+        fn long_space_and_hyphen_runs_do_not_collapse_output() {
+            let s = format!("a{}", " ".repeat(20_000));
+            assert!(redact(&s).len() > 16_000);
+            let s = format!("a{}", "-".repeat(20_000));
+            assert!(redact(&s).len() > 16_000);
+        }
+
         proptest! {
+            #[test]
+            fn idempotent_with_assignment_at_cap(
+                pad in 16_340usize..16_390,
+                key in prop::sample::select(vec!["password", "\"key\"", "token", "api_key", "secret"]),
+                sep in prop::sample::select(vec![" = ", ": ", "=", " : "]),
+                val in prop::sample::select(vec!["\"x\"", "x", "hunter2secret", "'v'"]),
+            ) {
+                let s = format!("{} {key}{sep}{val}", "a".repeat(pad));
+                let once = redact(&s);
+                prop_assert_eq!(redact(&once), once);
+            }
+
             #[test]
             fn never_panics(s in prop_oneof![any::<String>(), spicy()]) {
                 let _ = redact(&s);
