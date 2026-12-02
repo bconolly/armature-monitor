@@ -334,8 +334,11 @@ impl GateService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use monitor_core::gate::BlobHash;
+    use crate::ports::{AuditLine, Doc, EntropyError, StoreError};
+    use monitor_core::gate::approval::Failure;
+    use monitor_core::gate::{ApprovalDate, BlobHash, Marker};
     use serde_json::json;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     #[test]
     fn parse_approve_takes_a_nonce_and_a_lowercase_hash_and_nothing_else() {
@@ -361,5 +364,372 @@ mod tests {
     fn hex_writes_two_lowercase_digits_per_byte() {
         assert_eq!(hex(&[0, 255, 16]), "00ff10");
         assert_eq!(hex(&[]), "");
+    }
+
+    const PLAN: &str = "# Plan\n\n## Planning gate checklist\n\n- [ ] Plan approved\n\n## Next\n";
+
+    const TICKED: &str = "# Plan\n\n## Planning gate checklist\n\n- [x] Plan approved\n\n## Next\n";
+
+    /// The two plan-directory files, with injectable failures and a concurrent write.
+    #[derive(Default)]
+    struct Disk {
+        plan: Mutex<Option<Vec<u8>>>,
+        marker: Mutex<Option<Vec<u8>>>,
+        log: Mutex<Vec<&'static str>>,
+        fail_plan_write: AtomicBool,
+        fail_marker_write: AtomicBool,
+        /// Writes the marker with another day than it was given.
+        skew_marker_date: AtomicBool,
+        /// Lands just before the next compare, as an agent's edit would.
+        race: Mutex<Option<Vec<u8>>>,
+        /// Lands just after the marker, as an agent's edit would.
+        after_marker: Mutex<Option<Vec<u8>>>,
+    }
+
+    impl Disk {
+        fn with_plan(text: &str) -> Arc<Self> {
+            let d = Arc::new(Self::default());
+            d.set_plan(text.as_bytes());
+            d
+        }
+        fn set_plan(&self, bytes: &[u8]) {
+            *self.plan.lock().unwrap() = Some(bytes.to_vec());
+        }
+        fn plan(&self) -> Vec<u8> {
+            self.plan.lock().unwrap().clone().unwrap()
+        }
+        fn marker(&self) -> Option<Vec<u8>> {
+            self.marker.lock().unwrap().clone()
+        }
+        fn writes(&self) -> Vec<&'static str> {
+            self.log.lock().unwrap().clone()
+        }
+    }
+
+    impl PlanStore for Disk {
+        fn present(&self) -> bool {
+            self.plan.lock().unwrap().is_some()
+        }
+        fn list(&self) -> Vec<&'static str> {
+            Vec::new()
+        }
+        fn read(&self, name: &str) -> Result<Doc, StoreError> {
+            assert_eq!(name, "plan.md", "the gate reads only plan.md");
+            let b = self
+                .plan
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or(StoreError::Missing)?;
+            Ok(Doc {
+                hash: BlobHash::of_blob(&b),
+                bytes: b,
+            })
+        }
+        fn compare_and_write(
+            &self,
+            name: &str,
+            bytes: &[u8],
+            base: &BlobHash,
+        ) -> Result<BlobHash, StoreError> {
+            assert_eq!(name, "plan.md");
+            if let Some(r) = self.race.lock().unwrap().take() {
+                self.set_plan(&r);
+            }
+            let cur = self.read(name)?.hash;
+            if &cur != base {
+                return Err(StoreError::Conflict { current: cur });
+            }
+            if self.fail_plan_write.load(Ordering::SeqCst) {
+                return Err(StoreError::Io(std::io::ErrorKind::Other));
+            }
+            self.set_plan(bytes);
+            self.log.lock().unwrap().push("plan");
+            Ok(BlobHash::of_blob(bytes))
+        }
+        fn read_marker(&self) -> Result<Option<Vec<u8>>, StoreError> {
+            Ok(self.marker())
+        }
+        fn write_marker(&self, m: &Marker) -> Result<(), StoreError> {
+            if self.fail_marker_write.load(Ordering::SeqCst) {
+                return Err(StoreError::Io(std::io::ErrorKind::Other));
+            }
+            let mut m = m.clone();
+            if self.skew_marker_date.load(Ordering::SeqCst) {
+                m.date = ApprovalDate::new(4, 12, 2026).unwrap();
+            }
+            *self.marker.lock().unwrap() = Some(m.format().into_bytes());
+            self.log.lock().unwrap().push("marker");
+            if let Some(b) = self.after_marker.lock().unwrap().take() {
+                self.set_plan(&b);
+            }
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct Capture(Mutex<Vec<String>>);
+
+    impl AuditLog for Capture {
+        fn record(&self, line: AuditLine) {
+            self.0.lock().unwrap().push(line.0);
+        }
+    }
+
+    /// Wall time is pinned at 0 and never read for expiry; only the monotonic reading moves.
+    struct Clk {
+        mono: AtomicU64,
+        has_date: AtomicBool,
+    }
+
+    impl Clock for Clk {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn monotonic_ms(&self) -> u64 {
+            self.mono.load(Ordering::SeqCst)
+        }
+        fn today_local(&self) -> Option<ApprovalDate> {
+            self.has_date
+                .load(Ordering::SeqCst)
+                .then(|| ApprovalDate::new(3, 12, 2026).unwrap())
+        }
+    }
+
+    /// Counts up, so every fill differs; records the sizes asked for.
+    struct Counter {
+        n: u64,
+        asked: Arc<Mutex<Vec<usize>>>,
+        fail: Arc<AtomicBool>,
+    }
+
+    impl Entropy for Counter {
+        fn fill(&mut self, buf: &mut [u8]) -> Result<(), EntropyError> {
+            self.asked.lock().unwrap().push(buf.len());
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(EntropyError);
+            }
+            self.n += 1;
+            for (i, b) in buf.iter_mut().enumerate() {
+                *b = (self.n as u8).wrapping_mul(31).wrapping_add(i as u8);
+            }
+            Ok(())
+        }
+    }
+
+    struct Rig {
+        disk: Arc<Disk>,
+        audit: Arc<Capture>,
+        clock: Arc<Clk>,
+        asked: Arc<Mutex<Vec<usize>>>,
+        entropy_fails: Arc<AtomicBool>,
+        svc: GateService,
+    }
+
+    fn rig(plan: &str) -> Rig {
+        let disk = Disk::with_plan(plan);
+        let audit = Arc::new(Capture::default());
+        let clock = Arc::new(Clk {
+            mono: AtomicU64::new(1_000),
+            has_date: AtomicBool::new(true),
+        });
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let fail = Arc::new(AtomicBool::new(false));
+        let svc = GateService::new(
+            disk.clone(),
+            audit.clone(),
+            clock.clone(),
+            Box::new(Counter {
+                n: 0,
+                asked: asked.clone(),
+                fail: fail.clone(),
+            }),
+        );
+        Rig {
+            disk,
+            audit,
+            clock,
+            asked,
+            entropy_fails: fail,
+            svc,
+        }
+    }
+
+    impl Rig {
+        fn open(&self) -> (String, BlobHash) {
+            let r = self.svc.dialog();
+            assert_eq!(r.status, 200, "{:?}", r.body);
+            (
+                r.body["nonce"].as_str().unwrap().to_string(),
+                BlobHash::parse(r.body["hash"].as_str().unwrap()).unwrap(),
+            )
+        }
+        fn approve(&self, nonce: &str, hash: &BlobHash) -> (Reply, Step) {
+            let body = json!({"nonce": nonce, "hash": hash.as_str()}).to_string();
+            self.svc.approve_traced(body.as_bytes())
+        }
+        fn audit_text(&self) -> String {
+            self.audit.0.lock().unwrap().join("\n")
+        }
+    }
+
+    fn approved(g: GateState) -> bool {
+        matches!(g, GateState::Approved { .. })
+    }
+
+    #[test]
+    fn dialog_returns_the_ticked_bytes_and_a_nonce_bound_to_their_hash() {
+        let r = rig(PLAN);
+        let d = r.svc.dialog();
+        assert_eq!(d.status, 200, "{:?}", d.body);
+        let hash = BlobHash::of_blob(TICKED.as_bytes());
+        assert_eq!(d.body["plan_text"], TICKED);
+        assert_eq!(d.body["hash"], hash.as_str());
+        assert_eq!(d.body["short_hash"], hash.short());
+        assert_eq!(d.body["ticked_line"], 5);
+        let nonce = d.body["nonce"].as_str().unwrap();
+        assert_eq!(nonce.len(), 32);
+        assert!(nonce.bytes().all(|b| b.is_ascii_hexdigit()));
+        // Opening the dialog writes nothing.
+        assert!(r.disk.writes().is_empty());
+        assert_eq!(r.disk.plan(), PLAN.as_bytes());
+    }
+
+    #[test]
+    fn nonce_ids_are_128_bits_from_the_entropy_port() {
+        let r = rig(PLAN);
+        let (a, _) = r.open();
+        let (b, _) = r.open();
+        assert_ne!(a, b);
+        assert!(r.asked.lock().unwrap().iter().all(|n| *n >= 16));
+        assert_eq!(r.asked.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_failing_entropy_source_issues_nothing() {
+        let r = rig(PLAN);
+        r.entropy_fails.store(true, Ordering::SeqCst);
+        assert_eq!(r.svc.dialog().status, 500);
+        assert!(r.disk.writes().is_empty());
+    }
+
+    #[test]
+    fn dialog_refuses_by_gate_state_and_line_shape() {
+        let hidden = GateService::new(
+            Arc::new(Disk::default()),
+            Arc::new(Capture::default()),
+            rig(PLAN).clock,
+            Box::new(Counter {
+                n: 0,
+                asked: Default::default(),
+                fail: Default::default(),
+            }),
+        );
+        let d = hidden.dialog();
+        assert_eq!((d.status, &d.body["reason"]), (409, &json!("gate_hidden")));
+
+        let r = rig(PLAN);
+        let (n, h) = r.open();
+        assert_eq!(r.approve(&n, &h).0.status, 200);
+        let d = r.svc.dialog();
+        assert_eq!(
+            (d.status, &d.body["reason"]),
+            (409, &json!("already_approved"))
+        );
+
+        let missing = rig("# Plan\nno checklist\n").svc.dialog();
+        assert_eq!(
+            (missing.status, &missing.body["reason"]),
+            (422, &json!("approval_line_missing"))
+        );
+        let two = format!("{PLAN}## Planning gate checklist\n- [ ] Plan approved\n");
+        let dup = rig(&two).svc.dialog();
+        assert_eq!(
+            (dup.status, &dup.body["reason"]),
+            (422, &json!("approval_line_duplicated"))
+        );
+        let bad = rig("x").svc.dialog();
+        assert_eq!(bad.status, 422);
+    }
+
+    #[test]
+    fn approve_writes_the_ticked_plan_then_the_marker() {
+        let r = rig(PLAN);
+        let (n, h) = r.open();
+        let (reply, step) = r.approve(&n, &h);
+        assert_eq!(
+            (reply.status, &reply.body),
+            (200, &json!({"date": "03/12/2026"}))
+        );
+        assert_eq!(step, Step::Done);
+        assert_eq!(r.disk.writes(), vec!["plan", "marker"]);
+        assert_eq!(r.disk.plan(), TICKED.as_bytes());
+        assert!(approved(r.svc.gate_state()));
+    }
+
+    #[test]
+    fn marker_hash_equals_written_bytes() {
+        let r = rig(PLAN);
+        let (n, h) = r.open();
+        r.approve(&n, &h);
+        let marker = r.disk.marker().unwrap();
+        let written = BlobHash::of_blob(&r.disk.plan());
+        let text = String::from_utf8(marker).unwrap();
+        assert_eq!(text, format!("03/12/2026\n{}\n", written.as_str()));
+        assert_eq!(written, h);
+    }
+
+    #[test]
+    fn an_already_ticked_plan_is_not_rewritten_but_is_approved() {
+        let r = rig(TICKED);
+        let (n, h) = r.open();
+        assert_eq!(h, BlobHash::of_blob(TICKED.as_bytes()));
+        let (reply, step) = r.approve(&n, &h);
+        assert_eq!((reply.status, step), (200, Step::Done));
+        assert_eq!(r.disk.writes(), vec!["marker"]);
+    }
+
+    #[test]
+    fn the_audit_line_has_no_content_and_no_secret() {
+        let r = rig(PLAN);
+        let (n, h) = r.open();
+        r.approve(&n, &h);
+        let log = r.audit_text();
+        assert_eq!(log, format!("gate-approve {} 03/12/2026", h.short()));
+        assert!(!log.contains(&n) && !log.contains("Plan approved"));
+    }
+
+    #[test]
+    fn nonce_consumed_once() {
+        let r = rig(PLAN);
+        let (n, h) = r.open();
+        assert_eq!(r.approve(&n, &h).0.status, 200);
+        let writes = r.disk.writes();
+        let (again, step) = r.approve(&n, &h);
+        assert_eq!(
+            (again.status, &again.body["reason"]),
+            (409, &json!("nonce_invalid"))
+        );
+        assert!(matches!(step, Step::FailedConsumed(_)));
+        assert_eq!(r.disk.writes(), writes);
+    }
+
+    #[test]
+    fn approve_rejects_stale_hash() {
+        let r = rig(PLAN);
+        let (n, h) = r.open();
+        r.disk
+            .set_plan(format!("{PLAN}edited by an agent\n").as_bytes());
+        let (reply, step) = r.approve(&n, &h);
+        assert_eq!(
+            (reply.status, &reply.body["reason"]),
+            (409, &json!("plan_changed"))
+        );
+        assert_eq!(step, Step::FailedConsumed(Failure::Refused));
+        assert!(r.disk.writes().is_empty() && r.disk.marker().is_none());
+        // The failure used up the nonce: a retry needs a fresh dialog.
+        assert_eq!(r.approve(&n, &h).0.body["reason"], "nonce_invalid");
+        let (n2, h2) = r.open();
+        assert_eq!(r.approve(&n2, &h2).0.status, 200);
     }
 }
