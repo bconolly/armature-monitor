@@ -15,6 +15,7 @@ pub mod persona;
 pub mod plan;
 mod progress;
 pub mod redact;
+pub mod scene;
 
 pub use activity::*;
 pub use event::*;
