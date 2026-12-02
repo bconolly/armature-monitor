@@ -7,9 +7,9 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | id | task | finding | reviewer | status |
 |----|------|---------|----------|--------|
 | T3-sec-1 | T3 | crates/monitor-server/src/redact.rs:23 redact() does not cover PEM private key blocks | carry-over from pre-Armature self-review, not an Armature reviewer | planned in T6 |
-| T3-sec-2 | T3 | crates/monitor-server/src/redact.rs:23 redact() does not cover JWT, Stripe and Slack token shapes | carry-over from pre-Armature self-review, not an Armature reviewer | planned in T7 |
+| T3-sec-2 | T3 | crates/monitor-server/src/redact.rs:23 redact() does not cover JWT, Stripe and Slack token shapes | carry-over from pre-Armature self-review, not an Armature reviewer | fixed in T7 |
 | T3-sec-3 | T3 | crates/monitor-server/src/redact.rs:23 redact() does not cover URL userinfo (user:pass@host) | carry-over from pre-Armature self-review, not an Armature reviewer | planned in T6 |
-| T3-sec-4 | T3 | crates/monitor-server/src/redact.rs:23 redact() does not cover Authorization: Basic or x-api-key headers | carry-over from pre-Armature self-review, not an Armature reviewer | planned in T7 |
+| T3-sec-4 | T3 | crates/monitor-server/src/redact.rs:23 redact() does not cover Authorization: Basic or x-api-key headers | carry-over from pre-Armature self-review, not an Armature reviewer | fixed in T7 |
 | T3-sec-5 | T3 | crates/monitor-server/src/redact.rs:23 redact() does not cover next-line YAML values after a secret key | carry-over from pre-Armature self-review, not an Armature reviewer | planned in T6 |
 | T3-sec-6 | T3 | crates/monitor-server/src/redact.rs:24 collects the whole input into Vec<char>, so callers must bound reads before redact | carry-over from pre-Armature self-review, not an Armature reviewer | planned in T6 |
 | T3-sec-7 | T3 | redact must run on raw text before JSON serialisation, never on serialised output (ingest contract) | carry-over from pre-Armature self-review, not an Armature reviewer | planned in T9 |
@@ -34,6 +34,12 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T5-sec-2 | T5 | docs/dev/transcript-shape.md extend the no-symlink regular-file-only rule to the session directory, subagents directory and each agent file and meta file | security-reviewer | planned in T12 |
 | T5-sec-3 | T5 | docs/dev/transcript-shape.md cap and redact meta agentType and description before display, reduce agentType to a role-name charset, never forward the Agent prompt | security-reviewer | planned in T12 |
 | T5-sec-4 | T5 | docs/dev/transcript-shape.md choose the T9 line-cap value explicitly; too large weakens the DoS limit, too small drops edits | security-reviewer | planned in T9 |
-| T6-code-9 | T6 | crates/monitor-core/src/redact/scan.rs:317 first-word-only redaction leaks spaced passphrases and typed bindings such as a const API_KEY with an explicit type; add to Known limits in mod.rs or fix | code-reviewer | planned in T7 |
+| T6-code-9 | T6 | crates/monitor-core/src/redact/scan.rs:317 first-word-only redaction leaks spaced passphrases and typed bindings such as a const API_KEY with an explicit type; add to Known limits in mod.rs or fix | code-reviewer | open |
 | T6-sec-8 | T6 | crates/monitor-core/src/redact/scan.rs skip_tags comment is false: repeated tag words re-enter assignment, quadratic in the 20 KiB bound but first pass only; fix the comment or stop matching inside a tag word | security-reviewer | open |
-| T6-sec-9 | T6 | crates/monitor-core/src/redact/scan.rs bare_run is 0 after a non-breaking or ideographic space following the separator, so the whole value stays visible; skip Unicode whitespace after the separator | security-reviewer | planned in T7 |
+| T6-sec-9 | T6 | crates/monitor-core/src/redact/scan.rs bare_run is 0 after a non-breaking or ideographic space following the separator, so the whole value stays visible; skip Unicode whitespace after the separator | security-reviewer | fixed in T7 |
+| T7-code-1 | T7 | crates/monitor-core/src/redact/tokens.rs:263 property test shape index range is hard-coded to the fixture count; pick from the list or assert the length | code-reviewer | open |
+| T7-code-2 | T7 | crates/monitor-core/src/redact/tokens.rs:183 tests and code landed in one commit so history cannot show red first; commit failing tests separately in later tasks | code-reviewer | open |
+| T7-sec-4 | T7 | crates/monitor-core/src/redact/mod.rs a token cut at the bound_input window edge can leave up to 9 characters of a Stripe or Slack body; apply the cut-window fail-closed rule | security-reviewer | open |
+| T7-sec-5 | T7 | crates/monitor-core/src/redact/tokens.rs Slack workflow and trigger webhook URLs under hooks.slack.com are bearer URLs and are not covered | security-reviewer | open |
+| T7-sec-6 | T7 | crates/monitor-core/src/redact/scan.rs skip_tags skips only space and tab after a tag, so a Unicode space after a YAML tag leaves the value visible; use is_inline_space | security-reviewer | open |
+| T7-sec-7 | T7 | crates/monitor-core/src/redact/scan.rs bearer skips only space and tab; comma-separated Authorization setters and curl -u user:pass are not covered | security-reviewer | open |
