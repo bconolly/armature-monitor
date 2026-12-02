@@ -65,6 +65,17 @@ fn pem_label_variants_and_non_private_blocks() {
 }
 
 #[test]
+fn pem_header_needs_closing_dashes_and_a_short_label() {
+    let label = |n: usize| ["A".repeat(n - 11), "PRIVATE KEY".to_string()].concat();
+    let block = |l: &str| format!("-----BEGIN {l}-----\n{RUN}");
+    assert_eq!(redact(&block(&label(40))), "[REDACTED]");
+    let long = block(&label(41));
+    assert_eq!(redact(&long), long);
+    let open = format!("-----BEGIN PRIVATE KEY\n{RUN}");
+    assert_eq!(redact(&open), open);
+}
+
+#[test]
 fn pem_glued_to_a_word_is_still_redacted() {
     let out = redact(&format!("x{}", pem()));
     assert!(!out.contains("QQQQ"), "{out}");
