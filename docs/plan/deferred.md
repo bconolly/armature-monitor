@@ -118,3 +118,10 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T17-sec-1 | T17 | crates/monitor-server/src/adapters/watch.rs read_capped opens without O_NOFOLLOW or O_NONBLOCK so a swapped FIFO blocks the plan feed; add both flags | security-reviewer | open |
 | T17-sec-2 | T17 | crates/monitor-server/src/app/plan.rs PlanFeed::step does blocking filesystem calls inside a tokio task; move changed and read into spawn_blocking, same for the progress reader | security-reviewer | open |
 | T17-sec-3 | T17 | crates/monitor-server/src/adapters/watch.rs only the file itself is checked for links, a symlinked docs or docs/plan directory is followed; consistent with the trust model | security-reviewer | open |
+| T18-code-1 | T18 | crates/monitor-core/src/diff.rs:250 never_panics uses a regex that excludes newlines so it only diffs single lines; generate multi-line input | code-reviewer | open |
+| T18-code-2 | T18 | crates/monitor-core/src/diff.rs:237 no property checks old_no and new_no sequences; add the invariant to round_trip | code-reviewer | open |
+| T18-code-3 | T18 | crates/monitor-core/src/diff.rs:228 hostile max-size test does not assert the LCS path ran; assert a Context row and the line count | code-reviewer | open |
+| T18-code-4 | T18 | crates/monitor-core/src/diff.rs:4 an empty old text renders a phantom removed empty line and a trailing newline a phantom context row; may be intended | code-reviewer | open |
+| T18-sec-1 | T18 | crates/monitor-core/src/diff.rs whole_replace has no row cap beyond the input caps; bound the emitted rows | security-reviewer | open |
+| T18-sec-2 | T18 | crates/monitor-core/src/diff.rs add a test that the caller redacts before diffing when it lands; planned for T20 review | security-reviewer | open |
+| T18-sec-3 | T18 | crates/monitor-core/src/diff.rs Cursor counters should use saturating_add | security-reviewer | open |
