@@ -191,8 +191,13 @@ fn url_userinfo(c: &[char], i: usize) -> Option<(usize, usize)> {
             // The run stopped on a path delimiter, so a raw `@` further on may
             // still belong to the password (`p@ss/word@host`).
             let stopped = matches!(c.get(start + n), Some('/' | '?' | '#' | '\\'));
-            let wide = if stopped { last_at(c, start) } else { None };
-            (colon, wide.filter(|&w| w > at).unwrap_or(at))
+            if !stopped {
+                (colon, at)
+            } else if let Some(end) = cut_window_end(c, start) {
+                (colon, end)
+            } else {
+                (colon, last_at(c, start).filter(|&w| w > at).unwrap_or(at))
+            }
         }
         None => wide_userinfo(c, start, n)?,
     };
@@ -227,20 +232,25 @@ fn last_at(c: &[char], start: usize) -> Option<usize> {
     c[start..start + wide].iter().rposition(|&ch| ch == '@')
 }
 
+/// When the token window was cut short by the cap (the token goes on), the
+/// offset from `start` of the real end of the token: a password may run to
+/// it, so it is all redacted. The match consumes it, so the scan stays linear.
+fn cut_window_end(c: &[char], start: usize) -> Option<usize> {
+    let wide = token_window(c, start);
+    let cut = wide == URL_WIDE_CAP && c.get(start + wide).is_some_and(|&ch| !is_token_end(ch));
+    cut.then(|| run_len(c, start, |ch| !is_token_end(ch)))
+}
+
 /// A raw `/`, `?`, `#` or `\` in a password ends the run early. When the run
 /// holds a `:`, look on, to whitespace, a quote or an angle bracket, for the
 /// last `@`. Returns `(colon, at)` as offsets from `start`.
 fn wide_userinfo(c: &[char], start: usize, run: usize) -> Option<(usize, usize)> {
     let colon = c[start..start + run].iter().position(|&ch| ch == ':')?;
+    if let Some(end) = cut_window_end(c, start) {
+        return Some((colon, end));
+    }
     if let Some(at) = last_at(c, start) {
         return (at > colon).then_some((colon, at));
-    }
-    // No `@` in a window that the cap cut short: fail closed to the real end
-    // of the token, port or not. The match consumes it, so the scan stays
-    // linear.
-    let wide = token_window(c, start);
-    if wide == URL_WIDE_CAP && c.get(start + wide).is_some_and(|&ch| !is_token_end(ch)) {
-        return Some((colon, run_len(c, start, |ch| !is_token_end(ch))));
     }
     // Neither an `@` nor a cut window: `host:8080/path`, a port, not userinfo.
     None
@@ -287,14 +297,25 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
         return next_line_value(c, j, key_indent(c, i));
     }
     let ki = key_indent(c, i);
-    let indicator = skip_tags(c, j);
-    if matches!(c.get(indicator), Some('|' | '>')) {
-        if let Some((_, end)) = block_scalar(c, indicator, ki) {
+    let v = skip_tags(c, j);
+    if matches!(c.get(v), Some('|' | '>')) {
+        if let Some((_, end)) = block_scalar(c, v, ki) {
             return Some((j, end));
         }
     }
-    let (keep, end) = value_end(c, j, false)?;
-    Some(continue_value(c, j, (keep, end), ki))
+    if v != j {
+        // A tag or anchor goes with its value: both are redacted.
+        let inner = if matches!(c.get(v), Some('\n' | '\r')) {
+            next_line_value(c, v, ki)
+        } else {
+            value_end(c, v, false).map(|m| continue_value(c, v, m, ki))
+        };
+        if let Some((_, end)) = inner {
+            return Some((j, end));
+        }
+    }
+    let m = value_end(c, j, false)?;
+    Some(continue_value(c, j, m, ki))
 }
 
 /// Skips up to four YAML tags (`!!str`) or anchors (`&a`) and the blanks
