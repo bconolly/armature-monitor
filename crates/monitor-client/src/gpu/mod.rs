@@ -1,3 +1,333 @@
-//! The crab scene.
+//! The crab scene's drawing port. `Renderer` is what the page calls each time the state
+//! changes; the real adapter (WebGPU through wgpu) is wasm only, a recording fake serves tests.
 
 pub mod crab;
+#[cfg(target_arch = "wasm32")]
+pub mod device;
+
+use crate::roster::rows;
+use monitor_core::persona::{persona_for, Persona};
+use monitor_core::scene::{layout, AgentState, Scene};
+use monitor_core::Snapshot;
+
+/// The most crabs drawn. The snapshot holds up to this many agent records and as many
+/// activity-only names, so the roster can hold twice this; the cap keeps per-frame work bounded.
+pub use monitor_core::MAX_AGENTS;
+
+/// Text of the DOM banner shown when the scene cannot be drawn.
+pub const REQUIRED_TEXT: &str = "WebGPU required";
+
+/// Why the scene cannot be drawn. All three show the same banner; they stay apart so a test (or
+/// a developer) can tell the failure shapes from one another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unavailable {
+    /// `navigator.gpu` is missing.
+    NoWebGpu,
+    /// `navigator.gpu` exists but `requestAdapter()` gave nothing (for instance `--disable-gpu`).
+    NoAdapter,
+    /// An adapter exists but `requestDevice()` was rejected, or the surface could not be made.
+    NoDevice,
+}
+
+/// One crab to draw: the agent's look and whether it is awake.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CrabSpec {
+    pub look: Persona,
+    pub state: AgentState,
+}
+
+/// The crabs for a snapshot, at most [`MAX_AGENTS`], in roster order. Only the persona and
+/// state leave here: names never reach the renderer.
+pub fn crab_specs(snap: &Snapshot) -> Vec<CrabSpec> {
+    rows(snap)
+        .iter()
+        .take(MAX_AGENTS)
+        .map(|r| CrabSpec {
+            look: persona_for(&r.name),
+            state: match r.state {
+                "working" | "reviewing" => AgentState::Working,
+                _ => AgentState::Asleep,
+            },
+        })
+        .collect()
+}
+
+/// Everything the renderer needs for one frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameView {
+    pub width: f32,
+    pub height: f32,
+    pub scene: Scene,
+    pub instances: Vec<crab::Instance>,
+}
+
+impl FrameView {
+    pub fn build(width: f32, height: f32, specs: &[CrabSpec]) -> Self {
+        let states: Vec<AgentState> = specs.iter().take(MAX_AGENTS).map(|s| s.state).collect();
+        let looks: Vec<Persona> = specs.iter().take(MAX_AGENTS).map(|s| s.look).collect();
+        let scene = layout(width, height, (width, 0.0), &states);
+        let instances = crab::instances(&scene, &looks, width, height);
+        Self {
+            width,
+            height,
+            scene,
+            instances,
+        }
+    }
+}
+
+pub trait Renderer {
+    fn frame(&mut self, view: &FrameView);
+}
+
+/// Records frames instead of drawing them.
+#[derive(Debug, Default)]
+pub struct NoopRenderer {
+    pub frames: Vec<FrameView>,
+}
+
+impl Renderer for NoopRenderer {
+    fn frame(&mut self, view: &FrameView) {
+        self.frames.push(view.clone());
+    }
+}
+
+/// The init decision, kept apart from the browser so both no-GPU shapes are tested natively.
+/// `api_present` is whether `navigator.gpu` exists; `adapter` and `device` are the two async
+/// requests. Nothing is requested when the API is missing. Adapter and device failures (a null
+/// adapter, a rejection) are both folded into [`Unavailable`]; the error values are dropped
+/// unread, so adapter details are never logged or sent anywhere.
+pub async fn acquire<A, D, EA, ED, FA, FD>(
+    api_present: bool,
+    adapter: impl FnOnce() -> FA,
+    device: impl FnOnce(A) -> FD,
+) -> Result<D, Unavailable>
+where
+    FA: std::future::Future<Output = Result<A, EA>>,
+    FD: std::future::Future<Output = Result<D, ED>>,
+{
+    if !api_present {
+        return Err(Unavailable::NoWebGpu);
+    }
+    let adapter = adapter().await.map_err(|_| Unavailable::NoAdapter)?;
+    device(adapter).await.map_err(|_| Unavailable::NoDevice)
+}
+
+/// Canvas size in pixels; the page scales it with CSS.
+pub const CANVAS_W: u32 = 960;
+pub const CANVAS_H: u32 = 360;
+
+/// Holds the latest crabs so a renderer that finishes starting after the first snapshot still
+/// draws it. Draws only on a change; there is no animation loop yet.
+pub struct Stage<R: Renderer> {
+    renderer: Option<R>,
+    specs: Vec<CrabSpec>,
+}
+
+impl<R: Renderer> Default for Stage<R> {
+    fn default() -> Self {
+        Self {
+            renderer: None,
+            specs: Vec::new(),
+        }
+    }
+}
+
+impl<R: Renderer> Stage<R> {
+    pub fn set_specs(&mut self, specs: Vec<CrabSpec>) {
+        self.specs = specs;
+        self.redraw();
+    }
+
+    pub fn attach(&mut self, renderer: R) {
+        self.renderer = Some(renderer);
+        self.redraw();
+    }
+
+    pub fn renderer(&self) -> Option<&R> {
+        self.renderer.as_ref()
+    }
+
+    fn redraw(&mut self) {
+        if let Some(r) = self.renderer.as_mut() {
+            r.frame(&FrameView::build(
+                CANVAS_W as f32,
+                CANVAS_H as f32,
+                &self.specs,
+            ));
+        }
+    }
+}
+
+/// Shows the banner in `host`, as text. The canvas is never created on this path.
+pub fn show_unavailable<D: crate::Dom>(dom: &D, host: &D::Node, _why: Unavailable) {
+    dom.clear(host);
+    let p = dom.create("p");
+    dom.set_attr(&p, "role", "alert");
+    dom.set_text(&p, REQUIRED_TEXT);
+    dom.append(host, p);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::FakeDom;
+    use monitor_core::{AgentState as AS, AgentStatus, Event};
+    use proptest::prelude::*;
+    use std::cell::Cell;
+    use std::future::{ready, Future};
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    fn block_on<F: Future>(f: F) -> F::Output {
+        let mut f = pin!(f);
+        match f.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(v) => v,
+            Poll::Pending => panic!("test future must not suspend"),
+        }
+    }
+
+    #[test]
+    fn missing_navigator_gpu_is_unavailable_and_asks_for_nothing() {
+        let asked = Cell::new(false);
+        let r: Result<(), _> = block_on(acquire(
+            false,
+            || {
+                asked.set(true);
+                ready(Ok::<(), ()>(()))
+            },
+            |()| ready(Ok::<(), ()>(())),
+        ));
+        assert_eq!(r, Err(Unavailable::NoWebGpu));
+        assert!(!asked.get());
+    }
+
+    #[test]
+    fn null_adapter_with_gpu_present_is_unavailable() {
+        let r = block_on(acquire(
+            true,
+            || ready(Err::<(), _>("no adapter")),
+            |()| ready(Ok::<(), ()>(())),
+        ));
+        assert_eq!(r, Err(Unavailable::NoAdapter));
+    }
+
+    #[test]
+    fn rejected_device_is_unavailable() {
+        let r = block_on(acquire(
+            true,
+            || ready(Ok::<_, ()>(1)),
+            |_| ready(Err::<(), _>("rejected")),
+        ));
+        assert_eq!(r, Err(Unavailable::NoDevice));
+    }
+
+    #[test]
+    fn working_gpu_hands_back_the_device() {
+        let r = block_on(acquire(
+            true,
+            || ready(Ok::<_, ()>(2)),
+            |a| ready(Ok::<_, ()>(a * 10)),
+        ));
+        assert_eq!(r, Ok(20));
+    }
+
+    #[test]
+    fn banner_is_one_alert_with_plain_text_and_no_canvas() {
+        let dom = FakeDom::with_containers();
+        show_unavailable(&dom, &0, Unavailable::NoAdapter);
+        let kids = dom.children_of(0);
+        assert_eq!(kids.len(), 1);
+        assert_eq!(dom.attr_of(kids[0], "role").as_deref(), Some("alert"));
+        assert_eq!(dom.texts()[kids[0]], "WebGPU required");
+        assert!(!dom.tags().iter().any(|t| t == "canvas"));
+    }
+
+    #[test]
+    fn noop_renderer_records_each_frame() {
+        let mut r = NoopRenderer::default();
+        let spec = CrabSpec {
+            look: persona_for("developer"),
+            state: AgentState::Working,
+        };
+        let a = FrameView::build(800.0, 600.0, &[spec]);
+        r.frame(&a);
+        r.frame(&FrameView::build(800.0, 600.0, &[]));
+        assert_eq!(r.frames.len(), 2);
+        assert_eq!(r.frames[0], a);
+        assert!(r.frames[1].instances.is_empty());
+    }
+
+    #[test]
+    fn stage_draws_the_latest_crabs_once_a_renderer_attaches() {
+        let spec = CrabSpec {
+            look: persona_for("judge"),
+            state: AgentState::Working,
+        };
+        let mut stage = Stage::<NoopRenderer>::default();
+        stage.set_specs(vec![spec]);
+        assert!(stage.renderer().is_none());
+        stage.attach(NoopRenderer::default());
+        let frames = &stage.renderer().unwrap().frames;
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].instances.len(), 1);
+        stage.set_specs(vec![spec, spec]);
+        assert_eq!(stage.renderer().unwrap().frames.len(), 2);
+        assert_eq!(stage.renderer().unwrap().frames[1].instances.len(), 2);
+    }
+
+    fn snap_with_agents(n: usize) -> Snapshot {
+        let mut s = Snapshot::default();
+        for i in 0..n {
+            s.apply(&Event::Agent(AS {
+                id: format!("a{i}"),
+                name: format!("agent-{i}"),
+                parent: None,
+                status: AgentStatus::Active,
+                last_tool: None,
+            }));
+        }
+        s
+    }
+
+    #[test]
+    fn agent_count_is_capped_before_layout() {
+        let mut s = snap_with_agents(MAX_AGENTS);
+        s.activity = (0..MAX_AGENTS)
+            .map(|i| monitor_core::AgentActivity {
+                name: format!("seen-{i}"),
+                state: monitor_core::Activity::Working,
+                last_ms: None,
+            })
+            .collect();
+        assert_eq!(rows(&s).len(), 2 * MAX_AGENTS, "roster alone is not capped");
+        assert_eq!(crab_specs(&s).len(), MAX_AGENTS);
+        let many = vec![
+            CrabSpec {
+                look: persona_for(""),
+                state: AgentState::Asleep
+            };
+            500
+        ];
+        assert_eq!(
+            FrameView::build(800.0, 600.0, &many).instances.len(),
+            MAX_AGENTS
+        );
+    }
+
+    #[test]
+    fn one_crab_per_agent_below_the_cap() {
+        assert_eq!(crab_specs(&snap_with_agents(5)).len(), 5);
+        assert!(crab_specs(&Snapshot::default()).is_empty());
+    }
+
+    proptest! {
+        #[test]
+        fn frame_never_has_more_than_the_cap(n in 0usize..200) {
+            let spec = CrabSpec { look: persona_for(""), state: AgentState::Working };
+            let v = FrameView::build(640.0, 480.0, &vec![spec; n]);
+            prop_assert_eq!(v.instances.len(), n.min(MAX_AGENTS));
+            prop_assert_eq!(v.scene.crabs.len(), n.min(MAX_AGENTS));
+        }
+    }
+}
