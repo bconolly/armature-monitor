@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_ACTIVE_WINDOW_MS: u64 = 30_000;
 
 /// Maximum agents (and activity entries) a snapshot tracks.
+/// How far a record's timestamp may lead the tick clock and still count, so a
+/// live record that lands between ticks is seen as activity.
+pub const MAX_SKEW_MS: u64 = 10_000;
+
 pub const MAX_AGENTS: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,8 +40,9 @@ pub fn is_reviewer(name: &str) -> bool {
 }
 
 /// Next state. `last_ms` already includes this input. Awake only when the last
-/// activity is no later than the clock and within `window_ms` of it, so
-/// judging replayed history by timestamps never leaves an agent awake.
+/// activity leads the clock by at most [`MAX_SKEW_MS`] and trails it by at
+/// most `window_ms`, so replayed history is judged by timestamps and never
+/// leaves an agent awake.
 pub fn transition(
     state: Activity,
     reviewer: bool,
@@ -46,7 +51,8 @@ pub fn transition(
     now_ms: Option<u64>,
     window_ms: u64,
 ) -> Activity {
-    let fresh = matches!((last_ms, now_ms), (Some(l), Some(n)) if l <= n && n - l <= window_ms);
+    let fresh = matches!((last_ms, now_ms), (Some(l), Some(n))
+            if l.saturating_sub(n) <= MAX_SKEW_MS && n.saturating_sub(l) <= window_ms);
     if !fresh || (input == ActivityInput::Tick && state == Activity::Asleep) {
         Activity::Asleep
     } else if reviewer {
@@ -100,6 +106,33 @@ mod tests {
     }
 
     #[test]
+    fn record_leading_the_clock_by_the_skew_is_awake_beyond_it_asleep() {
+        let s = |ts| ActivityInput::Seen { ts_ms: ts };
+        assert_eq!(
+            transition(
+                Activity::Asleep,
+                false,
+                Some(5 + MAX_SKEW_MS),
+                s(0),
+                Some(5),
+                W
+            ),
+            Activity::Working
+        );
+        assert_eq!(
+            transition(
+                Activity::Asleep,
+                false,
+                Some(6 + MAX_SKEW_MS),
+                s(0),
+                Some(5),
+                W
+            ),
+            Activity::Asleep
+        );
+    }
+
+    #[test]
     fn tick_never_wakes() {
         assert_eq!(
             transition(
@@ -135,7 +168,14 @@ mod tests {
             Activity::Asleep
         );
         assert_eq!(
-            transition(Activity::Asleep, false, Some(9), s(9), Some(5), W),
+            transition(
+                Activity::Asleep,
+                false,
+                Some(MAX_SKEW_MS + 6),
+                s(9),
+                Some(5),
+                W
+            ),
             Activity::Asleep
         );
         assert_eq!(

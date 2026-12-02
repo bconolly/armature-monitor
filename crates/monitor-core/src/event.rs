@@ -194,6 +194,7 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::activity::MAX_SKEW_MS;
 
     fn agent(id: &str, status: AgentStatus) -> AgentState {
         AgentState {
@@ -329,10 +330,17 @@ mod tests {
             now_ms: 1_000 + DEFAULT_ACTIVE_WINDOW_MS + 1,
         });
         assert!(s.activity.iter().all(|a| a.state == Activity::Asleep));
-        // A tick that reaches a future-stamped record does not wake it.
-        s.apply(&seen("developer", 500_000));
-        s.apply(&Event::Tick { now_ms: 500_000 });
-        assert_eq!(s.activity[0].state, Activity::Asleep);
+        let now = 1_000 + DEFAULT_ACTIVE_WINDOW_MS + 1;
+        // A record leading the clock by the skew is live; beyond it, not.
+        s.apply(&seen("developer", now + MAX_SKEW_MS));
+        assert_eq!(s.activity[0].state, Activity::Working);
+        s.apply(&seen("code-reviewer", now + MAX_SKEW_MS + 1));
+        assert_eq!(s.activity[1].state, Activity::Asleep);
+        // A tick that reaches a far-future record does not wake it.
+        s.apply(&Event::Tick {
+            now_ms: now + 500_000,
+        });
+        assert_eq!(s.activity[1].state, Activity::Asleep);
     }
 
     #[test]
@@ -524,7 +532,10 @@ mod tests {
                     for a in &s.activity {
                         if a.state != Activity::Asleep {
                             let (l, n) = (a.last_ms.unwrap(), s.now_ms.unwrap());
-                            prop_assert!(l <= n && n - l <= s.active_window_ms);
+                            prop_assert!(
+                                l.saturating_sub(n) <= MAX_SKEW_MS
+                                    && n.saturating_sub(l) <= s.active_window_ms
+                            );
                             prop_assert_eq!(
                                 a.state == Activity::Reviewing,
                                 crate::activity::is_reviewer(&a.name)
