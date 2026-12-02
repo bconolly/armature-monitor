@@ -33,3 +33,4 @@
 | T26 | done | 1 | base: 72925a9790c9eb8323e7ec2abd68ee071c02560f, head: 61d8224eb018ddd1bedbe8800988d6613304265b, code: PASS, sec: PASS, 6 deferred, closed: code-1@1d, code-2@1d, code-3@1d, sec-1@1d, sec-2@1d, sec-3@1d |
 | T27 | done | 1 | base: 368791c1301dbdcf81d56f184743fdd01bc04283, head: ee3661c9952960401310b69e1b73db7863d56dee, code: PASS, sec: PASS, 5 deferred, closed: code-1@1d, code-2@1d, code-3@1d, sec-1@1d, sec-2@1d |
 | T28 | done | 2 | base: 3541a5e1e8eb2f2439ddadf7d8d12a79dd5695e5, head: 7321b0b53fed53b3a7a4c985869ec99007a071d2, code: PASS, sec: PASS, 7 deferred, closed: code-1@2f, code-2@1d, code-3@1d, code-4@1d, sec-1@1d, sec-2@1d, sec-3@1d, sec-4@1d |
+| slice S3 | accepted | 03/12/2026 | msg: "Approve S3 (Recommended)" |
