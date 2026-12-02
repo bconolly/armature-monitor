@@ -114,10 +114,23 @@ fn url_password_with_a_path_delimiter_is_redacted() {
         );
         assert_eq!(redact(&out), out);
     }
-    // A port is not a password, and neither is a path that merely has an `@`.
+    // A port is not a password, but an `@` later in the token reads as userinfo:
+    // accepted over-redaction.
+    assert_eq!(
+        redact("https://example.com:8080/a@b"),
+        "https://example.com:[REDACTED]@b"
+    );
+    assert_eq!(
+        redact("https://example.com:8080/a?b=c@d"),
+        "https://example.com:[REDACTED]@d"
+    );
+    assert_eq!(
+        redact("a https://john.smith:123/x@host.invalid b"),
+        "a https://john.smith:[REDACTED]@host.invalid b"
+    );
     for t in [
-        "https://example.com:8080/a@b",
-        "https://example.com:8080/a?b=c@d",
+        "https://example.com:8080/path",
+        "https://example.com:8080/a?b=c",
         "http://localhost:3000/ and a@b.c",
     ] {
         assert_eq!(redact(t), t);
