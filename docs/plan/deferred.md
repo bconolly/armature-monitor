@@ -82,3 +82,10 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T13-sec-2 | T13 | docs/plan/security.md:5 says the token is held in sessionStorage but the client keeps it only in the page meta tag; on reload the launch code is burned so the Reload to reconnect message dead-ends; align the plan text or the message | security-reviewer | open |
 | T13-sec-3 | T13 | web/dist/monitor_client_bg.wasm checked-in build output is embedded in the binary and nothing in CI rebuilds and diffs it against source; add a CI rebuild-and-diff step | security-reviewer | open |
 | T13-sec-4 | T13 | crates/monitor-client/src/net.rs MAX_FRAME_BYTES is checked after the browser has buffered the frame so it bounds parsing only; acceptable for a same-origin authenticated source | security-reviewer | open |
+| T14-sec-1 | T14 | scripts/verify-s1.sh the replay PID stays in pids after wait so cleanup could signal a recycled PID; remove it after wait | security-reviewer | open |
+| T14-sec-2 | T14 | scripts/verify-s1.sh the headless Chrome call has no timeout; a hung Chrome stalls the script | security-reviewer | open |
+| T14-sec-3 | T14 | scripts/replay.sh empties transcript files under any CLAUDE_HOME passed in; add a guard or usage warning against a real ~/.claude | security-reviewer | open |
+| T14-sec-4 | T14 | docs/plan/security.md the STRIDE test column could name the e2e tests that now prove no planted secret reaches the DOM | security-reviewer | open |
+| T14-sec-5 | T14 | docs/proof/s1-dom.txt shows an HTML entity because tags are stripped by regex rather than decoded; cosmetic | security-reviewer | open |
+| T14-sec-6 | T14 | scripts/verify-s1.sh the retry loop stops as soon as the page contains asleep anywhere; per-agent checks follow so no security weight | security-reviewer | open |
+| T14-sec-7 | T14 | scripts/verify-s1.sh killed servers are not waited on; the trap kills them again anyway | security-reviewer | open |
