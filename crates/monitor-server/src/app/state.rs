@@ -1,0 +1,297 @@
+//! The state actor: the one owner of the live `Snapshot`.
+//!
+//! Every change goes through it as a message. It applies the event, bumps
+//! `seq` and broadcasts in the same step, and a subscription takes its
+//! snapshot and its receiver in one step too, so a new socket's snapshot
+//! always carries the seq just below the first delta it receives.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use monitor_core::{Event, Snapshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+use crate::ports::Clock;
+
+/// Deltas buffered per subscriber before it is told it lagged.
+const DELTA_BACKLOG: usize = 1024;
+const INBOX: usize = 64;
+
+#[derive(Debug, Clone)]
+pub struct Delta {
+    pub seq: u64,
+    pub event: Arc<Event>,
+}
+
+#[derive(Debug)]
+pub struct Subscription {
+    /// Seq of `snapshot`; the next delta is `seq + 1`.
+    pub seq: u64,
+    pub snapshot: Snapshot,
+    pub rx: broadcast::Receiver<Delta>,
+}
+
+/// Synchronous core of the actor, so the ordering rule is testable without a runtime.
+pub struct State {
+    snapshot: Snapshot,
+    seq: u64,
+    tx: broadcast::Sender<Delta>,
+}
+
+impl State {
+    pub fn new(active_window_ms: u64) -> Self {
+        Self::with_capacity(active_window_ms, DELTA_BACKLOG)
+    }
+
+    pub fn with_capacity(active_window_ms: u64, backlog: usize) -> Self {
+        let snapshot = Snapshot {
+            active_window_ms,
+            ..Snapshot::default()
+        };
+        Self {
+            snapshot,
+            seq: 0,
+            tx: broadcast::channel(backlog).0,
+        }
+    }
+
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// Events read from a transcript. Only activity and edits are accepted: a
+    /// `Tick` here would let file content move the clock, and the gate, plan
+    /// and tasks are derived elsewhere, never from transcript input.
+    pub fn observed(&mut self, events: Vec<Event>) {
+        for e in events {
+            if matches!(e, Event::Activity { .. } | Event::Edit(_)) {
+                self.push(e);
+            }
+        }
+    }
+
+    /// The clock moved. Called only with a reading from the `Clock` port.
+    pub fn tick(&mut self, now_ms: u64) {
+        self.push(Event::Tick { now_ms });
+    }
+
+    pub fn subscribe(&self) -> Subscription {
+        Subscription {
+            seq: self.seq,
+            snapshot: self.snapshot.clone(),
+            rx: self.tx.subscribe(),
+        }
+    }
+
+    fn push(&mut self, event: Event) {
+        self.snapshot.apply(&event);
+        self.seq += 1;
+        // No receivers is fine: nobody is watching yet.
+        let _ = self.tx.send(Delta {
+            seq: self.seq,
+            event: Arc::new(event),
+        });
+    }
+}
+
+enum Msg {
+    Observed(Vec<Event>),
+    Tick(u64),
+    Subscribe(oneshot::Sender<Subscription>),
+}
+
+#[derive(Clone)]
+pub struct StateHandle {
+    tx: mpsc::Sender<Msg>,
+}
+
+impl StateHandle {
+    pub async fn observed(&self, events: Vec<Event>) {
+        let _ = self.tx.send(Msg::Observed(events)).await;
+    }
+
+    pub async fn tick(&self, now_ms: u64) {
+        let _ = self.tx.send(Msg::Tick(now_ms)).await;
+    }
+
+    /// `None` when the actor has stopped.
+    pub async fn subscribe(&self) -> Option<Subscription> {
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(Msg::Subscribe(tx)).await.ok()?;
+        rx.await.ok()
+    }
+}
+
+pub fn spawn_state(active_window_ms: u64) -> StateHandle {
+    let (tx, mut rx) = mpsc::channel(INBOX);
+    tokio::spawn(async move {
+        let mut st = State::new(active_window_ms);
+        while let Some(msg) = rx.recv().await {
+            match msg {
+                Msg::Observed(events) => st.observed(events),
+                Msg::Tick(now) => st.tick(now),
+                Msg::Subscribe(reply) => {
+                    let _ = reply.send(st.subscribe());
+                }
+            }
+        }
+    });
+    StateHandle { tx }
+}
+
+/// Ticks the state from the clock port: once now, then every `period`.
+pub fn spawn_ticker(state: StateHandle, clock: Arc<dyn Clock>, period: Duration) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(period);
+        loop {
+            every.tick().await;
+            state.tick(clock.now_ms()).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monitor_core::{Activity, Edit};
+    use proptest::prelude::*;
+
+    fn seen(agent: &str, ts_ms: u64) -> Event {
+        Event::Activity {
+            agent: agent.into(),
+            ts_ms,
+        }
+    }
+
+    fn edit(id: &str) -> Event {
+        Event::Edit(Edit {
+            id: id.into(),
+            path: "/p/a.rs".into(),
+            agent: Some("developer".into()),
+            old: String::new(),
+            new: "x".into(),
+            ts_ms: 1,
+        })
+    }
+
+    #[test]
+    fn a_new_socket_gets_a_snapshot_one_seq_below_the_next_delta() {
+        let mut st = State::new(30_000);
+        st.observed(vec![seen("main", 1), edit("e1")]);
+        let mut sub = st.subscribe();
+        assert_eq!(sub.seq, 2);
+        assert_eq!(sub.snapshot.recent_edits.len(), 1);
+        st.observed(vec![edit("e2")]);
+        let d = sub.rx.try_recv().unwrap();
+        assert_eq!(d.seq, sub.seq + 1);
+        assert_eq!(*d.event, edit("e2"));
+    }
+
+    #[test]
+    fn the_clock_moves_only_through_tick() {
+        let mut st = State::new(30_000);
+        st.observed(vec![
+            Event::Tick { now_ms: u64::MAX },
+            Event::Gate { approved: true },
+            Event::PlanPresent(true),
+            Event::Tasks(vec![]),
+            seen("main", 5),
+        ]);
+        let snap = st.subscribe().snapshot;
+        assert_eq!(snap.now_ms, None);
+        assert!(!snap.gate_approved && !snap.plan_present);
+        assert_eq!(st.seq(), 1, "only the activity record was applied");
+        st.tick(10);
+        assert_eq!(st.subscribe().snapshot.now_ms, Some(10));
+    }
+
+    #[test]
+    fn a_tick_puts_a_silent_agent_to_sleep_and_never_wakes_one() {
+        let mut st = State::new(30_000);
+        st.tick(1_000);
+        st.observed(vec![seen("developer", 1_000)]);
+        assert_eq!(st.subscribe().snapshot.activity[0].state, Activity::Working);
+        st.tick(40_000);
+        assert_eq!(st.subscribe().snapshot.activity[0].state, Activity::Asleep);
+        st.tick(40_001);
+        assert_eq!(st.subscribe().snapshot.activity[0].state, Activity::Asleep);
+    }
+
+    #[test]
+    fn a_slow_subscriber_lags_instead_of_blocking_the_state() {
+        let mut st = State::with_capacity(30_000, 2);
+        let mut sub = st.subscribe();
+        st.observed((0..5).map(|i| edit(&format!("e{i}"))).collect());
+        assert!(matches!(
+            sub.rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Lagged(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_actor_orders_a_subscription_against_ingest() {
+        let h = spawn_state(30_000);
+        h.observed(vec![edit("e1")]).await;
+        let mut sub = h.subscribe().await.unwrap();
+        assert_eq!(sub.seq, 1);
+        h.observed(vec![edit("e2")]).await;
+        assert_eq!(sub.rx.recv().await.unwrap().seq, 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_ticker_reads_the_clock_port() {
+        struct Fixed;
+        impl crate::ports::Clock for Fixed {
+            fn now_ms(&self) -> u64 {
+                777
+            }
+        }
+        let h = spawn_state(30_000);
+        spawn_ticker(
+            h.clone(),
+            std::sync::Arc::new(Fixed),
+            Duration::from_secs(1),
+        );
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        assert_eq!(h.subscribe().await.unwrap().snapshot.now_ms, Some(777));
+    }
+
+    #[derive(Debug, Clone)]
+    enum Step {
+        Observe(u8),
+        Tick(u16),
+        Subscribe,
+    }
+
+    proptest! {
+        #[test]
+        fn every_subscription_sees_contiguous_seqs_starting_one_above_its_snapshot(
+            steps in prop::collection::vec(
+                prop_oneof![
+                    (0u8..4).prop_map(Step::Observe),
+                    any::<u16>().prop_map(Step::Tick),
+                    Just(Step::Subscribe),
+                ],
+                0..60,
+            ),
+        ) {
+            let mut st = State::with_capacity(30_000, 1024);
+            let mut subs = Vec::new();
+            for s in steps {
+                match s {
+                    Step::Observe(n) => st.observed(vec![seen("main", u64::from(n)); usize::from(n) + 1]),
+                    Step::Tick(t) => st.tick(u64::from(t)),
+                    Step::Subscribe => subs.push(st.subscribe()),
+                }
+            }
+            for mut sub in subs {
+                let mut next = sub.seq + 1;
+                while let Ok(d) = sub.rx.try_recv() {
+                    prop_assert_eq!(d.seq, next);
+                    next += 1;
+                }
+                prop_assert_eq!(next - 1, st.seq());
+            }
+        }
+    }
+}

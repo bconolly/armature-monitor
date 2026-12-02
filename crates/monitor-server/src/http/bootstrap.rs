@@ -5,15 +5,9 @@ use std::sync::Mutex;
 
 use subtle::ConstantTimeEq;
 
+use crate::ports::{Entropy, EntropyError};
+
 const SECRET_BYTES: usize = 32;
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct EntropyError;
-
-/// Source of random bytes; the real one is the OS RNG, tests use a fixed one.
-pub trait Entropy {
-    fn fill(&mut self, buf: &mut [u8]) -> Result<(), EntropyError>;
-}
 
 pub struct OsEntropy;
 
