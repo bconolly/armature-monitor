@@ -131,6 +131,13 @@ mod tests {
             parse_dialog_reply(422, r#"{"reason":"approval_line_missing"}"#),
             Err(LoadError::Refused(m)) if m.contains("approval line")
         ));
+        assert!(matches!(
+            parse_dialog_reply(422, r#"{"reason":"approval_line_duplicated"}"#),
+            Err(LoadError::Refused(m)) if m.contains("more than one")
+        ));
+        // A short hash must be a real prefix of the hash that approval is bound to.
+        assert!(parse_dialog_reply(200, &ok.replace("\"01234567\"", "\"89abcdef\"")).is_err());
+        assert!(parse_dialog_reply(200, &ok.replace("\"01234567\"", "\"\"")).is_err());
         for bad in [
             "",
             "{}",
