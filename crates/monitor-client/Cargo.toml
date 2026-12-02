@@ -20,5 +20,7 @@ proptest = "1.12"
 wasm-bindgen = "=0.2.129"
 js-sys = "=0.3.106"
 web-sys = { version = "=0.3.106", features = [
-    "CloseEvent", "Document", "Element", "Location", "MessageEvent", "Window", "WebSocket",
+    "CloseEvent", "Document", "Element", "Event", "EventTarget", "HtmlButtonElement",
+    "HtmlDialogElement", "HtmlElement", "Location", "MessageEvent", "Window", "WebSocket",
+    "XmlHttpRequest",
 ] }

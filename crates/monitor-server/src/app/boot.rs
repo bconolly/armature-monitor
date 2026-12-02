@@ -280,9 +280,14 @@ mod tests {
         // No approval line is ticked and there is no marker, so the gate asks for a review.
         let seen = tokio::time::timeout(Duration::from_secs(5), async {
             while let Some(Ok(Message::Text(t))) = ws.next().await {
-                if t.contains(r#""gate":"ReviewAndApprove""#)
-                    || t.contains(r#""kind":"gate_state","data":"ReviewAndApprove""#)
-                {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) else {
+                    continue;
+                };
+                // Either the snapshot already carries it or a gate_state delta follows.
+                let in_snapshot =
+                    v["kind"] == "snapshot" && v["data"]["gate"] == "ReviewAndApprove";
+                let delta = v["kind"] == "gate_state" && v["data"] == "ReviewAndApprove";
+                if in_snapshot || delta {
                     return true;
                 }
             }
