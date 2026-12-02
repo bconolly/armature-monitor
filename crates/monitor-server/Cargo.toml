@@ -1,0 +1,14 @@
+[package]
+name = "monitor-server"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "armature-monitor"
+path = "src/main.rs"
+
+[dependencies]
+monitor-core = { path = "../monitor-core" }
+
+[dev-dependencies]
+tempfile = "3"
