@@ -8,6 +8,12 @@ pub fn parse_progress(md: &str) -> Vec<TaskRow> {
     md.lines().filter_map(parse_row).collect()
 }
 
+/// Mirror progress-check.sh trim(): strip backtick, `*`, `_`, space, tab, CR; lowercase.
+fn norm(s: &str) -> String {
+    s.trim_matches(|c| matches!(c, '`' | '*' | '_' | ' ' | '\t' | '\r'))
+        .to_lowercase()
+}
+
 fn parse_row(line: &str) -> Option<TaskRow> {
     let line = line.trim();
     if !line.starts_with('|') {
@@ -21,17 +27,23 @@ fn parse_row(line: &str) -> Option<TaskRow> {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
         .collect();
-    if id.is_empty() {
-        return None;
-    }
-    let state = match cells[1] {
+    let id = if id.is_empty() {
+        "unnamed".to_string()
+    } else {
+        id
+    };
+    let state = match norm(cells[1]).as_str() {
         "building" => TaskState::Building,
         "built" => TaskState::Built,
         "reviewed" => TaskState::Reviewed,
         "done" => TaskState::Done,
         _ => return None,
     };
-    let turn: u8 = cells[2].parse().ok().filter(|t| *t <= 4)?;
+    let t = norm(cells[2]);
+    if t.is_empty() || t.len() > 3 || !t.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let turn: u8 = t.parse().ok().filter(|t| *t <= 4)?;
     let owner_accepted = cells[3..].iter().any(|c| c.contains("msg: \""));
     Some(TaskRow {
         id,
@@ -96,12 +108,42 @@ mod tests {
     fn sanitises_id() {
         let md = "| T1/../x y! | done | 1 | n |\n| !!! | done | 1 | n |";
         let rows = parse_progress(md);
-        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].id, "T1..xy");
+        assert_eq!(rows[1].id, "unnamed");
     }
 
     #[test]
     fn empty_input_gives_empty_vec() {
         assert!(parse_progress("").is_empty());
+    }
+
+    #[test]
+    fn normalises_state_and_turn_cells() {
+        let md = "| A | **done** | 1 | n |\n| B | `built` | 1 | n |\n| C | Reviewed | 1 | n |\n| D | done | `2` | n |\n| E | _Building_ | **3** | n |";
+        let rows = parse_progress(md);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].state, TaskState::Done);
+        assert_eq!(rows[1].state, TaskState::Built);
+        assert_eq!(rows[2].state, TaskState::Reviewed);
+        assert_eq!(rows[3].turn, 2);
+        assert_eq!(rows[4].state, TaskState::Building);
+        assert_eq!(rows[4].turn, 3);
+    }
+
+    #[test]
+    fn turn_must_be_plain_digits() {
+        let md = "| A | done | +2 | n |\n| B | done | 0002 | n |\n| C | done | 2 | n |";
+        let rows = parse_progress(md);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "C");
+    }
+
+    #[test]
+    fn handles_crlf_three_cell_and_empty_trailing_cell() {
+        let md = "| A | done | 1 | n |\r\n| B | built | 2 |\r\n| C | done | 1 | |\r\n";
+        let rows = parse_progress(md);
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| !r.owner_accepted));
     }
 }
