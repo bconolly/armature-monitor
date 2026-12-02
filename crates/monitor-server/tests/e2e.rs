@@ -329,6 +329,7 @@ async fn agents_wake_on_activity_edits_arrive_live_and_silence_puts_them_to_slee
     assert!(v.until(|s| !s.recent_edits.is_empty()).await);
     let shown = v.code_text();
     assert!(shown.contains("/work/src/parser.rs"), "{shown}");
+    assert!(shown.contains("developer: writing"), "{shown}");
     assert!(shown.contains("[REDACTED]"), "{shown}");
     v.assert_no_secret();
 
@@ -364,6 +365,13 @@ async fn a_replayed_fixture_session_shows_its_agents_asleep_and_leaks_no_secret(
     assert!(v.until(last).await);
     let shown = v.code_text();
     assert!(shown.contains("src/parser.rs"), "{shown}");
+    // Agents are asleep here, so no chip shows; attribution is checked on the snapshot.
+    assert!(v
+        .snap()
+        .unwrap()
+        .recent_edits
+        .iter()
+        .any(|e| { e.path.ends_with("src/parser.rs") && e.agent.as_deref() == Some("developer") }));
     assert!(shown.contains("[REDACTED]"), "{shown}");
     assert_eq!(v.state_of("developer"), Some("asleep"));
     assert_eq!(v.state_of("main"), Some("asleep"));
