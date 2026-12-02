@@ -16,9 +16,11 @@ use crate::app::docs::{self, Reply};
 use crate::http::guard::{Guard, OriginRule, Presented};
 use crate::ports::PlanStore;
 
-/// T10-code-3: how a missing Origin is treated on GET routes. Pending the
-/// owner's ruling this follows the architecture's Guard: exact only.
-pub const GET_ORIGIN_RULE: OriginRule = OriginRule::Exact;
+/// Browsers omit Origin on same-origin GET fetches, so a missing one is
+/// accepted on reads. A present Origin must still match exactly, and the token
+/// header (which a foreign page cannot send without a failed preflight) and the
+/// exact Host are still required. Writes stay exact.
+pub const GET_ORIGIN_RULE: OriginRule = OriginRule::AbsentOrExact;
 
 pub struct DocsState {
     guard: Guard,
@@ -293,6 +295,10 @@ mod tests {
                 ("foreign origin", &foreign),
                 ("no origin", &no_origin),
             ] {
+                // Reads accept a missing Origin; their own test covers that.
+                if method == "GET" && label == "no origin" {
+                    continue;
+                }
                 let res = request(r.addr, method, path, &r.host, h, body.as_bytes()).await;
                 assert_eq!(res.status, 403, "{method} {path} {label}");
             }
@@ -404,10 +410,44 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_missing_origin_on_get_is_refused_until_the_owner_rules() {
-        // T10-code-3: the architecture says Origin is exact. Browsers omit it on
-        // same-origin GETs, so this needs a ruling before the editor calls GET.
-        assert_eq!(super::GET_ORIGIN_RULE, OriginRule::Exact);
+    #[tokio::test]
+    async fn get_accepts_a_missing_origin_but_nothing_else_weaker() {
+        let r = rig().await;
+        let no_origin = [("x-monitor-token", TOKEN)];
+        for path in ["/api/docs", "/api/docs/plan.md"] {
+            let res = request(r.addr, "GET", path, &r.host, &no_origin, b"").await;
+            assert_eq!(res.status, 200, "{path}");
+            let foreign = [
+                ("x-monitor-token", TOKEN),
+                ("origin", "http://evil.example"),
+            ];
+            let res = request(r.addr, "GET", path, &r.host, &foreign, b"").await;
+            assert_eq!(res.status, 403, "{path} foreign origin");
+            let res = request(r.addr, "GET", path, "evil.example:80", &no_origin, b"").await;
+            assert_eq!(res.status, 403, "{path} host");
+            let res = request(r.addr, "GET", path, &r.host, &[], b"").await;
+            assert_eq!(res.status, 403, "{path} no token");
+        }
+    }
+
+    #[tokio::test]
+    async fn put_with_a_missing_origin_is_refused() {
+        let r = rig().await;
+        let h = [
+            ("x-monitor-token", TOKEN),
+            ("content-type", "application/json"),
+        ];
+        let body = put_body("n", &BlobHash::of_blob(b"old\n"));
+        let res = request(
+            r.addr,
+            "PUT",
+            "/api/docs/plan.md",
+            &r.host,
+            &h,
+            body.as_bytes(),
+        )
+        .await;
+        assert_eq!(res.status, 403);
+        assert_eq!(r.plan_on_disk(), b"old\n");
     }
 }
