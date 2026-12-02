@@ -46,15 +46,21 @@ pub struct Edit {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "data")]
+#[serde(tag = "kind", content = "data", rename_all = "lowercase")]
 pub enum Event {
     Agent(AgentState),
     Tasks(Vec<TaskRow>),
+    #[serde(rename = "plan")]
     PlanPresent(bool),
     Edit(Edit),
-    Gate { approved: bool },
+    Gate {
+        approved: bool,
+    },
 }
 
+/// Live view state. Edit de-dup only sees the retained window of
+/// [`MAX_EDITS`] edits, so a repeat of an already evicted edit is re-added.
+/// Merge ordering across sources is tested in the hook-ingest task.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub agents: Vec<AgentState>,
@@ -66,7 +72,8 @@ pub struct Snapshot {
 
 impl Snapshot {
     /// Apply an event. Idempotent: agents upsert by id, edits de-dup by
-    /// `Edit.id`, and edits are capped at [`MAX_EDITS`] (oldest dropped).
+    /// `Edit.id` within the retained window (the last [`MAX_EDITS`] edits), and
+    /// edits are capped at [`MAX_EDITS`] (oldest dropped).
     pub fn apply(&mut self, e: &Event) {
         match e {
             Event::Agent(a) => match self.agents.iter_mut().find(|x| x.id == a.id) {
@@ -162,18 +169,44 @@ mod tests {
     fn event_json_roundtrip() {
         let e = Event::Gate { approved: true };
         let j = serde_json::to_string(&e).unwrap();
-        assert_eq!(j, r#"{"kind":"Gate","data":{"approved":true}}"#);
+        assert_eq!(j, r#"{"kind":"gate","data":{"approved":true}}"#);
         assert_eq!(serde_json::from_str::<Event>(&j).unwrap(), e);
 
         let e = Event::Agent(agent("a", AgentStatus::Active));
         let j = serde_json::to_string(&e).unwrap();
-        assert!(j.contains(r#""kind":"Agent""#));
+        assert!(j.contains(r#""kind":"agent""#));
         assert_eq!(serde_json::from_str::<Event>(&j).unwrap(), e);
 
         let e = Event::PlanPresent(true);
         let j = serde_json::to_string(&e).unwrap();
         assert_eq!(serde_json::from_str::<Event>(&j).unwrap(), e);
     }
+
+    #[test]
+    fn wire_kind_of_every_variant() {
+        let cases = [
+            (Event::Agent(agent("a", AgentStatus::Idle)), "agent"),
+            (Event::Edit(edit("e")), "edit"),
+            (Event::Tasks(vec![]), "tasks"),
+            (Event::PlanPresent(false), "plan"),
+            (Event::Gate { approved: false }, "gate"),
+        ];
+        for (ev, kind) in cases {
+            let j = serde_json::to_value(&ev).unwrap();
+            assert_eq!(j["kind"], kind);
+            assert_eq!(serde_json::from_value::<Event>(j).unwrap(), ev);
+        }
+    }
+
+    #[test]
+    fn cap_reached_and_oldest_dropped_with_many_distinct_edits() {
+        let mut s = Snapshot::default();
+        for i in 0..(MAX_EDITS * 3) {
+            s.apply(&Event::Edit(edit(&format!("d{i}"))));
+        }
+        assert_eq!(s.recent_edits.len(), MAX_EDITS);
+    }
+
     mod props {
         use super::*;
         use proptest::prelude::*;
@@ -227,7 +260,7 @@ mod tests {
         fn arb_edit() -> impl Strategy<Value = Edit> {
             // Wide id pool so sequences exceed the cap as well as collide.
             (
-                0u8..120,
+                0u16..400,
                 "\\PC{0,8}",
                 proptest::option::of(id()),
                 "\\PC{0,8}",
@@ -244,7 +277,15 @@ mod tests {
                 })
         }
 
+        // Edits are weighted so sequences reach the cap, not just collide.
         fn arb_event() -> impl Strategy<Value = Event> {
+            prop_oneof![
+                4 => arb_edit().prop_map(Event::Edit),
+                1 => arb_any_event(),
+            ]
+        }
+
+        fn arb_any_event() -> impl Strategy<Value = Event> {
             prop_oneof![
                 arb_agent().prop_map(Event::Agent),
                 proptest::collection::vec(arb_task(), 0..4).prop_map(Event::Tasks),
@@ -255,7 +296,7 @@ mod tests {
         }
 
         fn arb_snapshot() -> impl Strategy<Value = Snapshot> {
-            proptest::collection::vec(arb_event(), 0..150).prop_map(|evs| {
+            proptest::collection::vec(arb_event(), 0..300).prop_map(|evs| {
                 let mut s = Snapshot::default();
                 for e in &evs {
                     s.apply(e);
@@ -275,7 +316,7 @@ mod tests {
             }
 
             #[test]
-            fn recent_edits_never_exceed_cap(evs in proptest::collection::vec(arb_event(), 0..200)) {
+            fn recent_edits_never_exceed_cap(evs in proptest::collection::vec(arb_event(), 0..400)) {
                 let mut s = Snapshot::default();
                 for e in &evs {
                     s.apply(e);
