@@ -1,6 +1,7 @@
 //! Pure event model for the Armature Monitor. No IO; wasm32-compatible.
 
 mod activity;
+pub mod diff;
 mod event;
 pub mod ingest;
 pub mod lane;
