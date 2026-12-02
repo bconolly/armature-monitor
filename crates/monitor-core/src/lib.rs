@@ -5,6 +5,7 @@ pub mod code_view;
 pub mod contrast;
 pub mod diff;
 mod event;
+pub mod gate;
 pub mod highlight;
 pub mod ingest;
 pub mod lane;
