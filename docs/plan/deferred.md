@@ -191,13 +191,18 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T28-sec-4 | T28 | crates/monitor-server/tests/browser_s3.rs the git hash-object cross-check panics when git is missing; skip with a message | security-reviewer | open |
 | T29-code-1 | T29 | docs/dev/webgpu-proof.md:82 ten more crates in Cargo.lock overstates growth since bitflags indexmap and log are already locked; recount when T32 lands | code-reviewer | planned in T32 |
 | T29-code-2 | T29 | docs/dev/webgpu-proof.md:53 the 12 to 40 percent growth range understates the top end which is about 46 percent; correct the figure | code-reviewer | open |
-| T29-sec-1 | T29 | T32 and T33 keep the CSP unchanged with no unsafe-eval and never put agent or transcript text into WGSL; only numbers cross to shaders | security-reviewer | planned in T32 |
+| T29-sec-1 | T29 | T32 and T33 keep the CSP unchanged with no unsafe-eval and never put agent or transcript text into WGSL; only numbers cross to shaders | security-reviewer | planned in T33 |
 | T29-sec-2 | T29 | T35 harness takes extra Chrome launch flags from a fixed allow-list in test code not from environment input and enable-unsafe-webgpu stays out of user-facing docs | security-reviewer | planned in T35 |
-| T29-sec-3 | T29 | the client must not send or log requestAdapter info vendor and arch | security-reviewer | planned in T32 |
-| T29-sec-4 | T29 | if T32 adopts wasm-opt or binaryen it needs the dependency check and an SBOM entry | security-reviewer | planned in T32 |
+| T29-sec-3 | T29 | the client must not send or log requestAdapter info vendor and arch | security-reviewer | fixed in T32 |
+| T29-sec-4 | T29 | if T32 adopts wasm-opt or binaryen it needs the dependency check and an SBOM entry | security-reviewer | fixed in T32 |
 | T30-code-1 | T30 | crates/monitor-core/src/persona.rs:182 the totality proptest cannot fail on unknown names getting the generic persona; assert against a reference key | code-reviewer | open |
 | T30-code-2 | T30 | crates/monitor-core/src/persona.rs:188 the separator and case proptest is a 7-value loop that never tries underscores or mixed case; generate variations | code-reviewer | open |
 | T30-sec-1 | T30 | crates/monitor-core/src/persona.rs the doc comment says hyphens are treated alike but they pass through unchanged and non-ASCII lookalikes fall back to generic; align the comment | security-reviewer | open |
 | T31-code-1 | T31 | crates/monitor-core/src/scene.rs:238 the property only checks a working crab sits above the shelf not inside the stage; assert the stage bound | code-reviewer | open |
 | T31-sec-1 | T31 | crates/monitor-core/src/scene.rs the totality property checks only left bottom and size; also assert right top and beam endpoints are finite | security-reviewer | open |
-| T31-sec-2 | T31 | the code that builds the agent list for scene layout should cap the agent count at ingest so a runaway transcript cannot drive a large per-frame allocation | security-reviewer | planned in T32 |
+| T31-sec-2 | T31 | the code that builds the agent list for scene layout should cap the agent count at ingest so a runaway transcript cannot drive a large per-frame allocation | security-reviewer | fixed in T32 |
+| T32-code-1 | T32 | crates/monitor-client/src/gpu/mod.rs:48 no test covers the roster state to AgentState mapping in crab_specs; add an example test over working reviewing asleep done | code-reviewer | planned in T33 |
+| T32-code-2 | T32 | docs/dev/webgpu-proof.md:82 still says ten more crates; correct to 35 lock entries and 14 compiled for wasm32 and fix the growth range from T29-code-2 | code-reviewer | open |
+| T32-code-3 | T32 | crates/monitor-client/src/gpu/device.rs:50 no uncaptured-error or device-lost handler after request_device so a later validation error may panic the wasm module; add handlers that drop errors silently and stop drawing | code-reviewer | open |
+| T32-sec-1 | T32 | crates/monitor-client/Cargo.toml wgpu uses a caret version while sibling wasm crates use exact pins; pin =30.0.2 | security-reviewer | open |
+| T32-sec-2 | T32 | cargo audit was not run by the reviewer so the no new advisory claim is unverified until CI runs it in T44 | security-reviewer | planned in T44 |

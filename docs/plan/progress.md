@@ -37,3 +37,4 @@
 | T29 | done | 1 | base: 802a9eb8204944c568c08513889f67c0b7b57d14, head: 0ca336e6ae165b5727059078fdf51ee0502bffaa, code: PASS, sec: PASS, 6 deferred, closed: code-1@1d, code-2@1d, sec-1@1d, sec-2@1d, sec-3@1d, sec-4@1d |
 | T30 | done | 1 | base: 7238525669198ee2638a9f1d8f93d28ad11b2f75, head: 51ebc42d8dbe72dbe3b6faf41033f3564cd4f3d3, code: PASS, sec: PASS, 3 deferred, closed: code-1@1d, code-2@1d, sec-1@1d, msg: "Accept colours (Recommended)" |
 | T31 | done | 1 | base: 7da16f19815b005668156f4bb944eed06c95b697, head: 4c2d5c42e6d153ef1f428832a68c5ca63fa8c774, code: PASS, sec: PASS, 3 deferred, closed: code-1@1d, sec-1@1d, sec-2@1d |
+| T32 | done | 1 | base: bb70d0d23c8a9d6a9b1f38d75c576b813bce9aae, head: b43bffc53de7d5751a5ad9f506fbc03ca9a54a62, code: PASS, sec: PASS, 5 deferred, closed: code-1@1d, code-2@1d, code-3@1d, sec-1@1d, sec-2@1d, msg: "Approve dependencies (Recommended)" |
