@@ -9,11 +9,13 @@ AC-1  scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_bea
       One crab box per roster agent (6); each worker shows its own persona body colour and no
       other persona's; screenshot docs/proof/s4-scene.png.
 AC-2  scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_beam
-      Sleepers are greyed (none of the bright persona colour), under 0.75 of a worker's width,
-      end exactly on the shelf and show no gap under the crab; workers are off the bench.
+      Pixels: sleepers are greyed (none of the bright persona colour) and show no gap under the
+      crab. Layout facts (from the client's own scene layout, not drawn pixels): sleepers are
+      under 0.75 of a worker's width, their box ends exactly on the shelf, and workers' boxes
+      are off the bench.
 AC-3  scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_beam
       Roster labels are DOM text: sleeper is exactly [name, "asleep"]; working crab is
-      [name, "working"]. The role line is NOT shown: see the open product gap below.
+      [name, "working", "using <tool>"].
 AC-5  scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_beam
       Samples along the line from the writing developer to the code panel corner show the
       beam colour at over half the points (dashes leave gaps).
@@ -33,5 +35,5 @@ AC-38 (browser_s4_fallback.rs) with_navigator_gpu_absent_one_banner_replaces_the
       Chrome launched with --disable-gpu (closed LaunchFlag list in tests/common/browser.rs):
       navigator.gpu present, requestAdapter() null, same banner and page checks.
 
-Open product gap (not fixed here): AC-3 says a working crab shows a role line, but nothing in
-the server sets AgentState.last_tool, so the roster never shows one.
+Live region wording: lines are "<agent> started working/reviewing" or "went to sleep"; the
+AC-28 example's file path is not announced yet (deferred row T34-code-1).

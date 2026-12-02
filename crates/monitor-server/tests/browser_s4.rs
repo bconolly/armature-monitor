@@ -170,7 +170,13 @@ async fn scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_
     let labels = labels.as_array().unwrap();
     assert_eq!(labels[0], json!(["reader", "asleep"]), "{labels:?}");
     let dev = labels.iter().find(|l| l[0] == json!("developer")).unwrap();
-    assert_eq!(dev, &json!(["developer", "working"]), "{dev}");
+    assert_eq!(dev[0], json!("developer"), "{dev}");
+    assert_eq!(dev[1], json!("working"), "{dev}");
+    let role = dev[2].as_str().unwrap_or_default();
+    assert!(
+        role.starts_with("using "),
+        "a working crab shows its role line: {dev}"
+    );
     let canvas = page
         .eval("(() => { const c = document.querySelectorAll('#stage canvas'); const c0 = c[0]; return [c.length, c0.getAttribute('aria-hidden'), c0.tabIndex, c0.hasAttribute('tabindex')]; })()")
         .await;
@@ -180,9 +186,10 @@ async fn scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_
         .await;
     assert_eq!(live, json!("polite"));
     let line = |l: &String| {
-        l.ends_with(" started working")
-            || l.ends_with(" started reviewing")
-            || l.ends_with(" went to sleep")
+        // An optional trailing file path is allowed (T34-code-1).
+        [" started working", " started reviewing", " went to sleep"]
+            .iter()
+            .any(|tail| l.contains(tail))
     };
     assert!(announced.iter().all(line), "{announced:?}");
     assert!(
