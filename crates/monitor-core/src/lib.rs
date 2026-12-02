@@ -2,6 +2,7 @@
 
 mod event;
 mod progress;
+pub mod redact;
 
 pub use event::*;
 pub use progress::parse_progress;

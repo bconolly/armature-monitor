@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn path_denied_parity_with_armature_deny_list() {
-        let raw = include_str!("../tests/fixtures/armature-deny.json");
+        let raw = include_str!("../../../monitor-server/tests/fixtures/armature-deny.json");
         let v: serde_json::Value = serde_json::from_str(raw).unwrap();
         let entries = v["deny"].as_array().unwrap();
         assert!(entries.len() > 50);
