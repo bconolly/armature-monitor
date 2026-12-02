@@ -2,6 +2,7 @@
 //! adapter in `adapters/` and a fake in the tests.
 
 use std::io;
+use std::path::{Path, PathBuf};
 
 /// Source of random bytes; the real one is the OS RNG, tests use a fixed one.
 pub trait Entropy {
@@ -33,6 +34,32 @@ pub struct Chunk {
 pub trait TranscriptSource: Send {
     /// At most [`MAX_POLL_BYTES`]. A missing file is an empty chunk, not an error.
     fn poll(&mut self) -> io::Result<Chunk>;
+}
+
+/// One subagent's transcript and the meta file that names its role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentFiles {
+    pub agent_id: String,
+    pub transcript: PathBuf,
+    pub meta: PathBuf,
+}
+
+/// The files of one session: the main transcript and each subagent's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionFiles {
+    pub main: PathBuf,
+    pub subagents: Vec<SubagentFiles>,
+}
+
+/// Finds the newest session of one project. Only that project's directory is
+/// ever read, never a sibling's.
+pub trait SessionLocator {
+    fn newest(&self, project: &Path, claude_home: &Path) -> Option<SessionFiles>;
+}
+
+/// Opens a URL in the owner's browser.
+pub trait BrowserOpener {
+    fn open(&self, url: &str) -> io::Result<()>;
 }
 
 #[cfg(test)]

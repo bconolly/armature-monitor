@@ -9,7 +9,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use monitor_core::ingest::{FileKey, Ingest};
+use monitor_core::ingest::{FileKey, Ingest, MAX_FILES};
 use monitor_core::Event;
 
 use crate::app::state::StateHandle;
@@ -115,8 +115,18 @@ impl Follower {
         Self::default()
     }
 
-    pub fn add(&mut self, key: FileKey, source: Box<dyn TranscriptSource>) {
+    /// False when the follower already holds [`MAX_FILES`] sources: each one can
+    /// buffer a whole line, so the count bounds worst-case memory.
+    pub fn add(&mut self, key: FileKey, source: Box<dyn TranscriptSource>) -> bool {
+        if self.sources.len() >= MAX_FILES {
+            return false;
+        }
         self.sources.push((key, source));
+        true
+    }
+
+    pub fn len(&self) -> usize {
+        self.sources.len()
     }
 
     pub fn ingest_mut(&mut self) -> &mut Ingest {
@@ -181,6 +191,16 @@ mod tests {
 
     fn poll(t: &mut FileTail) -> Chunk {
         t.poll().unwrap()
+    }
+
+    #[test]
+    fn follower_add_is_capped_at_max_files() {
+        let mut f = Follower::new();
+        for k in 0..MAX_FILES as u32 {
+            assert!(f.add(k, Box::new(MemSource::default())));
+        }
+        assert!(!f.add(MAX_FILES as u32, Box::new(MemSource::default())));
+        assert_eq!(f.len(), MAX_FILES);
     }
 
     #[test]
