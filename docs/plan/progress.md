@@ -30,3 +30,4 @@
 | T24 | done | 1 | base: 5c5a926b7900a7c3b3ec16fa4004313db4784d03, head: f7b4afefabbf9d23f5e95cd94c01e96ef39cfc4a, code: PASS, sec: PASS, 6 deferred, closed: code-1@1d, code-2@1d, sec-1@1d, sec-2@1d, sec-3@1d, sec-4@1d, msg: "Allow absent Origin on GET (Recommended)" |
 | T46 | done | 2 | base: cb38e7feb41a162d425719f9a361eadd0bbadb9b, head: 083b3cccccd5a4e4919b30cad5b2fef9782828f7, code: PASS, sec: PASS, 8 deferred, closed: code-1@2f, code-2@1d, sec-1@1d, sec-2@1d, sec-3@1d, sec-4@1d, sec-5@1d, sec-6@2d, sec-7@2d |
 | T25 | done | 1 | base: 34ad3125a016f0829147532c04ac0872cb0a52ad, head: 1a40cc34f8ba92d9d81c4fb121918ab4b8fe7863, code: PASS, sec: PASS, 5 deferred, closed: code-1@1d, code-2@1d, sec-1@1d, sec-2@1d, sec-3@1d |
+| T26 | done | 1 | base: 72925a9790c9eb8323e7ec2abd68ee071c02560f, head: 61d8224eb018ddd1bedbe8800988d6613304265b, code: PASS, sec: PASS, 6 deferred, closed: code-1@1d, code-2@1d, code-3@1d, sec-1@1d, sec-2@1d, sec-3@1d |
