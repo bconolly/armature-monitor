@@ -36,6 +36,15 @@ pub struct CrabSpec {
     pub state: AgentState,
 }
 
+/// Tools that put bytes in a file; an awake agent using one gets a beam to the code panel.
+const WRITE_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+
+fn is_writing(detail: Option<&str>) -> bool {
+    detail
+        .and_then(|d| d.strip_prefix("using "))
+        .is_some_and(|t| WRITE_TOOLS.contains(&t))
+}
+
 /// The crabs for a snapshot, at most [`MAX_AGENTS`], in roster order. Only the persona and
 /// state leave here: names never reach the renderer.
 pub fn crab_specs(snap: &Snapshot) -> Vec<CrabSpec> {
@@ -45,6 +54,7 @@ pub fn crab_specs(snap: &Snapshot) -> Vec<CrabSpec> {
         .map(|r| CrabSpec {
             look: persona_for(&r.name),
             state: match r.state {
+                "working" | "reviewing" if is_writing(r.detail.as_deref()) => AgentState::Writing,
                 "working" | "reviewing" => AgentState::Working,
                 _ => AgentState::Asleep,
             },
@@ -313,6 +323,56 @@ mod tests {
             FrameView::build(800.0, 600.0, &many).instances.len(),
             MAX_AGENTS
         );
+    }
+
+    fn states_of(
+        agents: &[(&str, AgentStatus, Option<&str>)],
+        act: &[(&str, monitor_core::Activity)],
+    ) -> Vec<AgentState> {
+        let mut s = Snapshot::default();
+        for (n, status, tool) in agents {
+            s.apply(&Event::Agent(AS {
+                id: (*n).into(),
+                name: (*n).into(),
+                parent: None,
+                status: *status,
+                last_tool: tool.map(Into::into),
+            }));
+        }
+        s.activity = act
+            .iter()
+            .map(|(n, state)| monitor_core::AgentActivity {
+                name: (*n).into(),
+                state: *state,
+                last_ms: None,
+            })
+            .collect();
+        crab_specs(&s).iter().map(|c| c.state).collect()
+    }
+
+    #[test]
+    fn roster_states_map_to_scene_states() {
+        use monitor_core::Activity as A;
+        let got = states_of(
+            &[
+                ("w", AgentStatus::Active, Some("Read")),
+                ("r", AgentStatus::Active, None),
+                ("a", AgentStatus::Idle, Some("Read")),
+                ("d", AgentStatus::Done, Some("Edit")),
+                ("e", AgentStatus::Active, Some("Edit")),
+                ("sleepy", AgentStatus::Idle, Some("Edit")),
+            ],
+            &[
+                ("w", A::Working),
+                ("r", A::Reviewing),
+                ("a", A::Asleep),
+                ("d", A::Working),
+                ("e", A::Working),
+                ("sleepy", A::Asleep),
+            ],
+        );
+        use AgentState::*;
+        assert_eq!(got, [Working, Working, Asleep, Asleep, Writing, Asleep]);
     }
 
     #[test]
