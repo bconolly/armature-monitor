@@ -16,7 +16,8 @@ use crate::adapters::progress::ProgressWatch;
 use crate::adapters::session::{Discovery, FsLocator};
 use crate::adapters::tail::{run_with, Follower};
 use crate::adapters::watch::FsPlanSource;
-use crate::app::gate::GateService;
+use crate::app::gate::{gate_from_disk, GateService};
+use crate::app::gate_feed::{spawn_gate_feed, GATE_POLL};
 use crate::app::launch::Launch;
 use crate::app::plan::spawn_plan_feed;
 use crate::app::state::{spawn_state, spawn_ticker};
@@ -99,6 +100,10 @@ pub async fn start(
         ))
     });
     let state = spawn_state(cli.active_window_secs.saturating_mul(1000));
+    if let Some(store) = plan.clone() {
+        // Read-only: the feed holds a closure over the store's reads, not the approval service.
+        spawn_gate_feed(state.clone(), move || gate_from_disk(&*store), GATE_POLL);
+    }
     spawn_ticker(state.clone(), Arc::new(SystemClock), Duration::from_secs(1));
     spawn_plan_feed(
         state.clone(),
@@ -255,6 +260,36 @@ mod tests {
         // Nothing but the launch line was written, and the token appears nowhere.
         let logged = diag_text(&diag);
         assert!(!logged.contains(&token) && !out.contains(&token));
+    }
+
+    #[tokio::test]
+    async fn the_socket_tells_the_page_what_the_gate_says_from_the_files_on_disk() {
+        let rig = rig(false);
+        let (addr, out, _) = boot(&rig, &Recorder::default()).await;
+        let host = format!("127.0.0.1:{}", addr.port());
+        let page = get_raw(addr, &host, &format!("/?launch={}", code_of(&out))).await;
+        let token = page_token(&page.body).to_string();
+        let mut req = format!("ws://{host}/ws").into_client_request().unwrap();
+        req.headers_mut()
+            .insert("Origin", format!("http://{host}").parse().unwrap());
+        req.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            format!("monitor.{token}").parse().unwrap(),
+        );
+        let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        // No approval line is ticked and there is no marker, so the gate asks for a review.
+        let seen = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(Message::Text(t))) = ws.next().await {
+                if t.contains(r#""gate":"ReviewAndApprove""#)
+                    || t.contains(r#""kind":"gate_state","data":"ReviewAndApprove""#)
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        assert_eq!(seen, Ok(true));
     }
 
     #[tokio::test]

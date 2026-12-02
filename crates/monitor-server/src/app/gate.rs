@@ -116,6 +116,22 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn read_gate(store: &dyn PlanStore) -> Result<(Doc, GateState), StoreError> {
+    let plan = store.read(PLAN)?;
+    let marker = store.read_marker()?;
+    let gate = derive_gate(
+        Some(&plan.hash),
+        approval_line_ticked(&plan.bytes),
+        marker.as_deref(),
+    );
+    Ok((plan, gate))
+}
+
+/// The gate state from disk alone. A read failure is `Hidden`: nothing to approve.
+pub fn gate_from_disk(store: &dyn PlanStore) -> GateState {
+    read_gate(store).map_or(GateState::Hidden, |(_, gate)| gate)
+}
+
 struct Approved {
     date: ApprovalDate,
     hash: BlobHash,
@@ -145,21 +161,11 @@ impl GateService {
 
     /// The gate state, always from disk: plan hash, approval line and marker bytes.
     pub fn gate_state(&self) -> GateState {
-        match self.read_gate() {
-            Ok((_, gate)) => gate,
-            Err(_) => GateState::Hidden,
-        }
+        gate_from_disk(&*self.store)
     }
 
     fn read_gate(&self) -> Result<(Doc, GateState), StoreError> {
-        let plan = self.store.read(PLAN)?;
-        let marker = self.store.read_marker()?;
-        let gate = derive_gate(
-            Some(&plan.hash),
-            approval_line_ticked(&plan.bytes),
-            marker.as_deref(),
-        );
-        Ok((plan, gate))
+        read_gate(&*self.store)
     }
 
     /// `POST /api/gate/dialog`: the ticked bytes the owner will approve, and a one-time nonce

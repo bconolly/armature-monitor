@@ -8,6 +8,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use monitor_core::gate::GateState;
 use monitor_core::lane::LaneSlice;
 use monitor_core::{Event, Snapshot, TaskRow};
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -85,6 +86,14 @@ impl State {
         self.push(Event::Lane(lane));
     }
 
+    /// The gate state read from disk by the gate feed, never from a transcript. Unchanged state
+    /// is not pushed, so a quiet poll costs no sequence numbers.
+    pub fn set_gate(&mut self, gate: GateState) {
+        if self.snapshot.gate != gate {
+            self.push(Event::GateState(gate));
+        }
+    }
+
     /// The clock moved. Called only with a reading from the `Clock` port.
     pub fn tick(&mut self, now_ms: u64) {
         self.push(Event::Tick { now_ms });
@@ -114,6 +123,7 @@ enum Msg {
     Tick(u64),
     Tasks(Vec<TaskRow>),
     Lane(Vec<LaneSlice>),
+    Gate(GateState),
     Subscribe(oneshot::Sender<Subscription>),
 }
 
@@ -133,6 +143,10 @@ impl StateHandle {
 
     pub async fn lane(&self, lane: Vec<LaneSlice>) {
         let _ = self.tx.send(Msg::Lane(lane)).await;
+    }
+
+    pub async fn gate(&self, gate: GateState) {
+        let _ = self.tx.send(Msg::Gate(gate)).await;
     }
 
     pub async fn tick(&self, now_ms: u64) {
@@ -161,6 +175,7 @@ pub fn spawn_state_with(active_window_ms: u64, backlog: usize) -> StateHandle {
                 Msg::Tick(now) => st.tick(now),
                 Msg::Tasks(rows) => st.set_tasks(rows),
                 Msg::Lane(lane) => st.set_lane(lane),
+                Msg::Gate(gate) => st.set_gate(gate),
                 Msg::Subscribe(reply) => {
                     let _ = reply.send(st.subscribe());
                 }
@@ -222,6 +237,22 @@ mod tests {
     }
 
     #[test]
+    fn a_gate_change_is_pushed_once_and_an_unchanged_gate_is_not() {
+        let mut st = State::new(30_000);
+        st.set_gate(GateState::Hidden);
+        assert_eq!(st.seq(), 0, "the default is already Hidden");
+        let mut sub = st.subscribe();
+        st.set_gate(GateState::ReviewAndApprove);
+        st.set_gate(GateState::ReviewAndApprove);
+        assert_eq!(st.seq(), 1);
+        assert_eq!(
+            *sub.rx.try_recv().unwrap().event,
+            Event::GateState(GateState::ReviewAndApprove)
+        );
+        assert_eq!(st.subscribe().snapshot.gate, GateState::ReviewAndApprove);
+    }
+
+    #[test]
     fn a_new_socket_gets_a_snapshot_one_seq_below_the_next_delta() {
         let mut st = State::new(30_000);
         st.observed(vec![seen("main", 1), edit("e1")]);
@@ -240,6 +271,7 @@ mod tests {
         st.observed(vec![
             Event::Tick { now_ms: u64::MAX },
             Event::Gate { approved: true },
+            Event::GateState(GateState::PlanChanged),
             Event::PlanPresent(true),
             Event::Tasks(vec![]),
             Event::Lane(vec![LaneSlice {
@@ -250,7 +282,12 @@ mod tests {
         ]);
         let snap = st.subscribe().snapshot;
         assert_eq!(snap.now_ms, None);
-        assert!(!snap.gate_approved && !snap.plan_present && snap.lane.is_empty());
+        assert!(
+            !snap.gate_approved
+                && snap.gate == GateState::Hidden
+                && !snap.plan_present
+                && snap.lane.is_empty()
+        );
         assert_eq!(st.seq(), 1, "only the activity record was applied");
         st.tick(10);
         assert_eq!(st.subscribe().snapshot.now_ms, Some(10));
