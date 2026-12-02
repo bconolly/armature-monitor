@@ -1,0 +1,37 @@
+S4 VERIFY (T35): crates/monitor-server/tests/browser_s4.rs (AC-1, 2, 3, 5, 28, 29) and
+crates/monitor-server/tests/browser_s4_fallback.rs (AC-38), shared helpers in tests/common/scene.rs. Run with
+  ARMATURE_PROOF_DIR=docs/proof cargo nextest run -p monitor-server --test browser_s4 --test browser_s4_fallback
+Real headless Chrome (Metal WebGPU adapter) against the real server. The drawing tests decode
+a compositor screenshot in the page and count pixels inside boxes computed from the client's
+own scene layout; they print SKIP when Chrome or a WebGPU adapter is missing.
+
+AC-1  scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_beam
+      One crab box per roster agent (6); each worker shows its own persona body colour and no
+      other persona's; screenshot docs/proof/s4-scene.png.
+AC-2  scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_beam
+      Sleepers are greyed (none of the bright persona colour), under 0.75 of a worker's width,
+      end exactly on the shelf and show no gap under the crab; workers are off the bench.
+AC-3  scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_beam
+      Roster labels are DOM text: sleeper is exactly [name, "asleep"]; working crab is
+      [name, "working"]. The role line is NOT shown: see the open product gap below.
+AC-5  scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_beam
+      Samples along the line from the writing developer to the code panel corner show the
+      beam colour at over half the points (dashes leave gaps).
+AC-28 scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_beam
+      Canvas aria-hidden=true, no tabindex attribute (tabIndex -1); the live region is
+      aria-live=polite and holds "<agent> started working/reviewing" lines.
+AC-29 reduced_motion_schedules_no_frames_and_draws_a_solid_beam_at_once
+      prefers-reduced-motion emulated before load: no requestAnimationFrame call across state
+      changes and edits, beam solid at every sample point on two screenshots apart.
+      without_reduced_motion_the_same_session_does_run_a_frame_loop is the control (the
+      counter counts, so zero above is real).
+AC-38 (browser_s4_fallback.rs) with_navigator_gpu_absent_one_banner_replaces_the_canvas_and_the_page_still_works
+      Navigator.prototype.gpu deleted before load; one non-empty role=alert, "WebGPU required",
+      in #stage; no canvas; roster, code panel, lane, gate dialog and editor driven;
+      docs/proof/s4-no-webgpu.png.
+      with_navigator_gpu_present_but_no_adapter_the_same_banner_shows
+      Chrome launched with --disable-gpu (closed LaunchFlag list in tests/common/browser.rs):
+      navigator.gpu present, requestAdapter() null, same banner and page checks.
+
+Open product gap (not fixed here): AC-3 says a working crab shows a role line, but nothing in
+the server sets AgentState.last_tool, so the roster never shows one.

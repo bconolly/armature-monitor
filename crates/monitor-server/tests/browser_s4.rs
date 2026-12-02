@@ -1,0 +1,288 @@
+//! Slice S4 in a real headless Chrome against the real server: the crab scene on WebGPU
+//! (AC-1, AC-2, AC-3, AC-5, AC-28, AC-29). `browser_s4_fallback.rs` has AC-38. Skips with a
+//! message when no Chrome is installed or Chrome has no GPU adapter. Chrome cannot start
+//! inside a macOS sandbox.
+//!
+//! The tests read the real compositor output: a screenshot is decoded in the page and its
+//! pixels are counted inside boxes computed from the client's own scene layout.
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::browser::{Browser, Page, PageSetup};
+use common::rig::Rig;
+use common::scene::*;
+use monitor_core::persona::NAMED;
+use serde_json::json;
+
+macro_rules! chrome_or_skip {
+    () => {
+        match Browser::launch() {
+            Some(b) => b,
+            None => {
+                eprintln!("SKIP browser_s4: no Chrome found (set CHROME=/path/to/chrome)");
+                return;
+            }
+        }
+    };
+}
+
+/// The five-persona session of the scene test: two sleepers first, then four workers, the
+/// developer writing. Returns the rig and the page, scrolled to the scene.
+async fn persona_session(browser: &Browser) -> (Rig, Page) {
+    // A short window so the two sleepers can be seen to fall asleep before the workers wake.
+    let rig = Rig::start_with(
+        6,
+        &[
+            (REVIEWER_ID, "code-reviewer"),
+            (SECURITY_ID, "security-reviewer"),
+            (DESIGNER_ID, "designer"),
+            (READER_ID, "reader"),
+            (ARCHITECT_ID, "architect"),
+        ],
+    );
+    let mut page = browser.open(&rig.launch_url()).await;
+    page.wait_for_text("Connected").await;
+    if !has_adapter(&mut page).await {
+        return (rig, page);
+    }
+    rig.append_text_by(READER_ID, "reading");
+    rig.append_text_by(ARCHITECT_ID, "designing");
+    page.wait_for_js("document.querySelectorAll('#roster li').length === 2")
+        .await;
+    page.wait_for_js(
+        "[...document.querySelectorAll('#roster li span')].every(s => s.innerText === 'asleep')",
+    )
+    .await;
+    (rig, page)
+}
+
+const WORKERS: [&str; 3] = [REVIEWER_ID, SECURITY_ID, DESIGNER_ID];
+
+#[tokio::test]
+async fn scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_beam() {
+    let browser = chrome_or_skip!();
+    let (rig, mut page) = persona_session(&browser).await;
+    if page.eval("!!navigator.gpu").await != json!(true) || !has_adapter(&mut page).await {
+        return;
+    }
+    keep_busy(&rig, &WORKERS);
+    rig.append_text("developer is working");
+    // The live region holds only the latest change, so read it as the workers wake.
+    page.wait_for_js("[...document.querySelectorAll('#announcer p')].some(p => / started (working|reviewing)$/.test(p.innerText))")
+        .await;
+    let announced = page
+        .eval("[...document.querySelectorAll('#announcer p')].map(p => p.innerText)")
+        .await;
+    let announced: Vec<String> = announced
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap().to_string())
+        .collect();
+    page.wait_for_js("document.querySelectorAll('#roster li').length === 6 && document.querySelector('#stage canvas') !== null")
+        .await;
+    page.eval("document.querySelector('#stage').scrollIntoView({block: 'center'})")
+        .await;
+
+    let rows = roster(&mut page).await;
+    assert_eq!(rows.len(), 6, "{rows:?}");
+    let view = expected_view(&rows, "developer");
+    // AC-1: one crab per agent, and every persona has its own body colour.
+    assert_eq!(view.instances.len(), rows.len());
+    let named: Vec<[u8; 3]> = NAMED
+        .iter()
+        .map(|p| [p.body.0, p.body.1, p.body.2])
+        .collect();
+    let mut colours = named.clone();
+    colours.extend(rows.iter().map(|(n, _)| greyed(body(n))));
+    let boxes: Vec<[f32; 4]> = view.instances.iter().map(|i| canvas_box(i.rect)).collect();
+
+    // Native layout facts: a sleeper's box ends on the shelf, an awake crab's is off the bench.
+    for (n, (name, state)) in rows.iter().enumerate() {
+        if state == "asleep" {
+            assert_eq!(
+                boxes[n][3], view.scene.shelf_top,
+                "{name} rests on the shelf"
+            );
+        } else {
+            assert!(
+                boxes[n][3] < view.scene.shelf_top - 40.0,
+                "{name} is on the bench"
+            );
+        }
+    }
+
+    // The crabs hop into place; keep the agents busy and look until the pixels agree with
+    // the layout everywhere at once.
+    let start = Instant::now();
+    loop {
+        keep_busy(&rig, &WORKERS);
+        let found = probe(&mut page, &boxes, &colours).await;
+        match judge_scene(&rows, &named, &found) {
+            Ok(()) => break,
+            Err(why) => assert!(
+                start.elapsed() < WAIT,
+                "scene never matched the layout: {why}"
+            ),
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let sizes: Vec<f32> = view
+        .instances
+        .iter()
+        .map(|i| canvas_box(i.rect)[2] - canvas_box(i.rect)[0])
+        .collect();
+    let (asleep_w, awake_w) = (sizes[0], sizes[2]);
+    assert!(
+        asleep_w < awake_w * 0.75,
+        "sleepers are visibly smaller: {sizes:?}"
+    );
+
+    // AC-5: the writing developer's beam runs from its crab to the code panel corner. Dashes
+    // slide, so ask for most points along the line, not every one.
+    let points = beam_points(&view);
+    let beam_colour = blend(body("developer"));
+    let mut lit = 0;
+    let start = Instant::now();
+    while start.elapsed() < WAIT {
+        keep_busy(&rig, &WORKERS);
+        let hits = probe(&mut page, &points, &[beam_colour]).await;
+        lit = hits.iter().filter(|h| count(h, 0) >= 3).count();
+        if lit >= points.len() / 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(
+        lit >= points.len() / 2,
+        "beam drawn at {lit} of {} points",
+        points.len()
+    );
+
+    // AC-3 and AC-28: labels are real DOM text, the sleeper has name and state only, a
+    // working crab has its role line, the canvas is hidden and not focusable, and changes
+    // are announced politely.
+    let labels = page
+        .eval("[...document.querySelectorAll('#roster li')].map(li => [...li.children].map(c => c.innerText))")
+        .await;
+    let labels = labels.as_array().unwrap();
+    assert_eq!(labels[0], json!(["reader", "asleep"]), "{labels:?}");
+    let dev = labels.iter().find(|l| l[0] == json!("developer")).unwrap();
+    assert_eq!(dev, &json!(["developer", "working"]), "{dev}");
+    let canvas = page
+        .eval("(() => { const c = document.querySelectorAll('#stage canvas'); const c0 = c[0]; return [c.length, c0.getAttribute('aria-hidden'), c0.tabIndex, c0.hasAttribute('tabindex')]; })()")
+        .await;
+    assert_eq!(canvas, json!([1, "true", -1, false]), "{canvas}");
+    let live = page
+        .eval("document.getElementById('announcer').getAttribute('aria-live')")
+        .await;
+    assert_eq!(live, json!("polite"));
+    let line = |l: &String| {
+        l.ends_with(" started working")
+            || l.ends_with(" started reviewing")
+            || l.ends_with(" went to sleep")
+    };
+    assert!(announced.iter().all(line), "{announced:?}");
+    assert!(
+        announced.iter().any(|l| l.contains(" started ")),
+        "{announced:?}"
+    );
+
+    let png = proof_dir(&rig).join("s4-scene.png");
+    keep_busy(&rig, &WORKERS);
+    page.screenshot(&png).await;
+    assert_eq!(&std::fs::read(&png).unwrap()[1..4], b"PNG");
+    assert_console_errors(&mut page).await;
+}
+
+/// A developer writing, a designer working, the scene scrolled into view; the page counts
+/// the frames it asks for.
+async fn writing_session(browser: &Browser, reduced: bool) -> Option<(Rig, Page)> {
+    let rig = Rig::start_with(30, &[(DESIGNER_ID, "designer")]);
+    let setup = PageSetup {
+        init_scripts: vec![format!("(() => {{ {COUNT_RAF} }})();")],
+        reduced_motion: reduced,
+    };
+    let mut page = browser.open_with(&rig.launch_url(), &setup).await;
+    page.wait_for_text("Connected").await;
+    if !has_adapter(&mut page).await {
+        return None;
+    }
+    page.wait_for_js("document.querySelector('#stage canvas') !== null")
+        .await;
+    // Let the first draw and any start-up frames finish before the window is measured.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    rig.append_text_by(DESIGNER_ID, "painting");
+    rig.append_text("writing");
+    page.wait_for_js("document.querySelectorAll('#roster li').length === 2")
+        .await;
+    page.eval("document.querySelector('#stage').scrollIntoView({block: 'center'})")
+        .await;
+    Some((rig, page))
+}
+
+#[tokio::test]
+async fn reduced_motion_schedules_no_frames_and_draws_a_solid_beam_at_once() {
+    let browser = chrome_or_skip!();
+    let Some((rig, mut page)) = writing_session(&browser, true).await else {
+        return;
+    };
+    assert_eq!(
+        page.eval("matchMedia('(prefers-reduced-motion: reduce)').matches")
+            .await,
+        json!(true),
+        "the emulation took"
+    );
+    let rows = roster(&mut page).await;
+    let view = expected_view(&rows, "developer");
+    let points = beam_points(&view);
+    let beam = [blend(body("developer"))];
+
+    // AC-29: state changes and new code appear at once, with no frame loop behind them. Edits
+    // keep arriving, so the beam stays up, and none of them may ask for an animation frame.
+    let before = frames_requested(&mut page).await;
+    let start = Instant::now();
+    let mut solid = false;
+    while start.elapsed() < WAIT && !solid {
+        keep_busy(&rig, &[DESIGNER_ID]);
+        let hits = probe(&mut page, &points, &beam).await;
+        solid = hits.iter().all(|h| count(h, 0) >= 3);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(solid, "a reduced-motion beam is solid from the first draw");
+    // Two moments apart: the same solid line, and still no frames asked for.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    keep_busy(&rig, &[DESIGNER_ID]);
+    let again = probe(&mut page, &points, &beam).await;
+    assert!(
+        again.iter().all(|h| count(h, 0) >= 3),
+        "the beam is static: {again:?}"
+    );
+    assert_eq!(
+        frames_requested(&mut page).await,
+        before,
+        "reduced motion runs no animation frame loop"
+    );
+    assert_console_errors(&mut page).await;
+}
+
+#[tokio::test]
+async fn without_reduced_motion_the_same_session_does_run_a_frame_loop() {
+    // The control for the test above: the counter really counts, so zero there means zero.
+    let browser = chrome_or_skip!();
+    let Some((rig, mut page)) = writing_session(&browser, false).await else {
+        return;
+    };
+    let before = frames_requested(&mut page).await;
+    let start = Instant::now();
+    while start.elapsed() < WAIT && frames_requested(&mut page).await == before {
+        keep_busy(&rig, &[DESIGNER_ID]);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(
+        frames_requested(&mut page).await > before,
+        "no frames were asked for without reduced motion"
+    );
+}
