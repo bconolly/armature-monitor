@@ -97,9 +97,9 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T2-sec-3 | T2 | crates/monitor-server/src/adapters/progress.rs symlink_metadata then open race; open with O_NOFOLLOW and fstat | security-reviewer | open |
 | T2-sec-4 | T2 | crates/monitor-core/src/progress.rs the slice skip is case and whitespace sensitive; cosmetic | security-reviewer | open |
 | T15-code-1 | T15 | crates/monitor-server/tests/common/rig.rs:64 a failed wait on the server launch line leaks the server child; build the Rig guard before waiting | code-reviewer | open |
-| T15-code-2 | T15 | crates/monitor-server/tests/common/browser.rs:247 console_errors misses errors that arrive after the last command; drain before returning | code-reviewer | planned in T21 |
+| T15-code-2 | T15 | crates/monitor-server/tests/common/browser.rs:247 console_errors misses errors that arrive after the last command; drain before returning | code-reviewer | fixed in T21 |
 | T15-code-3 | T15 | crates/monitor-server/tests/common/browser.rs:64 a bad CHROME path prints skip and passes, and an instantly exiting Chrome waits 15 s with no cause; panic on a bad explicit path and check try_wait | code-reviewer | open |
-| T15-code-4 | T15 | crates/monitor-server/tests/common/rig.rs:80 Rig lacks a project path accessor, a write_progress helper and a multi-agent setup that T17 and T21 need | code-reviewer | planned in T21 |
+| T15-code-4 | T15 | crates/monitor-server/tests/common/rig.rs:80 Rig lacks a project path accessor, a write_progress helper and a multi-agent setup that T17 and T21 need | code-reviewer | fixed in T21 |
 | T15-code-5 | T15 | crates/monitor-server/tests/browser_smoke.rs:41 the comment says End but the test presses Home | code-reviewer | open |
 | T15-code-6 | T15 | web/index.html the S1 page 404s on favicon.ico so Chrome logs a console error and the smoke test filters it; add a data icon link | code-reviewer | open |
 | T15-sec-1 | T15 | crates/monitor-server/tests/common/rig.rs:64 server child is not killed if the launch line wait panics before Rig is built | security-reviewer | open |
@@ -136,3 +136,6 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T20-sec-1 | T20 | crates/monitor-client/src/web.rs Dom set_attr should take a static str name so session data cannot reach an attribute name | security-reviewer | open |
 | T20-sec-2 | T20 | crates/monitor-core/src/code_view.rs build reruns diff and highlighter on every render; cache per edit id | security-reviewer | open |
 | T20-sec-3 | T20 | crates/monitor-client/src/code.rs:54 chip class built with format; keep the class a static str from monitor-core | security-reviewer | open |
+| T21-code-1 | T21 | crates/monitor-server/tests/browser_s2.rs:129 contrast is measured against the panel background only, not the tinted added and removed line backgrounds | code-reviewer | open |
+| T21-code-2 | T21 | web/style.css:12 inactive tab label and chip are about 2.6:1 on the white page background, below AC-27; fix in T38 | code-reviewer | planned in T38 |
+| T21-code-3 | T21 | crates/monitor-server/tests/browser_s2.rs:136 a 4 s activity window may expire before the chip is read on a slow runner; use 6 to 8 s | code-reviewer | open |
