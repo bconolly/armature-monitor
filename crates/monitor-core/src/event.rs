@@ -1,6 +1,7 @@
 use crate::activity::{
     Activity, ActivityInput, AgentActivity, DEFAULT_ACTIVE_WINDOW_MS, MAX_AGENTS,
 };
+use crate::gate::GateState;
 use crate::lane::LaneSlice;
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +61,9 @@ pub enum Event {
     Gate {
         approved: bool,
     },
+    /// The gate state, derived from the plan and marker on disk by the server's gate feed.
+    #[serde(rename = "gate_state")]
+    GateState(GateState),
     /// A record attributed to the agent named `agent`.
     Activity {
         agent: String,
@@ -92,6 +96,9 @@ pub struct Snapshot {
     pub plan_present: bool,
     pub recent_edits: Vec<Edit>,
     pub gate_approved: bool,
+    /// What the gate control shows; `Hidden` until the server has derived it.
+    #[serde(default)]
+    pub gate: GateState,
     /// Slices in plan order; empty when there is no readable `plan.md`.
     #[serde(default)]
     pub lane: Vec<LaneSlice>,
@@ -112,6 +119,7 @@ impl Default for Snapshot {
             plan_present: false,
             recent_edits: Vec::new(),
             gate_approved: false,
+            gate: GateState::Hidden,
             lane: Vec::new(),
         }
     }
@@ -144,6 +152,10 @@ impl Snapshot {
                 }
             }
             Event::Gate { approved } => self.gate_approved = *approved,
+            Event::GateState(g) => {
+                self.gate = *g;
+                self.gate_approved = matches!(g, GateState::Approved { .. });
+            }
             Event::Lane(l) => self.lane.clone_from(l),
         }
     }
@@ -270,6 +282,30 @@ mod tests {
     }
 
     #[test]
+    fn a_gate_state_event_sets_the_gate_and_keeps_the_old_flag_in_step() {
+        use crate::gate::ApprovalDate;
+        let approved = GateState::Approved {
+            date: ApprovalDate::new(2, 12, 2026).unwrap(),
+        };
+        let mut s = Snapshot::default();
+        assert_eq!(s.gate, GateState::Hidden);
+        s.apply(&Event::GateState(approved));
+        assert_eq!(s.gate, approved);
+        assert!(s.gate_approved);
+        s.apply(&Event::GateState(GateState::PlanChanged));
+        assert!(!s.gate_approved && s.gate == GateState::PlanChanged);
+        let e = Event::GateState(approved);
+        let j = serde_json::to_string(&e).unwrap();
+        assert!(j.starts_with(r#"{"kind":"gate_state","data":"#), "{j}");
+        assert_eq!(serde_json::from_str::<Event>(&j).unwrap(), e);
+        let old = r#"{"agents":[],"tasks":[],"plan_present":false,"recent_edits":[],"gate_approved":false}"#;
+        assert_eq!(
+            serde_json::from_str::<Snapshot>(old).unwrap().gate,
+            GateState::Hidden
+        );
+    }
+
+    #[test]
     fn event_json_roundtrip() {
         let e = Event::Gate { approved: true };
         let j = serde_json::to_string(&e).unwrap();
@@ -318,6 +354,7 @@ mod tests {
             (Event::Tasks(vec![]), "tasks"),
             (Event::PlanPresent(false), "plan"),
             (Event::Gate { approved: false }, "gate"),
+            (Event::GateState(GateState::PlanChanged), "gate_state"),
             (
                 Event::Activity {
                     agent: "developer".into(),

@@ -3,7 +3,7 @@
 use super::hash::BlobHash;
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApprovalDate {
     pub day: u8,
     pub month: u8,

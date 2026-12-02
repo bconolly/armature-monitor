@@ -3,11 +3,14 @@
 use super::hash::BlobHash;
 use super::marker::{ApprovalDate, Marker};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum GateState {
+    #[default]
     Hidden,
     ReviewAndApprove,
-    Approved { date: ApprovalDate },
+    Approved {
+        date: ApprovalDate,
+    },
     PlanChanged,
 }
 
