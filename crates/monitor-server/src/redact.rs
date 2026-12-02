@@ -47,6 +47,12 @@ pub fn redact(text: &str) -> String {
         while !out.is_char_boundary(cut) {
             cut -= 1;
         }
+        // A cut inside a digit/space/hyphen run can leave a prefix that is
+        // itself a match (a 10-digit prefix of a longer run, a partial 4-5-1
+        // group). Drop the whole trailing run so the cut cannot create one.
+        while cut > 0 && matches!(out.as_bytes()[cut - 1], b'0'..=b'9' | b' ' | b'-') {
+            cut -= 1;
+        }
         out.truncate(cut);
         out.push_str(TRUNC);
     }
@@ -144,8 +150,8 @@ fn bearer(c: &[char], i: usize) -> Option<usize> {
     (n >= 20).then_some(j + n)
 }
 
-/// Medicare-like: a lone run of 10 or 11 digits, or `dddd ddddd d` (space or
-/// hyphen separated).
+/// Medicare-like: a lone run of 10, 11 or 16 digits (Medicare, IHI), or digit
+/// groups `dddd ddddd d` or `dddd dddd dddd dddd` (space or hyphen separated).
 fn medicare_like(c: &[char], i: usize) -> Option<usize> {
     let is_digit = |ch: char| ch.is_ascii_digit();
     let n = run_len(c, i, is_digit);
@@ -624,6 +630,17 @@ mod tests {
                 .prop_map(|v| v.concat())
         }
 
+        #[test]
+        fn cut_does_not_create_a_match() {
+            // 16_373 + space puts a 10-digit prefix of a 15-digit run at the cap.
+            for tail in ["123456789012345", "1234 56789 1234", "1234 56789 12"] {
+                let s = format!("{} {tail}", "a".repeat(16_373));
+                let once = redact(&s);
+                assert_eq!(redact(&once), once, "tail {tail}");
+                assert!(!once.contains("1234567890"));
+            }
+        }
+
         proptest! {
             #[test]
             fn never_panics(s in prop_oneof![any::<String>(), spicy()]) {
@@ -644,16 +661,35 @@ mod tests {
             }
 
             #[test]
+            fn idempotent_with_digit_tail_at_cap(pad in 16_360usize..16_400, tail in "[0-9 -]{0,40}") {
+                let s = format!("{} {tail}", "a".repeat(pad));
+                let once = redact(&s);
+                prop_assert_eq!(redact(&once), once);
+            }
+
+            #[test]
             fn length_at_most_cap_plus_suffix(s in prop_oneof![any::<String>(), spicy(), ".{16000,17000}"]) {
                 prop_assert!(redact(&s).len() <= MAX_BYTES + TRUNC.len());
             }
 
             #[test]
             fn ordinary_code_unchanged(words in prop::collection::vec(
-                prop::sample::select(vec![
-                    "fn", "let", "mut", "x", "a_b", "u32", "{", "}", "(", ")", "=", "+", ";",
-                    "//", "->", "1", "42", "123", "\n", "    ", "\"build\"", "café",
-                ]), 0..120)) {
+                prop_oneof![
+                    prop::sample::select(vec![
+                        "fn", "let", "mut", "x", "a_b", "u32", "{", "}", "(", ")", "=", "+",
+                        ";", "//", "->", "1", "42", "123", "\n", "    ", "\"build\"", "café",
+                    ]).prop_map(String::from),
+                    "[a-z_]{1,12}".prop_filter("secret key word", |w| {
+                        !["password", "passwd", "pwd", "token", "secret", "key", "auth", "bearer", "sk", "ghp", "akia", "asia", "github"]
+                            .iter()
+                            .any(|k| w.contains(k))
+                    }),
+                    // A trailing comma keeps neighbouring digit words from forming a
+                    // grouped identifier shape when joined by spaces.
+                    "[0-9]{1,9}".prop_map(|d| format!("{d},")),
+                    "[0-9]{4}".prop_map(|d| format!("{d},")),
+                    "[(\\[,;:+*<>=-][0-9]{1,9}[)\\],;]",
+                ], 0..120)) {
                 let code = words.join(" ");
                 prop_assert_eq!(redact(&code), code);
             }
