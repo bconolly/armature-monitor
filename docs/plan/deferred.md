@@ -192,7 +192,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T29-code-1 | T29 | docs/dev/webgpu-proof.md:82 ten more crates in Cargo.lock overstates growth since bitflags indexmap and log are already locked; recount when T32 lands | code-reviewer | planned in T32 |
 | T29-code-2 | T29 | docs/dev/webgpu-proof.md:53 the 12 to 40 percent growth range understates the top end which is about 46 percent; correct the figure | code-reviewer | open |
 | T29-sec-1 | T29 | T32 and T33 keep the CSP unchanged with no unsafe-eval and never put agent or transcript text into WGSL; only numbers cross to shaders | security-reviewer | fixed in T33 |
-| T29-sec-2 | T29 | T35 harness takes extra Chrome launch flags from a fixed allow-list in test code not from environment input and enable-unsafe-webgpu stays out of user-facing docs | security-reviewer | planned in T35 |
+| T29-sec-2 | T29 | T35 harness takes extra Chrome launch flags from a fixed allow-list in test code not from environment input and enable-unsafe-webgpu stays out of user-facing docs | security-reviewer | fixed in T35 |
 | T29-sec-3 | T29 | the client must not send or log requestAdapter info vendor and arch | security-reviewer | fixed in T32 |
 | T29-sec-4 | T29 | if T32 adopts wasm-opt or binaryen it needs the dependency check and an SBOM entry | security-reviewer | fixed in T32 |
 | T30-code-1 | T30 | crates/monitor-core/src/persona.rs:182 the totality proptest cannot fail on unknown names getting the generic persona; assert against a reference key | code-reviewer | open |
@@ -214,8 +214,11 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T33-sec-2 | T33 | crates/monitor-client/src/gpu/anim.rs writing state follows the snapshot clock so a stalled feed leaves the beam flowing and the loop rendering at full rate; stop animating when ticks stop | security-reviewer | open |
 | T33-sec-3 | T33 | crates/monitor-client/proptest-regressions/gpu/beam.txt keep the extreme viewport regression seed committed | security-reviewer | open |
 | T45-code-1 | T45 | crates/monitor-client/src/gpu/accessory.rs:17 id hard-codes 6.0 and 7.0 instead of delegating to accessory_extra::spec so two sources of truth for accessory ids | code-reviewer | open |
-| T45-code-2 | T45 | crates/monitor-client/src/gpu/device.rs:73 no committed test validates the concatenated WGSL with naga; add a native test or cover in T35 and record naga as a dev-dependency | code-reviewer | planned in T35 |
+| T45-code-2 | T45 | crates/monitor-client/src/gpu/device.rs:73 no committed test validates the concatenated WGSL with naga; add a native test or cover in T35 and record naga as a dev-dependency | code-reviewer | fixed in T35 |
 | T34-code-1 | T34 | crates/monitor-core/src/announce.rs:53 announcements carry the agent name and state but never the redacted file path AC-28 gives as an example; confirm with the owner or add the redacted file to the Working line | code-reviewer | open |
 | T34-code-2 | T34 | crates/monitor-server/tests/browser_s2.rs:316 the same-state check waits a fixed 2 s and can pass without proving anything; wait on a visible update marker instead | code-reviewer | open |
 | T34-sec-1 | T34 | crates/monitor-core/src/announce.rs two agents whose names share the first 64 characters collapse to one entry so one change is not announced; accessibility only | security-reviewer | open |
 | T34-sec-2 | T34 | crates/monitor-client/src/roster.rs rapid snapshot bursts can make a screen reader read several 4-line batches in a row; coalesce across updates | security-reviewer | open |
+| T35-sec-1 | T35 | crates/monitor-core/src/ingest/extract.rs tool_name forwards any charset-valid name up to 64 chars that the redactor passes; accept only known tool names plus mcp__*__* to close a residual unrecognised-secret path | security-reviewer | open |
+| T35-code-4 | T35 | crates/monitor-core/src/event.rs wire_kind_of_every_variant omits Event::Tool so the server-side serde round-trip for the tool kind has no test | code-reviewer | open |
+| T35-code-5 | T35 | docs/plan/architecture.md not updated for the tool wire kind and AgentActivity.last_tool; needs owner confirmation to edit | code-reviewer | open |
