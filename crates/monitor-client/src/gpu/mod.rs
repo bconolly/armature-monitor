@@ -3,6 +3,7 @@
 
 pub mod accessory;
 pub mod anim;
+pub mod beam;
 pub mod crab;
 #[cfg(target_arch = "wasm32")]
 pub mod device;
@@ -77,6 +78,8 @@ pub struct FrameView {
     pub height: f32,
     pub scene: Scene,
     pub instances: Vec<crab::Instance>,
+    /// One per writing crab, so never more than [`MAX_AGENTS`].
+    pub beams: Vec<beam::Segment>,
 }
 
 impl FrameView {
@@ -90,11 +93,13 @@ impl FrameView {
         let looks: Vec<Persona> = specs.iter().take(MAX_AGENTS).map(|s| s.look).collect();
         let scene = layout(width, height, (width, 0.0), &states);
         let instances = crab::instances_at(&scene, &looks, width, height, anim);
+        let beams = beam::segments(&scene, &looks, width, height, anim);
         Self {
             width,
             height,
             scene,
             instances,
+            beams,
         }
     }
 }

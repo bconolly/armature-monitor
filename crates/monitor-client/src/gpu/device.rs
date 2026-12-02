@@ -3,7 +3,7 @@
 //! Nothing here logs or sends adapter information, and no error text is surfaced: a failure
 //! becomes an [`Unavailable`] and the page shows its banner.
 
-use super::{acquire, crab, FrameView, Renderer, Stage, Unavailable, MAX_AGENTS};
+use super::{acquire, beam, crab, FrameView, Renderer, Stage, Unavailable, MAX_AGENTS};
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{prelude::Closure, JsCast};
 use web_sys::HtmlCanvasElement;
@@ -25,6 +25,8 @@ pub struct WgpuRenderer {
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
     instances: wgpu::Buffer,
+    beam_pipeline: wgpu::RenderPipeline,
+    beams: wgpu::Buffer,
 }
 
 pub fn navigator_gpu_present() -> bool {
@@ -63,6 +65,7 @@ impl WgpuRenderer {
             .ok_or(Unavailable::NoDevice)?;
         surface.configure(&device, &config);
         let crab_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4];
+        let beam_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
         // The accessory shapes are appended to the crab shader's source.
         let crab_src = concat!(
             include_str!("../../shaders/crab.wgsl"),
@@ -76,6 +79,15 @@ impl WgpuRenderer {
             crab::STRIDE,
             &crab_attrs,
         );
+        let beam_src = include_str!("../../shaders/beam.wgsl");
+        let beam_pipeline = pipeline_for(
+            &device,
+            config.format,
+            "beam",
+            beam_src,
+            beam::STRIDE,
+            &beam_attrs,
+        );
         let buffer = |label, stride: usize| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -84,13 +96,18 @@ impl WgpuRenderer {
                 mapped_at_creation: false,
             })
         };
-        let instances = buffer("crab instances", crab::STRIDE);
+        let (instances, beams) = (
+            buffer("crab instances", crab::STRIDE),
+            buffer("beams", beam::STRIDE),
+        );
         Ok(Self {
             surface,
             device,
             queue,
             pipeline,
             instances,
+            beam_pipeline,
+            beams,
         })
     }
 }
@@ -145,10 +162,15 @@ fn pipeline_for(
 impl Renderer for WgpuRenderer {
     fn frame(&mut self, view: &FrameView) {
         let bytes = crab::to_bytes(&view.instances);
-        // The buffer holds MAX_AGENTS entries and the view is capped to that, so a write never
-        // overruns; an empty write is skipped.
+        let beam_count = view.beams.len().min(MAX_AGENTS);
+        let beam_bytes = beam::to_bytes(&view.beams[..beam_count]);
+        // Writes are skipped when empty; both buffers hold MAX_AGENTS entries and the view is
+        // capped to that, so a write never overruns.
         if !bytes.is_empty() {
             self.queue.write_buffer(&self.instances, 0, &bytes);
+        }
+        if !beam_bytes.is_empty() {
+            self.queue.write_buffer(&self.beams, 0, &beam_bytes);
         }
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
@@ -177,7 +199,12 @@ impl Renderer for WgpuRenderer {
                 ..Default::default()
             });
             // A zero-length vertex slice is a wgpu panic, and a panic leaves the wasm module
-            // unusable, so an empty scene is only cleared.
+            // unusable, so an empty list is never bound. Beams go first, under the crabs.
+            if beam_count > 0 {
+                pass.set_pipeline(&self.beam_pipeline);
+                pass.set_vertex_buffer(0, self.beams.slice(..beam_bytes.len() as u64));
+                pass.draw(0..4, 0..beam_count as u32);
+            }
             if !view.instances.is_empty() {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_vertex_buffer(0, self.instances.slice(..bytes.len() as u64));
