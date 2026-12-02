@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use monitor_core::ingest::{FileKey, Ingest, MAX_FILES};
-use monitor_core::Event;
+use monitor_core::{Event, TaskRow};
 
 use crate::app::state::StateHandle;
 use crate::ports::{Chunk, TranscriptSource, MAX_POLL_BYTES};
@@ -125,6 +125,7 @@ impl Follower {
         true
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.sources.len()
     }
@@ -152,18 +153,28 @@ impl Follower {
 }
 
 /// Follows the files until the state actor stops, sleeping `idle` when caught up.
-pub async fn run(mut follower: Follower, state: StateHandle, idle: Duration) {
+/// Calls `hook` before every poll so the caller can add newly
+/// found files and report a changed task table.
+pub async fn run_with<H>(mut follower: Follower, state: StateHandle, idle: Duration, mut hook: H)
+where
+    H: FnMut(&mut Follower) -> Option<Vec<TaskRow>> + Send + 'static,
+{
     loop {
         // File reads block, so they stay off the async workers.
-        let Ok((back, polled)) = tokio::task::spawn_blocking(move || {
+        let Ok((back, hook_back, tasks, polled)) = tokio::task::spawn_blocking(move || {
+            let tasks = hook(&mut follower);
             let polled = follower.poll();
-            (follower, polled)
+            (follower, hook, tasks, polled)
         })
         .await
         else {
             return;
         };
         follower = back;
+        hook = hook_back;
+        if let Some(rows) = tasks {
+            state.tasks(rows).await;
+        }
         if !polled.events.is_empty() {
             state.observed(polled.events).await;
         }
@@ -326,7 +337,12 @@ mod tests {
         let mut f = Follower::new();
         f.add(0, Box::new(src.clone()));
         let state = crate::app::state::spawn_state(30_000);
-        tokio::spawn(run(f, state.clone(), std::time::Duration::from_millis(5)));
+        tokio::spawn(run_with(
+            f,
+            state.clone(),
+            std::time::Duration::from_millis(5),
+            |_| None,
+        ));
         src.push(USER_LINE);
         for _ in 0..200 {
             if state.subscribe().await.unwrap().seq == 1 {

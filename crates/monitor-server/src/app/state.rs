@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use monitor_core::{Event, Snapshot};
+use monitor_core::{Event, Snapshot, TaskRow};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::ports::Clock;
@@ -39,6 +39,7 @@ pub struct State {
 }
 
 impl State {
+    #[cfg(test)]
     pub fn new(active_window_ms: u64) -> Self {
         Self::with_capacity(active_window_ms, DELTA_BACKLOG)
     }
@@ -55,6 +56,7 @@ impl State {
         }
     }
 
+    #[cfg(test)]
     pub fn seq(&self) -> u64 {
         self.seq
     }
@@ -68,6 +70,12 @@ impl State {
                 self.push(e);
             }
         }
+    }
+
+    /// The task table read from `progress.md`, by its own adapter, never from
+    /// a transcript.
+    pub fn set_tasks(&mut self, rows: Vec<TaskRow>) {
+        self.push(Event::Tasks(rows));
     }
 
     /// The clock moved. Called only with a reading from the `Clock` port.
@@ -97,6 +105,7 @@ impl State {
 enum Msg {
     Observed(Vec<Event>),
     Tick(u64),
+    Tasks(Vec<TaskRow>),
     Subscribe(oneshot::Sender<Subscription>),
 }
 
@@ -108,6 +117,10 @@ pub struct StateHandle {
 impl StateHandle {
     pub async fn observed(&self, events: Vec<Event>) {
         let _ = self.tx.send(Msg::Observed(events)).await;
+    }
+
+    pub async fn tasks(&self, rows: Vec<TaskRow>) {
+        let _ = self.tx.send(Msg::Tasks(rows)).await;
     }
 
     pub async fn tick(&self, now_ms: u64) {
@@ -134,6 +147,7 @@ pub fn spawn_state_with(active_window_ms: u64, backlog: usize) -> StateHandle {
             match msg {
                 Msg::Observed(events) => st.observed(events),
                 Msg::Tick(now) => st.tick(now),
+                Msg::Tasks(rows) => st.set_tasks(rows),
                 Msg::Subscribe(reply) => {
                     let _ = reply.send(st.subscribe());
                 }
@@ -176,6 +190,22 @@ mod tests {
             new: "x".into(),
             ts_ms: 1,
         })
+    }
+
+    #[test]
+    fn tasks_arrive_through_their_own_path_and_never_through_observed() {
+        use monitor_core::{TaskRow, TaskState};
+        let row = TaskRow {
+            id: "T1".into(),
+            state: TaskState::Building,
+            turn: 1,
+            owner_accepted: false,
+        };
+        let mut st = State::new(30_000);
+        st.observed(vec![Event::Tasks(vec![row.clone()])]);
+        assert!(st.subscribe().snapshot.tasks.is_empty());
+        st.set_tasks(vec![row.clone()]);
+        assert_eq!(st.subscribe().snapshot.tasks, vec![row]);
     }
 
     #[test]
