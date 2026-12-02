@@ -58,7 +58,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T10-code-1 | T10 | crates/monitor-server/src/http/bootstrap.rs:14 Entropy now lives in ports.rs; move Launch to the app layer | code-reviewer | fixed in T12 |
 | T10-code-2 | T10 | crates/monitor-server/src/http/guard.rs:33 Guard::new accepts an empty token and subtle ct_eq treats two empty slices as equal; refuse an empty token at construction and test it | code-reviewer | open |
 | T10-code-3 | T10 | crates/monitor-server/src/http/guard.rs:50 browsers send no Origin on same-origin GET fetches, so guarded GET routes need AbsentOrExact or the architecture Guard definition must allow a missing Origin on GETs | code-reviewer | planned in T24 |
-| T10-sec-1 | T10 | docs/plan/security.md row 39 stays open until the /api routes exist; T13 added the DOM textContent test and row 51 can be set to mitigated | security-reviewer | planned in T23 |
+| T10-sec-1 | T10 | docs/plan/security.md row 39 stays open until the /api routes exist; T13 added the DOM textContent test and row 51 can be set to mitigated | security-reviewer | planned in T24 |
 | T10-sec-2 | T10 | crates/monitor-server/src/http/bootstrap.rs if the launch code is burned by another process the owner sees a 403; print a restart hint or exit on a 403 after the code is burned | security-reviewer | fixed in T12 |
 | T10-sec-3 | T10 | crates/monitor-server/src/http/headers.rs consider base-uri none and form-action none in the CSP; default-src does not cover them | security-reviewer | open |
 | T10-sec-4 | T10 | crates/monitor-server/src/http/guard.rs matches_authority builds the port string on every call; store the two expected authority strings at construction | security-reviewer | open |
@@ -144,3 +144,11 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T22-sec-1 | T22 | crates/monitor-core/src/gate/nonce.rs:35 NonceBook derives Debug and would print the nonce id if logged; hand-write a redacting Debug before T25 | security-reviewer | planned in T25 |
 | T22-sec-2 | T22 | crates/monitor-core/src/gate/nonce.rs issue accepts any id string; the server must issue at least 128-bit OS-RNG ids and reject short ones | security-reviewer | planned in T25 |
 | T22-sec-3 | T22 | crates/monitor-core/src/gate/nonce.rs expiry trusts the caller's now; use a monotonic clock in T25 | security-reviewer | planned in T25 |
+| T23-code-1 | T23 | crates/monitor-server/src/adapters/plan_store.rs:108 file mode is masked by the umask so a 0664 doc is rewritten as 0644; set_permissions after open and test 0664 | code-reviewer | open |
+| T23-code-2 | T23 | crates/monitor-server/src/adapters/plan_store.rs:83 open follows links and blocks if the file is swapped for a FIFO after the check; open with O_NOFOLLOW and O_NONBLOCK and check the handle | code-reviewer | open |
+| T23-code-3 | T23 | crates/monitor-server/src/adapters/plan_store.rs:113 docs/plan swapped for a link between check_dir and rename can redirect the write; use openat or recheck before rename and document the window | code-reviewer | open |
+| T23-code-4 | T23 | crates/monitor-server/src/adapters/plan_store.rs:251 the allow-list property restates the implementation and rarely generates a real name; use a literal oracle and mix the five names in | code-reviewer | open |
+| T23-sec-1 | T23 | crates/monitor-server/src/adapters/plan_store.rs read_file FIFO swap blocks under the store mutex and stalls all writes; same fix as T23-code-2 | security-reviewer | open |
+| T23-sec-2 | T23 | crates/monitor-server/src/adapters/plan_store.rs path-based operations after check_dir leave a same-user directory swap window; directory-relative calls would close it | security-reviewer | open |
+| T23-sec-3 | T23 | crates/monitor-server/src/adapters/plan_store.rs a crash between temp create and rename leaves a full-content temp file in docs/plan; sweep at startup | security-reviewer | open |
+| T23-sec-4 | T23 | crates/monitor-server/src/adapters/plan_store.rs present and list read and hash up to 10 MiB to test existence; use lstat once routes poll them | security-reviewer | open |
