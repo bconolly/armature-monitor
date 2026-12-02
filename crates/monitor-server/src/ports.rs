@@ -62,6 +62,24 @@ pub trait BrowserOpener {
     fn open(&self, url: &str) -> io::Result<()>;
 }
 
+/// The text of the two planning files; `None` when a file is absent or
+/// unreadable (missing, a link, not a regular file, or over the byte cap).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PlanText {
+    pub plan: Option<String>,
+    pub progress: Option<String>,
+}
+
+/// Watches `docs/plan/plan.md` and `progress.md`. A source says that something
+/// changed; it never parses, so a hostile file cannot reach the parser except
+/// through a capped `read`.
+pub trait PlanSource: Send {
+    /// True when either file may have changed since the last call, and on the
+    /// first call.
+    fn changed(&mut self) -> bool;
+    fn read(&mut self) -> PlanText;
+}
+
 #[cfg(test)]
 pub mod fake {
     use super::*;
@@ -89,6 +107,44 @@ pub mod fake {
 
         fn queue(&self) -> std::sync::MutexGuard<'_, VecDeque<Chunk>> {
             self.0.lock().unwrap()
+        }
+    }
+
+    /// A pair of planning files the test edits; `changed` reports each edit once.
+    #[derive(Clone)]
+    pub struct MemPlan(Arc<Mutex<(PlanText, bool, usize)>>);
+
+    impl Default for MemPlan {
+        fn default() -> Self {
+            Self(Arc::new(Mutex::new((PlanText::default(), true, 0))))
+        }
+    }
+
+    impl MemPlan {
+        pub fn set(&self, plan: Option<&str>, progress: Option<&str>) {
+            let mut g = self.0.lock().unwrap();
+            g.0 = PlanText {
+                plan: plan.map(Into::into),
+                progress: progress.map(Into::into),
+            };
+            g.1 = true;
+        }
+
+        /// How many times `read` was called.
+        pub fn reads(&self) -> usize {
+            self.0.lock().unwrap().2
+        }
+    }
+
+    impl PlanSource for MemPlan {
+        fn changed(&mut self) -> bool {
+            std::mem::take(&mut self.0.lock().unwrap().1)
+        }
+
+        fn read(&mut self) -> PlanText {
+            let mut g = self.0.lock().unwrap();
+            g.2 += 1;
+            g.0.clone()
         }
     }
 
