@@ -208,18 +208,114 @@ fn yaml_value_not_deeper_than_the_key_is_still_redacted() {
 }
 
 #[test]
-fn yaml_key_indent_follows_newline_line_ends_only() {
+fn yaml_lines_split_on_lf_crlf_and_lone_cr() {
     assert_eq!(
         redact("  a:\r\n    token:\r\n      abc\r\n    sib: 1"),
         "  a:\r\n    token:\r\n      [REDACTED]\r\n    sib: 1"
     );
     assert_eq!(redact("key:\r\n  secret"), "key:\r\n  secret");
     assert_eq!(redact("token:\r\n  abc"), "token:\r\n  [REDACTED]");
-    // A lone CR is not a line start: the key line counts as indent 0.
+    // A lone CR (old Mac line end) is a line break too: failing to see it
+    // would leave the value visible.
     assert_eq!(
         redact("    x\r  token:\n  abc\n  more\nnext"),
         "    x\r  token:\n  [REDACTED]\nnext"
     );
+    assert_eq!(
+        redact("password:\r  hunter2\rnext: 1"),
+        "password:\r  [REDACTED]\rnext: 1"
+    );
+    assert_eq!(
+        redact("token: |\r  x\r  y\rnext: 1"),
+        "token: [REDACTED]\rnext: 1"
+    );
+}
+
+#[test]
+fn url_port_check_does_not_hide_a_long_password() {
+    for n in [300, 2100] {
+        let q = "Q".repeat(n);
+        for head in [
+            "https://user:12/",
+            "https://user:123/",
+            "https://u.example:8080/",
+        ] {
+            let out = redact(&format!("{head}{q}@host.invalid"));
+            assert!(!out.contains("QQQQ"), "{head} {n}");
+            assert_eq!(redact(&out), out);
+        }
+    }
+    // Accepted over-redaction: a port URL whose path outruns the window.
+    let out = redact(&format!("https://example.com:8080/{}", "a".repeat(400)));
+    assert!(out.contains("[REDACTED]") && !out.contains("aaaa"), "{out}");
+    // Under the window it is a port and stays.
+    let short = format!("https://example.com:8080/{}", "a".repeat(100));
+    assert_eq!(redact(&short), short);
+}
+
+#[test]
+fn url_password_with_an_at_then_a_delimiter_is_redacted_to_the_last_at() {
+    for sep in ["/", "?", "#", "\\"] {
+        let t = format!("go https://user:p@ss{sep}{RUN}@host.invalid/x now");
+        let out = redact(&t);
+        assert_eq!(
+            out, "go https://user:[REDACTED]@host.invalid/x now",
+            "{sep}"
+        );
+        assert_eq!(redact(&out), out);
+    }
+    // Accepted over-redaction: an `@` in the path after the host.
+    assert_eq!(
+        redact("https://u:pw@host.invalid/@me"),
+        "https://u:[REDACTED]@me"
+    );
+    assert_eq!(
+        redact("https://u:pw@host.invalid/path"),
+        "https://u:[REDACTED]@host.invalid/path"
+    );
+    let plain = "https://git@github.com/x@y";
+    assert_eq!(redact(plain), plain);
+}
+
+#[test]
+fn yaml_tag_or_anchor_before_the_block_indicator_still_starts_the_scalar() {
+    for head in [
+        "!!str |",
+        "&a |",
+        "&a !!str >-",
+        "!!str &a |+",
+        "!x !y &z |2",
+    ] {
+        let t = format!("token: {head}\n  {RUN}\nnext: 1");
+        assert_eq!(redact(&t), "token: [REDACTED]\nnext: 1", "{head}");
+        assert_eq!(
+            redact("token: [REDACTED]\nnext: 1"),
+            "token: [REDACTED]\nnext: 1"
+        );
+    }
+}
+
+#[test]
+fn yaml_value_on_the_key_line_continues_on_deeper_lines() {
+    let t = format!("token: {RUN}\n  {RUN}2\n\n  third\nnext: 1");
+    assert_eq!(redact(&t), "token: [REDACTED]\nnext: 1");
+    let t = format!("token: \"{RUN}\n  {RUN}2\"\nnext: 1");
+    assert_eq!(redact(&t), "token: [REDACTED]\nnext: 1");
+    let t = format!("a:\n  token: {RUN}\n    more\n  sib: 1");
+    assert_eq!(redact(&t), "a:\n  token: [REDACTED]\n  sib: 1");
+    assert_eq!(
+        redact("token: [REDACTED]\n  leaked\nz"),
+        "token: [REDACTED]\nz"
+    );
+    // A terminated quote, or a value that ends before the line does, is whole.
+    assert_eq!(
+        redact("token: \"abc\"\n  other: 1"),
+        "token: [REDACTED]\n  other: 1"
+    );
+    assert_eq!(redact("token: abc,\n  x"), "token: [REDACTED],\n  x");
+    assert_eq!(redact("token = abc\nnext"), "token = [REDACTED]\nnext");
+    let once = redact(&t);
+    assert_eq!(redact(&once), once);
 }
 
 #[test]
@@ -378,11 +474,17 @@ proptest! {
     fn planted_secret_wrapped_in_text_never_survives(
         pre in "[^Q]{0,60}",
         post in "[^Q]{0,60}",
-        which in 0usize..7,
+        which in 0usize..13,
         pad in prop::option::of(16_300usize..16_420),
     ) {
         let secret = [pem(), pem_no_end(), url(), yaml(), format!("token: {}", pem()),
-            format!("token: |\n  a\n  {RUN}\n  b"), format!("token:\n  a\n  {RUN}\n  b")][which].clone();
+            format!("token: |\n  a\n  {RUN}\n  b"), format!("token:\n  a\n  {RUN}\n  b"),
+            format!("https://user:p@ss/{RUN}@host.invalid/x"),
+            format!("https://user:12/{}@host.invalid", RUN.repeat(14)),
+            format!("token: !!str |\n  {RUN}"),
+            format!("token: {RUN}\n  {RUN}2"),
+            format!("password:\r  {RUN}"),
+            format!("token: \"{RUN}\n  {RUN}\"")][which].clone();
         let pre = pad.map_or(pre.clone(), |n| format!("{}{pre}", "a".repeat(n)));
         let out = redact(&format!("{pre}{secret}{post}"));
         prop_assert!(!out.contains("QQQQ"), "{}", out);
@@ -395,7 +497,8 @@ proptest! {
             Just("-----BEGIN PRIVATE KEY-----".to_string()),
             Just("-----END PRIVATE KEY-----".to_string()),
             Just("://".to_string()), Just("@".to_string()), Just(":".to_string()),
-            Just("token:".to_string()), Just("token: |-\n".to_string()), Just("  ".to_string()), Just("\n".to_string()), Just("\r\n  ".to_string()),
+            Just("token:".to_string()), Just("token: |-\n".to_string()), Just("token: !!str &a |\n".to_string()),
+            Just("\r".to_string()), Just("/".to_string()), Just("?".to_string()), Just("#".to_string()), Just("  ".to_string()), Just("\n".to_string()), Just("\r\n  ".to_string()),
             Just("[REDACTED]".to_string()), Just(TRUNC.to_string()),
             ".{0,8}",
         ], 0..50)
