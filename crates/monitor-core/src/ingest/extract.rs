@@ -29,8 +29,9 @@ pub const UNNAMED_AGENT: &str = "subagent";
 const MAX_NAME_CHARS: usize = 64;
 const MAX_ID_CHARS: usize = 128;
 const MAX_PATH_CHARS: usize = 512;
-/// Characters looked at before redaction; the redactor bounds the rest.
-const PRE_CAP_CHARS: usize = 1024;
+/// Largest name, id or path handed to the redactor, well inside its own
+/// 16 KiB cap plus 4 KiB scan margin, so it always sees the whole text.
+const MAX_FIELD_BYTES: usize = 16 * 1024;
 /// An agent id is `a` plus 16 hex characters today; allow a little drift.
 const MAX_AGENT_ID_LEN: usize = 64;
 const MAX_NAMES: usize = 256;
@@ -140,22 +141,21 @@ pub fn parse_ts(s: &str) -> Option<u64> {
 }
 
 /// Control characters dropped first (so removing them cannot join a secret),
-/// then redacted, then cut to `max` characters.
-fn cleaned(s: &str, max: usize) -> String {
-    let pre: String = s
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(PRE_CAP_CHARS)
-        .collect();
-    redact(&pre).chars().take(max).collect()
+/// then redacted over the whole text, then cut to `max` characters. The cut
+/// comes last so it can never leave a partial secret. Text longer than the
+/// redactor can see is refused (`None`) rather than shown in part.
+fn cleaned(s: &str, max: usize) -> Option<String> {
+    let all: String = s.chars().filter(|c| !c.is_control()).collect();
+    if all.len() > MAX_FIELD_BYTES {
+        return None;
+    }
+    Some(redact(&all).chars().take(max).collect())
 }
 
 fn name_of(s: &str) -> String {
-    let n = cleaned(s, MAX_NAME_CHARS);
-    if n.trim().is_empty() {
-        UNNAMED_AGENT.to_string()
-    } else {
-        n
+    match cleaned(s, MAX_NAME_CHARS) {
+        Some(n) if !n.trim().is_empty() => n,
+        _ => UNNAMED_AGENT.to_string(),
     }
 }
 
@@ -280,10 +280,9 @@ impl Extractor {
             return;
         };
         let id = b["id"].as_str().filter(|s| !s.is_empty());
-        let id = id.map_or_else(
-            || format!("l{}", self.stats.lines),
-            |s| cleaned(s, MAX_ID_CHARS),
-        );
+        let id = id
+            .and_then(|s| cleaned(s, MAX_ID_CHARS))
+            .unwrap_or_else(|| format!("l{}", self.stats.lines));
         let pairs: Vec<(String, &str, &str)> = match b["name"].as_str() {
             Some("Edit") => vec![(id, str_of(input, "old_string"), str_of(input, "new_string"))],
             Some("Write") => vec![(id, "", str_of(input, "content"))],
@@ -305,7 +304,7 @@ impl Extractor {
             },
             _ => return,
         };
-        let shown = cleaned(path, MAX_PATH_CHARS);
+        let shown = cleaned(path, MAX_PATH_CHARS).unwrap_or_else(|| "[path too long]".into());
         let denied = path_denied(path) || path_denied(&shown);
         for (id, old, new) in pairs {
             if denied {
@@ -571,6 +570,21 @@ mod tests {
         }
         assert!(!ex.name_agent("overflow", "x"));
         assert!(ex.name_agent("a0", "renamed"));
+    }
+
+    #[test]
+    fn a_secret_across_the_field_pre_cut_is_still_redacted() {
+        let s = crate::ingest::fake_secret();
+        // The 31st secret starts just before the old 1024-char pre-cut.
+        let path = format!("/p/{}{}", " ".repeat(19), format!("{s} ").repeat(40));
+        let mut ex = Extractor::new();
+        let v = tool_line(None, Some(T), edit_block(&path, "a", "b"));
+        let json = serde_json::to_string(&run(&mut ex, &v)).unwrap();
+        assert!(!json.contains("XXXX"), "{json}");
+        // Longer than the redactor can see: dropped, not partly shown.
+        let long = format!("/p/{}", "y".repeat(20_000));
+        let v = tool_line(None, Some(T), edit_block(&long, "a", "b"));
+        assert_eq!(edits(&run(&mut ex, &v))[0].path, "[path too long]");
     }
 
     #[test]

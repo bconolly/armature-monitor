@@ -112,6 +112,18 @@ mod tests {
     }
 
     #[test]
+    fn a_name_from_meta_applies_to_later_lines() {
+        let mut ing = Ingest::new();
+        assert!(ing.extractor_mut().name_agent("a1", "architect"));
+        let line =
+            b"{\"type\":\"user\",\"agentId\":\"a1\",\"timestamp\":\"2026-01-01T10:00:00Z\"}\n";
+        match &ing.feed(line)[..] {
+            [Event::Activity { agent, .. }] => assert_eq!(agent, "architect"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn a_partial_line_waits_for_its_newline() {
         let data = fixture();
         let all = Ingest::new().feed(&data);
