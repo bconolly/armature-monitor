@@ -4,6 +4,7 @@ pub mod hash;
 pub mod marker;
 pub mod nonce;
 pub mod state;
+pub mod tick;
 
 pub use hash::BlobHash;
 pub use marker::{ApprovalDate, Marker};
