@@ -63,12 +63,15 @@ impl State {
         self.seq
     }
 
-    /// Events read from a transcript. Only activity and edits are accepted: a
+    /// Events read from a transcript. Only activity, tool names and edits are accepted: a
     /// `Tick` here would let file content move the clock, and the gate, plan
     /// and tasks are derived elsewhere, never from transcript input.
     pub fn observed(&mut self, events: Vec<Event>) {
         for e in events {
-            if matches!(e, Event::Activity { .. } | Event::Edit(_)) {
+            if matches!(
+                e,
+                Event::Activity { .. } | Event::Tool { .. } | Event::Edit(_)
+            ) {
                 self.push(e);
             }
         }

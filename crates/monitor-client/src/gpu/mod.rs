@@ -374,6 +374,7 @@ mod tests {
                 name: format!("seen-{i}"),
                 state: monitor_core::Activity::Working,
                 last_ms: None,
+                last_tool: None,
             })
             .collect();
         assert_eq!(rows(&s).len(), 2 * MAX_AGENTS, "roster alone is not capped");
@@ -424,6 +425,7 @@ mod tests {
                 name: (*n).into(),
                 state: *state,
                 last_ms: None,
+                last_tool: None,
             })
             .collect();
         s.recent_edits = edits;

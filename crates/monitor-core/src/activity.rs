@@ -32,6 +32,9 @@ pub struct AgentActivity {
     pub name: String,
     pub state: Activity,
     pub last_ms: Option<u64>,
+    /// Name of the tool the agent last used, only while it is awake.
+    #[serde(default)]
+    pub last_tool: Option<String>,
 }
 
 /// Reviewer roles show `Reviewing`, every other role `Working`.
@@ -68,6 +71,7 @@ impl AgentActivity {
             name: name.to_string(),
             state: Activity::Asleep,
             last_ms: None,
+            last_tool: None,
         }
     }
 
@@ -83,6 +87,9 @@ impl AgentActivity {
             now_ms,
             window_ms,
         );
+        if self.state == Activity::Asleep {
+            self.last_tool = None;
+        }
     }
 }
 

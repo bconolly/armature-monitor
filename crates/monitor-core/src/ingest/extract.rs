@@ -29,6 +29,8 @@ pub const UNNAMED_AGENT: &str = "subagent";
 const MAX_NAME_CHARS: usize = 64;
 const MAX_ID_CHARS: usize = 128;
 const MAX_PATH_CHARS: usize = 512;
+/// Longest tool name shown; real names (including `mcp__server__tool`) are shorter.
+const MAX_TOOL_CHARS: usize = 64;
 /// Largest name, id or path handed to the redactor, well inside its own
 /// 16 KiB cap plus 4 KiB scan margin, so it always sees the whole text.
 const MAX_FIELD_BYTES: usize = 16 * 1024;
@@ -154,6 +156,18 @@ fn cleaned(s: &str, max: usize) -> Option<String> {
     Some(redact(&all).chars().take(max).collect())
 }
 
+/// The tool's name when it is a short plain identifier that the redactor leaves alone. Anything
+/// else (spaces, control characters, a token-shaped string) is dropped, so no text from the
+/// transcript beyond a tool name can reach the page.
+fn tool_name(block: &Value) -> Option<String> {
+    let n = block["name"].as_str()?;
+    let plain = !n.is_empty()
+        && n.chars().count() <= MAX_TOOL_CHARS
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c));
+    (plain && redact(n) == n).then(|| n.to_string())
+}
+
 fn name_of(s: &str) -> String {
     match cleaned(s, MAX_NAME_CHARS) {
         Some(n) if !n.trim().is_empty() => n,
@@ -241,6 +255,12 @@ impl Extractor {
         }];
         if ty == Some("assistant") {
             for b in blocks.iter().filter(|b| b["type"] == "tool_use") {
+                if let Some(name) = tool_name(b) {
+                    out.push(Event::Tool {
+                        agent: agent.clone(),
+                        name,
+                    });
+                }
                 self.tool_use(b, &agent, ts_ms, &mut out);
             }
         }
@@ -374,6 +394,52 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn tools(events: &[Event]) -> Vec<(String, String)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Tool { agent, name } => Some((agent.clone(), name.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tool_use_names_the_tool_for_its_agent_and_never_its_input() {
+        let mut ex = Extractor::new();
+        assert!(ex.name_agent(AID, "developer"));
+        let out = run(
+            &mut ex,
+            &tool_line(Some(AID), Some(T), edit_block("/p/a.rs", "old", "new")),
+        );
+        assert_eq!(tools(&out), [("developer".to_string(), "Edit".to_string())]);
+        let bash =
+            json!({"type":"tool_use","id":"t","name":"Bash","input":{"command":"echo hunter2"}});
+        let out = run(&mut ex, &tool_line(Some(AID), Some(T), bash));
+        assert_eq!(tools(&out), [("developer".to_string(), "Bash".to_string())]);
+        assert!(!serde_json::to_string(&out).unwrap().contains("hunter2"));
+    }
+
+    #[test]
+    fn a_tool_name_that_is_not_a_plain_identifier_is_dropped() {
+        let mut ex = Extractor::new();
+        for bad in [
+            "",
+            "rm -rf /",
+            "a\nb",
+            &"x".repeat(MAX_TOOL_CHARS + 1),
+            "<script>",
+        ] {
+            let block = json!({"type":"tool_use","id":"t","name":bad,"input":{}});
+            assert!(
+                tools(&run(&mut ex, &tool_line(None, Some(T), block))).is_empty(),
+                "{bad:?}"
+            );
+        }
+        let planted = json!({"type":"tool_use","id":"t","name":fake_secret(),"input":{}});
+        assert!(tools(&run(&mut ex, &tool_line(None, Some(T), planted))).is_empty());
     }
 
     #[test]
@@ -743,8 +809,13 @@ mod tests {
             .iter()
             .flat_map(|v| run(&mut ex, v))
             .collect();
-        assert_eq!(all.len(), 4);
-        assert!(all.iter().all(|e| matches!(e, Event::Activity { .. })));
+        // Four activity events, and the Bash call's tool name: nothing else.
+        assert_eq!(all.len(), 5);
+        assert_eq!(tools(&all), [("main".to_string(), "Bash".to_string())]);
+        assert!(all
+            .iter()
+            .all(|e| matches!(e, Event::Activity { .. } | Event::Tool { .. })));
+        assert!(!serde_json::to_string(&all).unwrap().contains("PRIVATE"));
     }
 
     #[test]
@@ -760,6 +831,17 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn tool_events_are_total_capped_and_plain(name in "\\PC{0,80}") {
+            let mut ex = Extractor::new();
+            let block = json!({"type":"tool_use","id":"t","name":name,"input":{}});
+            for (_, tool) in tools(&run(&mut ex, &tool_line(None, Some(T), block))) {
+                prop_assert!(!tool.is_empty() && tool.chars().count() <= MAX_TOOL_CHARS);
+                prop_assert!(tool.chars().all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c)));
+                prop_assert_eq!(tool, name.clone());
+            }
+        }
+
         #[test]
         fn timestamps_match_the_calendar_reference(
             y in 1970i64..2200, m in 1i64..=12, d in 1i64..=28,

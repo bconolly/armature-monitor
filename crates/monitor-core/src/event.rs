@@ -69,6 +69,11 @@ pub enum Event {
         agent: String,
         ts_ms: u64,
     },
+    /// The agent named `agent` used the tool `name`: a plain identifier, never tool input.
+    Tool {
+        agent: String,
+        name: String,
+    },
     /// The clock moved to `now_ms`.
     Tick {
         now_ms: u64,
@@ -133,6 +138,16 @@ impl Snapshot {
         match e {
             Event::Agent(a) => self.upsert_agent(a),
             Event::Activity { agent, ts_ms } => self.observe(agent, *ts_ms),
+            Event::Tool { agent, name } => {
+                // Only an agent already seen and awake shows a tool.
+                if let Some(a) = self
+                    .activity
+                    .iter_mut()
+                    .find(|a| a.name == *agent && a.state != Activity::Asleep)
+                {
+                    a.last_tool = Some(name.clone());
+                }
+            }
             Event::Tick { now_ms } => {
                 let now = self.now_ms.map_or(*now_ms, |n| n.max(*now_ms));
                 self.now_ms = Some(now);
@@ -235,6 +250,39 @@ mod tests {
             new: "n".into(),
             ts_ms: 1,
         }
+    }
+
+    #[test]
+    fn a_tool_is_shown_only_while_the_agent_is_awake_and_clears_on_sleep() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Tick { now_ms: 1_000 });
+        let tool = |n: &str| Event::Tool {
+            agent: "dev".into(),
+            name: n.into(),
+        };
+        s.apply(&tool("Edit"));
+        assert!(
+            s.activity.is_empty(),
+            "an unseen agent gets no entry from a tool"
+        );
+        s.apply(&Event::Activity {
+            agent: "dev".into(),
+            ts_ms: 1_000,
+        });
+        s.apply(&tool("Edit"));
+        assert_eq!(s.activity[0].last_tool.as_deref(), Some("Edit"));
+        s.apply(&tool("Read"));
+        assert_eq!(s.activity[0].last_tool.as_deref(), Some("Read"));
+        s.apply(&Event::Tick {
+            now_ms: 1_000 + s.active_window_ms + 1,
+        });
+        assert_eq!(s.activity[0].state, Activity::Asleep);
+        assert_eq!(s.activity[0].last_tool, None);
+        s.apply(&tool("Write"));
+        assert_eq!(
+            s.activity[0].last_tool, None,
+            "an asleep agent shows no tool"
+        );
     }
 
     #[test]

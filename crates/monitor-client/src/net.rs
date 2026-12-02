@@ -15,7 +15,7 @@ pub fn protocols(token: &str) -> [String; 2] {
 }
 
 /// Delta kinds this client understands; any other kind is skipped.
-const KNOWN_KINDS: [&str; 9] = [
+const KNOWN_KINDS: [&str; 10] = [
     "agent",
     "tasks",
     "plan",
@@ -23,6 +23,7 @@ const KNOWN_KINDS: [&str; 9] = [
     "gate",
     "gate_state",
     "activity",
+    "tool",
     "tick",
     "lane",
 ];
@@ -217,6 +218,7 @@ mod tests {
             r#"{"seq":5,"kind":"activity","data":{"agent":"dev","ts_ms":9}}"#,
             r#"{"seq":6,"kind":"tick","data":{"now_ms":10}}"#,
             r#"{"seq":7,"kind":"edit","data":{"id":"e","path":"a","agent":null,"old":"","new":"x","ts_ms":1}}"#,
+            r#"{"seq":8,"kind":"tool","data":{"agent":"dev","name":"Edit"}}"#,
         ];
         for f in frames {
             assert_eq!(s.apply_text(f), Ok(true), "{f}");

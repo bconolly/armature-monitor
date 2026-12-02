@@ -55,7 +55,11 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
         .map(|x| Row {
             name: x.name.clone(),
             state: state_text(None, x.state),
-            detail: None,
+            detail: x
+                .last_tool
+                .as_ref()
+                .filter(|_| x.state != Activity::Asleep)
+                .map(|t| format!("using {t}")),
         });
     known.chain(seen).collect()
 }
@@ -135,9 +139,23 @@ mod tests {
                 name: n.into(),
                 state,
                 last_ms: None,
+                last_tool: None,
             })
             .collect();
         s
+    }
+
+    #[test]
+    fn an_awake_agent_seen_only_from_its_transcript_shows_its_tool_and_a_sleeper_none() {
+        let mut s = snap_with(
+            vec![],
+            vec![("dev", Activity::Working), ("rev", Activity::Asleep)],
+        );
+        s.activity[0].last_tool = Some("Edit".into());
+        s.activity[1].last_tool = Some("Read".into());
+        let r = rows(&s);
+        assert_eq!(r[0].detail.as_deref(), Some("using Edit"));
+        assert_eq!(r[1].detail, None);
     }
 
     #[test]
