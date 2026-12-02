@@ -16,6 +16,14 @@ pub struct EntropyError;
 /// can move the state's clock.
 pub trait Clock: Send + Sync {
     fn now_ms(&self) -> u64;
+    /// Milliseconds since an arbitrary start that never go backwards, even when the wall clock
+    /// is set back. Nonce expiry runs on this, so a clock change cannot revive a nonce.
+    #[allow(dead_code)]
+    fn monotonic_ms(&self) -> u64;
+    /// Today in the machine's local time zone, for the approval marker. `None` when the local
+    /// date cannot be read or is outside `dd/mm/yyyy`.
+    #[allow(dead_code)]
+    fn today_local(&self) -> Option<monitor_core::gate::ApprovalDate>;
 }
 
 /// Most bytes one `poll` may return.

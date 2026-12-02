@@ -296,6 +296,12 @@ mod tests {
             fn now_ms(&self) -> u64 {
                 777
             }
+            fn monotonic_ms(&self) -> u64 {
+                777
+            }
+            fn today_local(&self) -> Option<monitor_core::gate::ApprovalDate> {
+                None
+            }
         }
         let h = spawn_state(30_000);
         spawn_ticker(

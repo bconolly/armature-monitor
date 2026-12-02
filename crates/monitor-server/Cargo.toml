@@ -14,6 +14,7 @@ serde_json = "1"
 subtle = "2.6"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 
 [dev-dependencies]
 # The browser client's own frame handling and view models, so the end-to-end test

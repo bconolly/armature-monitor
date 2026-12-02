@@ -153,6 +153,12 @@ mod tests {
             fn now_ms(&self) -> u64 {
                 u64::try_from(self.0.elapsed().as_millis()).unwrap()
             }
+            fn monotonic_ms(&self) -> u64 {
+                self.now_ms()
+            }
+            fn today_local(&self) -> Option<monitor_core::gate::ApprovalDate> {
+                None
+            }
         }
         let src = MemPlan::default();
         src.set(Some(PLAN), Some(P1));
