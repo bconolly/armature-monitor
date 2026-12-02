@@ -18,13 +18,30 @@ use crate::http::guard::Guard;
 const INDEX: &str = include_str!("../../../../web/index.html");
 const TOKEN_SLOT: &str = "__MONITOR_TOKEN__";
 
-/// Embedded assets: path, content type, bytes. The client build adds its
-/// own entries here.
-const ASSETS: &[(&str, &str, &[u8])] = &[(
-    "/style.css",
-    "text/css; charset=utf-8",
-    include_bytes!("../../../../web/style.css"),
-)];
+/// Embedded assets: path, content type, bytes.
+const ASSETS: &[(&str, &str, &[u8])] = &[
+    (
+        "/style.css",
+        "text/css; charset=utf-8",
+        include_bytes!("../../../../web/style.css"),
+    ),
+    (
+        "/boot.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../../../web/boot.js"),
+    ),
+    // Built by scripts/build.sh and checked in, so tests need no wasm toolchain.
+    (
+        "/pkg/monitor_client.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../../../web/dist/monitor_client.js"),
+    ),
+    (
+        "/pkg/monitor_client_bg.wasm",
+        "application/wasm",
+        include_bytes!("../../../../web/dist/monitor_client_bg.wasm"),
+    ),
+];
 
 /// Where operator hints go. Never receives a token or a launch code.
 pub type Diag = Arc<Mutex<dyn Write + Send>>;
@@ -218,6 +235,24 @@ mod tests {
         ] {
             assert_eq!(get_raw(r.addr, &host(&r), path).await.status, 404, "{path}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_built_client_is_served_with_its_content_types() {
+        let r = rig().await;
+        for (path, ct) in [
+            ("/boot.js", "text/javascript"),
+            ("/pkg/monitor_client.js", "text/javascript"),
+            ("/pkg/monitor_client_bg.wasm", "application/wasm"),
+        ] {
+            let res = get_raw(r.addr, &host(&r), path).await;
+            assert_eq!(res.status, 200, "{path}");
+            assert!(res.head.to_lowercase().contains(ct), "{path}: {}", res.head);
+        }
+        // The loader is the only script on the page and it is not inline.
+        let page = get_raw(r.addr, &host(&r), "/").await.body;
+        assert!(page.contains(r#"<script type="module" src="/boot.js"></script>"#));
+        assert_eq!(page.matches("<script").count(), 1);
     }
 
     #[test]
