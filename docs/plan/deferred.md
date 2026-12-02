@@ -13,3 +13,11 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T3-sec-5 | T3 | crates/monitor-server/src/redact.rs:23 redact() does not cover next-line YAML values after a secret key | carry-over from pre-Armature self-review, not an Armature reviewer | planned in T6 |
 | T3-sec-6 | T3 | crates/monitor-server/src/redact.rs:24 collects the whole input into Vec<char>, so callers must bound reads before redact | carry-over from pre-Armature self-review, not an Armature reviewer | planned in T6 |
 | T3-sec-7 | T3 | redact must run on raw text before JSON serialisation, never on serialised output (ingest contract) | carry-over from pre-Armature self-review, not an Armature reviewer | planned in T9 |
+| T1-sec-1 | T1 | crates/monitor-core/src/event.rs:81 Snapshot::apply has no MAX_AGENTS cap, so unbounded agent ids could exhaust memory; cap and evict oldest Done agent | security-reviewer | planned in T8 |
+| T1-sec-2 | T1 | crates/monitor-core/src/event.rs Edit.old and Edit.new are plain String, so capped and redacted before serialisation rests on caller discipline; consider a Redacted newtype built only by the redactor | security-reviewer | open |
+| T1-sec-3 | T1 | crates/monitor-core/src/event.rs derive(Debug) on Edit prints file content; consider a manual Debug that omits old and new | security-reviewer | open |
+| T1-sec-4 | T1 | crates/monitor-core/src/event.rs de-dup by Edit.id lets a forged hook edit reusing a real tool-use id hide the genuine edit from the panel; depends on how the hook task assigns ids | security-reviewer | open |
+| T1-sec-5 | T1 | crates/monitor-core/src/event.rs TaskRow.turn is u8 and accepts any value; the progress parser must reject turns above 4 | security-reviewer | open |
+| T1-sec-6 | T1 | Cargo.lock proptest dev-dependency pulls borsh, proc-macro-crate and toml_edit via bit-vec; check whether default features can be trimmed | security-reviewer | open |
+| T1-sec-7 | T1 | crates/monitor-core/src/event.rs Event payload structs accept unknown fields; consider deny_unknown_fields on payload structs at the ingest boundary once the wire contract is decided | security-reviewer | open |
+| T1-sec-8 | T1 | crates/monitor-core/src/event.rs lowercase wire kinds are now an external contract; the ingest and client tasks should pin them with a per-variant test | security-reviewer | open |
