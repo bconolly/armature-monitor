@@ -8,6 +8,7 @@ pub mod beam;
 pub mod crab;
 #[cfg(target_arch = "wasm32")]
 pub mod device;
+pub mod shaders;
 
 use crate::roster::rows;
 use anim::{FrameAnim, Tracker};

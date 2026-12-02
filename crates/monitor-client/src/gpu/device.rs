@@ -3,7 +3,7 @@
 //! Nothing here logs or sends adapter information, and no error text is surfaced: a failure
 //! becomes an [`Unavailable`] and the page shows its banner.
 
-use super::{acquire, beam, crab, FrameView, Renderer, Stage, Unavailable, MAX_AGENTS};
+use super::{acquire, beam, crab, shaders, FrameView, Renderer, Stage, Unavailable, MAX_AGENTS};
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{prelude::Closure, JsCast};
 use web_sys::HtmlCanvasElement;
@@ -66,26 +66,19 @@ impl WgpuRenderer {
         surface.configure(&device, &config);
         let crab_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4];
         let beam_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
-        // The accessory shapes are appended to the crab shader's source.
-        let crab_src = concat!(
-            include_str!("../../shaders/crab.wgsl"),
-            include_str!("../../shaders/accessory.wgsl"),
-            include_str!("../../shaders/accessory_extra.wgsl")
-        );
         let pipeline = pipeline_for(
             &device,
             config.format,
             "crab",
-            crab_src,
+            shaders::CRAB,
             crab::STRIDE,
             &crab_attrs,
         );
-        let beam_src = include_str!("../../shaders/beam.wgsl");
         let beam_pipeline = pipeline_for(
             &device,
             config.format,
             "beam",
-            beam_src,
+            shaders::BEAM,
             beam::STRIDE,
             &beam_attrs,
         );
