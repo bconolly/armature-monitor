@@ -66,6 +66,8 @@ pub struct Extractor {
     names: HashMap<String, String>,
     /// Open `Agent` spawns: tool-use id and the role it asked for.
     pending: Vec<(String, String)>,
+    /// File of the line being read, for ids made up when a tool use has none.
+    file: u32,
 }
 
 /// Epoch milliseconds of an ISO 8601 UTC time such as `2026-01-01T10:00:00.000Z`.
@@ -187,6 +189,12 @@ impl Extractor {
     }
 
     pub fn line(&mut self, raw: &[u8]) -> Vec<Event> {
+        self.line_from(0, raw)
+    }
+
+    /// One line read from transcript file `file`.
+    pub fn line_from(&mut self, file: u32, raw: &[u8]) -> Vec<Event> {
+        self.file = file;
         if raw.iter().all(u8::is_ascii_whitespace) {
             return Vec::new();
         }
@@ -282,7 +290,7 @@ impl Extractor {
         let id = b["id"].as_str().filter(|s| !s.is_empty());
         let id = id
             .and_then(|s| cleaned(s, MAX_ID_CHARS))
-            .unwrap_or_else(|| format!("l{}", self.stats.lines));
+            .unwrap_or_else(|| format!("f{}l{}", self.file, self.stats.lines));
         let pairs: Vec<(String, &str, &str)> = match b["name"].as_str() {
             Some("Edit") => vec![(id, str_of(input, "old_string"), str_of(input, "new_string"))],
             Some("Write") => vec![(id, "", str_of(input, "content"))],
@@ -664,7 +672,7 @@ mod tests {
         run(&mut ex, &tool_line(None, Some(T), json!({"type":"text"})));
         assert_eq!(
             edits(&run(&mut ex, &tool_line(None, Some(T), b)))[0].id,
-            "l2"
+            "f0l2"
         );
         assert_eq!(ex.stats().lines, 2);
     }
