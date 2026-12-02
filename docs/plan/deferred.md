@@ -213,3 +213,5 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T33-sec-1 | T33 | crates/monitor-client/src/gpu/device.rs request_frame ignores a request_animation_frame error so the loop can stall and leak its closure; clear looping and take the slot on failure | security-reviewer | open |
 | T33-sec-2 | T33 | crates/monitor-client/src/gpu/anim.rs writing state follows the snapshot clock so a stalled feed leaves the beam flowing and the loop rendering at full rate; stop animating when ticks stop | security-reviewer | open |
 | T33-sec-3 | T33 | crates/monitor-client/proptest-regressions/gpu/beam.txt keep the extreme viewport regression seed committed | security-reviewer | open |
+| T45-code-1 | T45 | crates/monitor-client/src/gpu/accessory.rs:17 id hard-codes 6.0 and 7.0 instead of delegating to accessory_extra::spec so two sources of truth for accessory ids | code-reviewer | open |
+| T45-code-2 | T45 | crates/monitor-client/src/gpu/device.rs:73 no committed test validates the concatenated WGSL with naga; add a native test or cover in T35 and record naga as a dev-dependency | code-reviewer | planned in T35 |
