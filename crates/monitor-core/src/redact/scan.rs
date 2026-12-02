@@ -184,8 +184,10 @@ fn url_userinfo(c: &[char], i: usize) -> Option<(usize, usize)> {
         !ch.is_whitespace() && !matches!(ch, '/' | '?' | '#' | '"' | '\'' | '<' | '>' | '\\')
     });
     let run = &c[start..start + n];
-    let at = run.iter().rposition(|&ch| ch == '@')?;
-    let colon = run[..at].iter().position(|&ch| ch == ':')?;
+    let (colon, at) = match run.iter().rposition(|&ch| ch == '@') {
+        Some(at) => (run[..at].iter().position(|&ch| ch == ':')?, at),
+        None => wide_userinfo(c, start, n)?,
+    };
     let (keep_end, end) = (start + colon + 1, start + at);
     if end == keep_end {
         return None;
@@ -194,6 +196,28 @@ fn url_userinfo(c: &[char], i: usize) -> Option<(usize, usize)> {
         return Some((end, end));
     }
     Some((keep_end, end))
+}
+
+/// How far past the delimiters a password is looked for.
+const URL_WIDE_CAP: usize = 256;
+
+/// A raw `/`, `?`, `#` or `\` in a password ends the run early. When the run
+/// holds a `:` that is not a port (`host:8080`), look on, to whitespace, a
+/// quote or an angle bracket, for the last `@`. Returns `(colon, at)` as
+/// offsets from `start`.
+fn wide_userinfo(c: &[char], start: usize, run: usize) -> Option<(usize, usize)> {
+    let colon = c[start..start + run].iter().position(|&ch| ch == ':')?;
+    let after = &c[start + colon + 1..start + run];
+    if after.iter().all(char::is_ascii_digit) {
+        return None;
+    }
+    let wide = c[start..]
+        .iter()
+        .take(URL_WIDE_CAP)
+        .take_while(|&&ch| !ch.is_whitespace() && !matches!(ch, '"' | '\'' | '<' | '>'))
+        .count();
+    let at = c[start..start + wide].iter().rposition(|&ch| ch == '@')?;
+    (at > colon).then_some((colon, at))
 }
 
 /// `password|passwd|secret|token|api_key|apikey` (also as part of a longer
