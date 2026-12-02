@@ -1,3 +1,6 @@
+use crate::activity::{
+    Activity, ActivityInput, AgentActivity, DEFAULT_ACTIVE_WINDOW_MS, MAX_AGENTS,
+};
 use serde::{Deserialize, Serialize};
 
 /// Maximum number of edits retained in a snapshot.
@@ -56,30 +59,72 @@ pub enum Event {
     Gate {
         approved: bool,
     },
+    /// A record attributed to the agent named `agent`.
+    Activity {
+        agent: String,
+        ts_ms: u64,
+    },
+    /// The clock moved to `now_ms`.
+    Tick {
+        now_ms: u64,
+    },
 }
 
 /// Live view state. Edit de-dup only sees the retained window of
 /// [`MAX_EDITS`] edits, so a repeat of an already evicted edit is re-added.
 /// Merge ordering across sources is tested in the hook-ingest task.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// One entry per agent name, at most [`MAX_AGENTS`].
     pub agents: Vec<AgentState>,
+    /// One entry per agent name, at most [`MAX_AGENTS`].
+    #[serde(default)]
+    pub activity: Vec<AgentActivity>,
+    /// Latest clock seen on a tick; never moves back.
+    #[serde(default)]
+    pub now_ms: Option<u64>,
+    #[serde(default = "default_window")]
+    pub active_window_ms: u64,
     pub tasks: Vec<TaskRow>,
     pub plan_present: bool,
     pub recent_edits: Vec<Edit>,
     pub gate_approved: bool,
 }
 
+fn default_window() -> u64 {
+    DEFAULT_ACTIVE_WINDOW_MS
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            agents: Vec::new(),
+            activity: Vec::new(),
+            now_ms: None,
+            active_window_ms: DEFAULT_ACTIVE_WINDOW_MS,
+            tasks: Vec::new(),
+            plan_present: false,
+            recent_edits: Vec::new(),
+            gate_approved: false,
+        }
+    }
+}
+
 impl Snapshot {
-    /// Apply an event. Idempotent: agents upsert by id, edits de-dup by
+    /// Apply an event. Idempotent: agents upsert by name, edits de-dup by
     /// `Edit.id` within the retained window (the last [`MAX_EDITS`] edits), and
     /// edits are capped at [`MAX_EDITS`] (oldest dropped).
     pub fn apply(&mut self, e: &Event) {
         match e {
-            Event::Agent(a) => match self.agents.iter_mut().find(|x| x.id == a.id) {
-                Some(existing) => *existing = a.clone(),
-                None => self.agents.push(a.clone()),
-            },
+            Event::Agent(a) => self.upsert_agent(a),
+            Event::Activity { agent, ts_ms } => self.observe(agent, *ts_ms),
+            Event::Tick { now_ms } => {
+                let now = self.now_ms.map_or(*now_ms, |n| n.max(*now_ms));
+                self.now_ms = Some(now);
+                for a in &mut self.activity {
+                    a.step(ActivityInput::Tick, self.now_ms, self.active_window_ms);
+                }
+            }
             Event::Tasks(t) => self.tasks = t.clone(),
             Event::PlanPresent(p) => self.plan_present = *p,
             Event::Edit(ed) => {
@@ -93,6 +138,56 @@ impl Snapshot {
             }
             Event::Gate { approved } => self.gate_approved = *approved,
         }
+    }
+
+    /// At the cap, the oldest Done agent makes room; with none, the newcomer is
+    /// dropped so unbounded names cannot exhaust memory.
+    fn upsert_agent(&mut self, a: &AgentState) {
+        if let Some(existing) = self.agents.iter_mut().find(|x| x.name == a.name) {
+            *existing = a.clone();
+            return;
+        }
+        if self.agents.len() >= MAX_AGENTS {
+            match self
+                .agents
+                .iter()
+                .position(|x| x.status == AgentStatus::Done)
+            {
+                Some(i) => {
+                    self.agents.remove(i);
+                }
+                None => return,
+            }
+        }
+        self.agents.push(a.clone());
+    }
+
+    /// Same cap rule as agents, evicting the oldest Asleep entry.
+    fn observe(&mut self, agent: &str, ts_ms: u64) {
+        let i = match self.activity.iter().position(|x| x.name == agent) {
+            Some(i) => i,
+            None => {
+                if self.activity.len() >= MAX_AGENTS {
+                    match self
+                        .activity
+                        .iter()
+                        .position(|x| x.state == Activity::Asleep)
+                    {
+                        Some(i) => {
+                            self.activity.remove(i);
+                        }
+                        None => return,
+                    }
+                }
+                self.activity.push(AgentActivity::new(agent));
+                self.activity.len() - 1
+            }
+        };
+        self.activity[i].step(
+            ActivityInput::Seen { ts_ms },
+            self.now_ms,
+            self.active_window_ms,
+        );
     }
 }
 
@@ -190,6 +285,14 @@ mod tests {
             (Event::Tasks(vec![]), "tasks"),
             (Event::PlanPresent(false), "plan"),
             (Event::Gate { approved: false }, "gate"),
+            (
+                Event::Activity {
+                    agent: "developer".into(),
+                    ts_ms: 5,
+                },
+                "activity",
+            ),
+            (Event::Tick { now_ms: 9 }, "tick"),
         ];
         for (ev, kind) in cases {
             let j = serde_json::to_value(&ev).unwrap();
@@ -207,9 +310,104 @@ mod tests {
         assert_eq!(s.recent_edits.len(), MAX_EDITS);
     }
 
+    fn seen(agent: &str, ts_ms: u64) -> Event {
+        Event::Activity {
+            agent: agent.into(),
+            ts_ms,
+        }
+    }
+
+    #[test]
+    fn activity_then_tick_lifecycle_and_roles() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Tick { now_ms: 1_000 });
+        s.apply(&seen("developer", 1_000));
+        s.apply(&seen("code-reviewer", 1_000));
+        assert_eq!(s.activity[0].state, Activity::Working);
+        assert_eq!(s.activity[1].state, Activity::Reviewing);
+        s.apply(&Event::Tick {
+            now_ms: 1_000 + DEFAULT_ACTIVE_WINDOW_MS + 1,
+        });
+        assert!(s.activity.iter().all(|a| a.state == Activity::Asleep));
+        // A tick that reaches a future-stamped record does not wake it.
+        s.apply(&seen("developer", 500_000));
+        s.apply(&Event::Tick { now_ms: 500_000 });
+        assert_eq!(s.activity[0].state, Activity::Asleep);
+    }
+
+    #[test]
+    fn replayed_history_before_any_tick_is_asleep() {
+        let mut s = Snapshot::default();
+        s.apply(&seen("developer", 10));
+        assert_eq!(s.activity[0].state, Activity::Asleep);
+    }
+
+    #[test]
+    fn agent_events_upsert_by_name() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Agent(agent("a", AgentStatus::Active)));
+        let mut again = agent("b", AgentStatus::Done);
+        again.name = "name-a".into();
+        s.apply(&Event::Agent(again));
+        assert_eq!(s.agents.len(), 1);
+        assert_eq!(s.agents[0].id, "b");
+    }
+
+    #[test]
+    fn agent_cap_evicts_oldest_done_else_drops_newcomer() {
+        let mut s = Snapshot::default();
+        for i in 0..MAX_AGENTS {
+            let st = if i == 3 || i == 5 {
+                AgentStatus::Done
+            } else {
+                AgentStatus::Active
+            };
+            s.apply(&Event::Agent(agent(&i.to_string(), st)));
+        }
+        s.apply(&Event::Agent(agent("new", AgentStatus::Active)));
+        assert_eq!(s.agents.len(), MAX_AGENTS);
+        assert!(s.agents.iter().all(|a| a.id != "3"));
+        assert!(s.agents.iter().any(|a| a.id == "5" && a.id != "new"));
+        assert_eq!(s.agents.last().unwrap().id, "new");
+        s.apply(&Event::Agent(agent("5", AgentStatus::Active)));
+        s.apply(&Event::Agent(agent("x", AgentStatus::Active)));
+        assert_eq!(s.agents.len(), MAX_AGENTS);
+        assert!(s.agents.iter().all(|a| a.id != "x"));
+    }
+
+    #[test]
+    fn activity_cap_holds_for_unbounded_names() {
+        let mut s = Snapshot::default();
+        for i in 0..(MAX_AGENTS * 3) {
+            s.apply(&seen(&format!("n{i}"), 1));
+        }
+        assert_eq!(s.activity.len(), MAX_AGENTS);
+    }
+
     mod props {
         use super::*;
         use proptest::prelude::*;
+
+        fn name() -> impl Strategy<Value = String> {
+            prop_oneof![
+                (0u8..6).prop_map(|n| format!("n{n}")),
+                Just("code-reviewer".to_string()),
+                Just("security-reviewer".to_string()),
+            ]
+        }
+
+        // Wide name pool so sequences pass the agent cap.
+        fn wide_name() -> impl Strategy<Value = String> {
+            (0u8..120).prop_map(|n| format!("w{n}"))
+        }
+
+        fn arb_activity_event() -> impl Strategy<Value = Event> {
+            prop_oneof![
+                (prop_oneof![name(), wide_name()], 0u64..200_000)
+                    .prop_map(|(agent, ts_ms)| Event::Activity { agent, ts_ms }),
+                (0u64..200_000).prop_map(|now_ms| Event::Tick { now_ms }),
+            ]
+        }
 
         // Small id pools force collisions so upsert and de-dup paths run.
         fn id() -> impl Strategy<Value = String> {
@@ -219,7 +417,7 @@ mod tests {
         fn arb_agent() -> impl Strategy<Value = AgentState> {
             (
                 id(),
-                "[a-z]{0,6}",
+                prop_oneof![name(), wide_name()],
                 proptest::option::of(id()),
                 prop_oneof![
                     Just(AgentStatus::Active),
@@ -292,6 +490,7 @@ mod tests {
                 any::<bool>().prop_map(Event::PlanPresent),
                 arb_edit().prop_map(Event::Edit),
                 any::<bool>().prop_map(|approved| Event::Gate { approved }),
+                arb_activity_event(),
             ]
         }
 
@@ -313,6 +512,46 @@ mod tests {
                 let mut twice = once.clone();
                 twice.apply(&e);
                 prop_assert_eq!(once, twice);
+            }
+
+            #[test]
+            fn awake_implies_activity_within_window_and_one_entry_per_name(
+                evs in proptest::collection::vec(arb_event(), 0..300),
+            ) {
+                let mut s = Snapshot::default();
+                for e in &evs {
+                    s.apply(e);
+                    for a in &s.activity {
+                        if a.state != Activity::Asleep {
+                            let (l, n) = (a.last_ms.unwrap(), s.now_ms.unwrap());
+                            prop_assert!(l <= n && n - l <= s.active_window_ms);
+                            prop_assert_eq!(
+                                a.state == Activity::Reviewing,
+                                crate::activity::is_reviewer(&a.name)
+                            );
+                        }
+                    }
+                    let mut an: Vec<_> = s.activity.iter().map(|a| &a.name).collect();
+                    let mut gn: Vec<_> = s.agents.iter().map(|a| &a.name).collect();
+                    an.sort();
+                    gn.sort();
+                    let (al, gl) = (an.len(), gn.len());
+                    an.dedup();
+                    gn.dedup();
+                    prop_assert!(an.len() == al && gn.len() == gl);
+                    prop_assert!(al <= MAX_AGENTS && gl <= MAX_AGENTS);
+                }
+            }
+
+            #[test]
+            fn tick_never_wakes_any_agent(base in arb_snapshot(), now in 0u64..400_000) {
+                let mut s = base.clone();
+                s.apply(&Event::Tick { now_ms: now });
+                for (before, after) in base.activity.iter().zip(&s.activity) {
+                    if before.state == Activity::Asleep {
+                        prop_assert_eq!(after.state, Activity::Asleep);
+                    }
+                }
             }
 
             #[test]

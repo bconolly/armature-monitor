@@ -1,0 +1,204 @@
+//! Agent activity lifecycle: Asleep, Working, Reviewing. Pure, no IO.
+
+use serde::{Deserialize, Serialize};
+
+/// Default time after the last activity during which an agent counts as awake.
+pub const DEFAULT_ACTIVE_WINDOW_MS: u64 = 30_000;
+
+/// Maximum agents (and activity entries) a snapshot tracks.
+pub const MAX_AGENTS: usize = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Activity {
+    Asleep,
+    Working,
+    Reviewing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivityInput {
+    /// A record attributed to the agent, stamped `ts_ms`.
+    Seen { ts_ms: u64 },
+    /// The clock moved. It can only put an agent to sleep.
+    Tick,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentActivity {
+    pub name: String,
+    pub state: Activity,
+    pub last_ms: Option<u64>,
+}
+
+/// Reviewer roles show `Reviewing`, every other role `Working`.
+pub fn is_reviewer(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("reviewer")
+}
+
+/// Next state. `last_ms` already includes this input. Awake only when the last
+/// activity is no later than the clock and within `window_ms` of it, so
+/// judging replayed history by timestamps never leaves an agent awake.
+pub fn transition(
+    state: Activity,
+    reviewer: bool,
+    last_ms: Option<u64>,
+    input: ActivityInput,
+    now_ms: Option<u64>,
+    window_ms: u64,
+) -> Activity {
+    let fresh = matches!((last_ms, now_ms), (Some(l), Some(n)) if l <= n && n - l <= window_ms);
+    if !fresh || (input == ActivityInput::Tick && state == Activity::Asleep) {
+        Activity::Asleep
+    } else if reviewer {
+        Activity::Reviewing
+    } else {
+        Activity::Working
+    }
+}
+
+impl AgentActivity {
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            state: Activity::Asleep,
+            last_ms: None,
+        }
+    }
+
+    pub fn step(&mut self, input: ActivityInput, now_ms: Option<u64>, window_ms: u64) {
+        if let ActivityInput::Seen { ts_ms } = input {
+            self.last_ms = Some(self.last_ms.map_or(ts_ms, |l| l.max(ts_ms)));
+        }
+        self.state = transition(
+            self.state,
+            is_reviewer(&self.name),
+            self.last_ms,
+            input,
+            now_ms,
+            window_ms,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: u64 = 30_000;
+
+    #[test]
+    fn seen_within_window_wakes_by_role() {
+        let seen = ActivityInput::Seen { ts_ms: 1_000 };
+        assert_eq!(
+            transition(Activity::Asleep, false, Some(1_000), seen, Some(2_000), W),
+            Activity::Working
+        );
+        assert_eq!(
+            transition(Activity::Asleep, true, Some(1_000), seen, Some(2_000), W),
+            Activity::Reviewing
+        );
+    }
+
+    #[test]
+    fn tick_never_wakes() {
+        assert_eq!(
+            transition(
+                Activity::Asleep,
+                false,
+                Some(1_000),
+                ActivityInput::Tick,
+                Some(1_500),
+                W
+            ),
+            Activity::Asleep
+        );
+    }
+
+    #[test]
+    fn tick_after_window_sleeps_and_edge_is_awake() {
+        let t = ActivityInput::Tick;
+        assert_eq!(
+            transition(Activity::Working, false, Some(0), t, Some(W), W),
+            Activity::Working
+        );
+        assert_eq!(
+            transition(Activity::Working, false, Some(0), t, Some(W + 1), W),
+            Activity::Asleep
+        );
+    }
+
+    #[test]
+    fn stale_or_future_activity_or_no_clock_stays_asleep() {
+        let s = |ts| ActivityInput::Seen { ts_ms: ts };
+        assert_eq!(
+            transition(Activity::Asleep, false, Some(0), s(0), Some(W + 1), W),
+            Activity::Asleep
+        );
+        assert_eq!(
+            transition(Activity::Asleep, false, Some(9), s(9), Some(5), W),
+            Activity::Asleep
+        );
+        assert_eq!(
+            transition(Activity::Asleep, false, Some(9), s(9), None, W),
+            Activity::Asleep
+        );
+    }
+
+    #[test]
+    fn step_keeps_the_latest_timestamp() {
+        let mut a = AgentActivity::new("developer");
+        a.step(ActivityInput::Seen { ts_ms: 500 }, Some(600), W);
+        a.step(ActivityInput::Seen { ts_ms: 100 }, Some(600), W);
+        assert_eq!(a.last_ms, Some(500));
+        assert_eq!(a.state, Activity::Working);
+    }
+
+    #[test]
+    fn reviewer_names() {
+        assert!(is_reviewer("code-reviewer") && is_reviewer("Security-Reviewer"));
+        assert!(!is_reviewer("developer") && !is_reviewer("main"));
+    }
+
+    mod props {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn arb_state() -> impl Strategy<Value = Activity> {
+            prop_oneof![
+                Just(Activity::Asleep),
+                Just(Activity::Working),
+                Just(Activity::Reviewing)
+            ]
+        }
+
+        fn arb_input() -> impl Strategy<Value = ActivityInput> {
+            prop_oneof![
+                Just(ActivityInput::Tick),
+                any::<u64>().prop_map(|ts_ms| ActivityInput::Seen { ts_ms })
+            ]
+        }
+
+        proptest! {
+            #[test]
+            fn yields_only_asleep_or_the_role_state(
+                s in arb_state(), rev in any::<bool>(), last in proptest::option::of(any::<u64>()),
+                i in arb_input(), now in proptest::option::of(any::<u64>()), w in any::<u64>(),
+            ) {
+                let out = transition(s, rev, last, i, now, w);
+                let awake = if rev { Activity::Reviewing } else { Activity::Working };
+                prop_assert!(out == Activity::Asleep || out == awake);
+            }
+
+            #[test]
+            fn tick_never_wakes(
+                rev in any::<bool>(), last in proptest::option::of(any::<u64>()),
+                now in proptest::option::of(any::<u64>()), w in any::<u64>(),
+            ) {
+                prop_assert_eq!(
+                    transition(Activity::Asleep, rev, last, ActivityInput::Tick, now, w),
+                    Activity::Asleep
+                );
+            }
+        }
+    }
+}
