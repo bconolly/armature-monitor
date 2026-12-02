@@ -8,6 +8,7 @@ pub struct Node {
     pub tag: String,
     pub text: String,
     pub children: Vec<usize>,
+    pub attrs: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -31,6 +32,15 @@ impl FakeDom {
 
     pub fn texts(&self) -> Vec<String> {
         self.nodes.borrow().iter().map(|n| n.text.clone()).collect()
+    }
+
+    pub fn attr_of(&self, id: usize, name: &str) -> Option<String> {
+        let n = self.nodes.borrow();
+        n[id]
+            .attrs
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
     }
 
     pub fn children_of(&self, id: usize) -> Vec<usize> {
@@ -61,6 +71,13 @@ impl Dom for FakeDom {
 
     fn set_text(&self, node: &usize, text: &str) {
         self.nodes.borrow_mut()[*node].text = text.to_string();
+    }
+
+    fn set_attr(&self, node: &usize, name: &str, value: &str) {
+        let mut n = self.nodes.borrow_mut();
+        let attrs = &mut n[*node].attrs;
+        attrs.retain(|(k, _)| k != name);
+        attrs.push((name.to_string(), value.to_string()));
     }
 
     fn append(&self, parent: &usize, child: usize) {

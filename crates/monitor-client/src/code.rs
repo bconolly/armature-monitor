@@ -1,120 +1,203 @@
-//! The code panel: the most recent edits, newest first, as plain text.
+//! The code panel: file tabs, the activity chip, and the diff with gutter
+//! signs and syntax colour. What to show is decided in `monitor_core::code_view`;
+//! this module only maps it onto the DOM, and every string goes in as text.
 
 use crate::Dom;
-use monitor_core::Snapshot;
+use monitor_core::code_view::{CodeView, Row, Tab};
+use monitor_core::diff::DiffKind;
+use monitor_core::palette::TokenKind;
 
 pub const PANEL_ID: &str = "code";
-pub const MAX_BLOCKS: usize = 10;
-pub const MAX_LINES: usize = 60;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Block {
-    pub header: String,
-    pub body: String,
-}
-
-pub fn blocks(snap: &Snapshot) -> Vec<Block> {
-    snap.recent_edits
-        .iter()
-        .rev()
-        .take(MAX_BLOCKS)
-        .map(|e| Block {
-            header: match &e.agent {
-                Some(a) => format!("{} by {a}", e.path),
-                None => e.path.clone(),
-            },
-            body: cut(&e.new),
-        })
-        .collect()
-}
-
-fn cut(text: &str) -> String {
-    let total = text.lines().count();
-    if total <= MAX_LINES {
-        return text.to_string();
+fn token_class(k: TokenKind) -> &'static str {
+    match k {
+        TokenKind::Plain => "tok-plain",
+        TokenKind::Keyword => "tok-keyword",
+        TokenKind::String => "tok-string",
+        TokenKind::Comment => "tok-comment",
+        TokenKind::Number => "tok-number",
+        TokenKind::Punct => "tok-punct",
     }
-    let mut out: Vec<String> = text.lines().take(MAX_LINES).map(String::from).collect();
-    out.push(format!("... {} more lines", total - MAX_LINES));
-    out.join("\n")
 }
 
-pub fn render<D: Dom>(dom: &D, panel: &D::Node, blocks: &[Block]) {
+fn row_class(r: &Row) -> &'static str {
+    match r.kind {
+        DiffKind::Added => "ln add typing",
+        DiffKind::Removed => "ln del",
+        DiffKind::Context => "ln",
+    }
+}
+
+fn with_text<D: Dom>(dom: &D, tag: &str, text: &str) -> D::Node {
+    let n = dom.create(tag);
+    dom.set_text(&n, text);
+    n
+}
+
+fn render_tab<D: Dom>(dom: &D, tab: &Tab) -> D::Node {
+    let b = dom.create("button");
+    dom.set_attr(&b, "role", "tab");
+    dom.set_attr(&b, "class", "tab");
+    dom.set_attr(
+        &b,
+        "aria-selected",
+        if tab.active { "true" } else { "false" },
+    );
+    if !tab.active {
+        dom.set_attr(&b, "tabindex", "-1");
+    }
+    dom.append(&b, with_text(dom, "span", &tab.path));
+    if let Some(c) = &tab.chip {
+        let chip = with_text(dom, "span", &format!("{}: writing", c.agent));
+        dom.set_attr(&chip, "class", &format!("chip {}", c.class));
+        dom.append(&b, chip);
+    }
+    b
+}
+
+fn render_row<D: Dom>(dom: &D, r: &Row) -> D::Node {
+    let line = dom.create("div");
+    dom.set_attr(&line, "class", row_class(r));
+    dom.append(&line, with_text(dom, "i", &r.no));
+    dom.append(&line, with_text(dom, "s", r.sign));
+    for s in &r.spans {
+        let span = with_text(dom, "span", &s.text);
+        dom.set_attr(&span, "class", token_class(s.kind));
+        dom.append(&line, span);
+    }
+    line
+}
+
+pub fn render<D: Dom>(dom: &D, panel: &D::Node, view: &CodeView) {
     dom.clear(panel);
-    for b in blocks {
-        let article = dom.create("article");
-        for (tag, text) in [("h3", &b.header), ("pre", &b.body)] {
-            let n = dom.create(tag);
-            dom.set_text(&n, text);
-            dom.append(&article, n);
-        }
-        dom.append(panel, article);
+    if view.tabs.is_empty() {
+        return;
     }
+    let list = dom.create("div");
+    dom.set_attr(&list, "role", "tablist");
+    for t in &view.tabs {
+        dom.append(&list, render_tab(dom, t));
+    }
+    dom.append(panel, list);
+    let pane = dom.create("div");
+    dom.set_attr(&pane, "role", "tabpanel");
+    dom.set_attr(&pane, "class", "code");
+    for r in &view.rows {
+        dom.append(&pane, render_row(dom, r));
+    }
+    if view.more > 0 {
+        let more = with_text(dom, "div", &format!("... {} more lines", view.more));
+        dom.set_attr(&more, "class", "ln more");
+        dom.append(&pane, more);
+    }
+    dom.append(panel, pane);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fake::FakeDom;
-    use monitor_core::{Edit, Event};
+    use monitor_core::code_view::build;
+    use monitor_core::{Edit, Event, Snapshot};
 
-    fn edit(id: &str, path: &str, agent: Option<&str>, new: &str) -> Event {
+    fn edit(id: &str, path: &str, agent: Option<&str>, old: &str, new: &str) -> Event {
         Event::Edit(Edit {
             id: id.into(),
             path: path.into(),
             agent: agent.map(Into::into),
-            old: String::new(),
+            old: old.into(),
             new: new.into(),
             ts_ms: 0,
         })
     }
 
-    #[test]
-    fn newest_first_capped_with_agent_in_header() {
-        let mut s = Snapshot::default();
-        for i in 0..12 {
-            s.apply(&edit(
-                &format!("e{i}"),
-                &format!("f{i}.rs"),
-                Some("dev"),
-                "x",
-            ));
-        }
-        let b = blocks(&s);
-        assert_eq!(b.len(), MAX_BLOCKS);
-        assert_eq!(b[0].header, "f11.rs by dev");
-        assert_eq!(b[9].header, "f2.rs by dev");
-        s.apply(&edit("z", "z.rs", None, "x"));
-        assert_eq!(blocks(&s)[0].header, "z.rs");
-    }
-
-    #[test]
-    fn long_bodies_are_cut_with_a_count() {
-        let mut s = Snapshot::default();
-        let body = (0..MAX_LINES + 5)
-            .map(|i| format!("l{i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        s.apply(&edit("a", "a.rs", None, &body));
-        let b = &blocks(&s)[0].body;
-        assert_eq!(b.lines().count(), MAX_LINES + 1);
-        assert!(b.ends_with("... 5 more lines"));
-        assert!(b.starts_with("l0\n"));
-    }
-
-    #[test]
-    fn rendering_uses_a_heading_and_a_pre_with_text_only() {
+    fn drawn(s: &Snapshot) -> FakeDom {
         let dom = FakeDom::with_containers();
-        let bs = [Block {
-            header: "a.rs".into(),
-            body: "fn x() {}".into(),
-        }];
-        render(&dom, &1, &bs);
-        render(&dom, &1, &bs);
-        let kids = dom.children_of(1);
-        assert_eq!(kids.len(), 1);
-        let parts = dom.children_of(kids[0]);
-        let tags: Vec<_> = parts.iter().map(|p| dom.tags()[*p].clone()).collect();
-        assert_eq!(tags, ["h3", "pre"]);
-        assert_eq!(dom.texts()[parts[1]], "fn x() {}");
+        render(&dom, &1, &build(s));
+        dom
+    }
+
+    #[test]
+    fn tabs_carry_roles_selection_and_the_chip_text() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Tick { now_ms: 1 });
+        s.apply(&Event::Activity {
+            agent: "Developer".into(),
+            ts_ms: 1,
+        });
+        s.apply(&edit("1", "a.rs", None, "", "x"));
+        s.apply(&edit("2", "b.rs", Some("Developer"), "", "x"));
+        let dom = drawn(&s);
+        let [list, pane] = dom.children_of(1)[..] else {
+            panic!("list and pane")
+        };
+        assert_eq!(dom.attr_of(list, "role").as_deref(), Some("tablist"));
+        assert_eq!(dom.attr_of(pane, "role").as_deref(), Some("tabpanel"));
+        let tabs = dom.children_of(list);
+        let sel: Vec<_> = tabs
+            .iter()
+            .map(|t| dom.attr_of(*t, "aria-selected").unwrap())
+            .collect();
+        assert_eq!(sel, ["false", "true"]);
+        assert_eq!(dom.children_of(tabs[0]).len(), 1, "no chip on a.rs");
+        let chip = dom.children_of(tabs[1])[1];
+        assert_eq!(dom.texts()[chip], "Developer: writing");
+        assert_eq!(
+            dom.attr_of(chip, "class").as_deref(),
+            Some("chip p-developer")
+        );
+    }
+
+    #[test]
+    fn gutter_shows_a_sign_for_added_and_removed_lines() {
+        let mut s = Snapshot::default();
+        s.apply(&edit(
+            "1",
+            "a.rs",
+            None,
+            "let a = 1;\nlet b = 2;",
+            "let a = 1;\nlet c = 3;",
+        ));
+        let dom = drawn(&s);
+        let pane = dom.children_of(1)[1];
+        let signs: Vec<String> = dom
+            .children_of(pane)
+            .iter()
+            .map(|l| dom.texts()[dom.children_of(*l)[1]].clone())
+            .collect();
+        assert_eq!(signs, [" ", "-", "+"]);
+        let classes: Vec<_> = dom
+            .children_of(pane)
+            .iter()
+            .map(|l| dom.attr_of(*l, "class").unwrap())
+            .collect();
+        assert_eq!(classes, ["ln", "ln del", "ln add typing"]);
+    }
+
+    #[test]
+    fn spans_are_coloured_by_class_and_rebuild_the_line() {
+        let mut s = Snapshot::default();
+        s.apply(&edit("1", "a.rs", None, "", "let n = 1;"));
+        let dom = drawn(&s);
+        let line = dom.children_of(dom.children_of(1)[1])[0];
+        let spans = dom.children_of(line)[2..].to_vec();
+        let text: String = spans.iter().map(|c| dom.texts()[*c].clone()).collect();
+        assert_eq!(text, "let n = 1;");
+        assert_eq!(
+            dom.attr_of(spans[0], "class").as_deref(),
+            Some("tok-keyword")
+        );
+    }
+
+    #[test]
+    fn redrawing_replaces_and_no_edits_draws_nothing() {
+        let mut s = Snapshot::default();
+        let dom = drawn(&s);
+        assert!(dom.children_of(1).is_empty());
+        s.apply(&edit("1", "a.rs", None, "", "x"));
+        let dom = FakeDom::with_containers();
+        render(&dom, &1, &build(&s));
+        render(&dom, &1, &build(&s));
+        assert_eq!(dom.children_of(1).len(), 2);
     }
 }

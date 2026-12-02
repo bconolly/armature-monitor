@@ -20,6 +20,9 @@ pub trait Dom {
     fn by_id(&self, id: &str) -> Option<Self::Node>;
     fn create(&self, tag: &str) -> Self::Node;
     fn set_text(&self, node: &Self::Node, text: &str);
+    /// Names and values come from constants in this crate (roles, classes),
+    /// never from session data.
+    fn set_attr(&self, node: &Self::Node, name: &str, value: &str);
     fn append(&self, parent: &Self::Node, child: Self::Node);
     fn clear(&self, node: &Self::Node);
 }
@@ -30,7 +33,7 @@ pub fn render<D: Dom>(dom: &D, snap: &Snapshot) {
         roster::render(dom, &list, &roster::rows(snap));
     }
     if let Some(panel) = dom.by_id(code::PANEL_ID) {
-        code::render(dom, &panel, &code::blocks(snap));
+        code::render(dom, &panel, &monitor_core::code_view::build(snap));
     }
     if let Some(container) = dom.by_id(lane::LANE_ID) {
         lane::render(dom, &container, &snap.lane);
@@ -76,7 +79,16 @@ mod tests {
         );
         let texts = dom.texts();
         assert!(texts.iter().any(|t| t == PLANTED), "name kept verbatim");
-        assert!(texts.iter().any(|t| t == &format!("</pre>{PLANTED}")));
+        // Highlighting splits a line into spans; they must rebuild it exactly.
+        let pane = dom.children_of(1)[1];
+        let line = dom.children_of(pane)[0];
+        let parts: String = dom
+            .children_of(line)
+            .iter()
+            .skip(2)
+            .map(|c| texts[*c].clone())
+            .collect();
+        assert_eq!(parts, format!("</pre>{PLANTED}"));
     }
 
     #[test]
@@ -91,6 +103,7 @@ mod tests {
                 panic!("nothing to draw into")
             }
             fn set_text(&self, _: &(), _: &str) {}
+            fn set_attr(&self, _: &(), _: &str, _: &str) {}
             fn append(&self, _: &(), _: ()) {}
             fn clear(&self, _: &()) {}
         }

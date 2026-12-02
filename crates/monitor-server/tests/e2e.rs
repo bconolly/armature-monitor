@@ -15,7 +15,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
 use monitor_client::net::Session;
-use monitor_client::{code, roster};
+use monitor_client::roster;
+use monitor_core::code_view;
 use monitor_core::Snapshot;
 use serde_json::json;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -259,12 +260,20 @@ impl View {
 
     /// Every string the page would show for edits.
     fn code_text(&self) -> String {
-        let blocks = code::blocks(self.snap().unwrap());
-        blocks
+        let snap = self.snap().unwrap();
+        let mut out: Vec<String> = code_view::build(snap)
+            .tabs
             .iter()
-            .flat_map(|b| [b.header.as_str(), b.body.as_str()])
-            .collect::<Vec<_>>()
-            .join("\n")
+            .map(|t| t.path.clone())
+            .collect();
+        for e in &snap.recent_edits {
+            let rows = code_view::view_of(snap, &e.path).rows;
+            out.extend(rows.iter().map(|r| {
+                let line: String = r.spans.iter().map(|s| s.text.as_str()).collect();
+                line
+            }));
+        }
+        out.join("\n")
     }
 
     fn state_of(&self, name: &str) -> Option<&'static str> {
@@ -312,10 +321,7 @@ async fn agents_wake_on_activity_edits_arrive_live_and_silence_puts_them_to_slee
     append(&rig.dev, &[edit_line(DEV_ID, t1, &body)]);
     assert!(v.until(|s| !s.recent_edits.is_empty()).await);
     let shown = v.code_text();
-    assert!(
-        shown.contains("/work/src/parser.rs by developer"),
-        "{shown}"
-    );
+    assert!(shown.contains("/work/src/parser.rs"), "{shown}");
     assert!(shown.contains("[REDACTED]"), "{shown}");
     v.assert_no_secret();
 
@@ -350,7 +356,7 @@ async fn a_replayed_fixture_session_shows_its_agents_asleep_and_leaks_no_secret(
     };
     assert!(v.until(last).await);
     let shown = v.code_text();
-    assert!(shown.contains("src/parser.rs by developer"), "{shown}");
+    assert!(shown.contains("src/parser.rs"), "{shown}");
     assert!(shown.contains("[REDACTED]"), "{shown}");
     assert_eq!(v.state_of("developer"), Some("asleep"));
     assert_eq!(v.state_of("main"), Some("asleep"));
