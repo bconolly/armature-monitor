@@ -13,7 +13,7 @@
 
 mod scan;
 
-use scan::{bare_run, bearer, medicare_like, run_len, starts_with, starts_with_ci, token_shape};
+use scan::match_at;
 
 const MAX_BYTES: usize = 16 * 1024;
 const MARK: &str = "[REDACTED]";
@@ -63,98 +63,6 @@ pub fn redact(text: &str) -> String {
         out.push_str(TRUNC);
     }
     out
-}
-
-/// Returns `(keep_end, end)`: `c[i..keep_end]` is kept verbatim and
-/// `c[keep_end..end]` is replaced. `end > i` always. `end == keep_end` means
-/// the value was already our marker: the whole match is kept as is.
-fn match_at(c: &[char], i: usize, prev: Option<char>) -> Option<(usize, usize)> {
-    let boundary = !prev.is_some_and(char::is_alphanumeric);
-    if boundary {
-        if let Some(end) = token_shape(c, i)
-            .or_else(|| bearer(c, i))
-            .or_else(|| medicare_like(c, i))
-        {
-            return Some((i, end));
-        }
-    }
-    assignment(c, i)
-}
-
-/// `password|passwd|secret|token|api_key|apikey` (also as part of a longer
-/// identifier, e.g. `DB_PASSWORD`) followed by `=` or `:`. Keeps the key and
-/// separator, redacts the value.
-fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
-    const KEYS: [&str; 6] = ["password", "passwd", "secret", "token", "api_key", "apikey"];
-    let key = KEYS.iter().find(|k| starts_with_ci(c, i, k))?;
-    let mut j = i + key.len();
-    let lim = (j + IDENT_SCAN_CAP).min(c.len());
-    while j < lim && (c[j].is_alphanumeric() || c[j] == '_' || c[j] == '-') {
-        j += 1;
-    }
-    if c.get(j) == Some(&'\\') && matches!(c.get(j + 1), Some('"')) {
-        j += 2; // closing quote of a key inside an escaped JSON string
-    } else if matches!(c.get(j), Some('"') | Some('\'')) {
-        j += 1; // closing quote of a JSON-style key
-    }
-    j += run_len(c, j, |ch| ch == ' ' || ch == '\t');
-    match c.get(j) {
-        Some(':') | Some('=') => j += 1,
-        _ => return None,
-    }
-    if matches!(c.get(j), Some('=') | Some('>')) {
-        j += 1; // `==`, `:=`, `=>`
-    }
-    j += run_len(c, j, |ch| ch == ' ' || ch == '\t');
-    let keep_end = j;
-    let first = *c.get(j)?;
-    let quoted_end = if first == '\\' && c.get(j + 1) == Some(&'"') {
-        // Escaped JSON string value: \"x\". The terminator is `\"` with
-        // exactly one backslash; a longer run (`\\\"`) is an escaped quote
-        // inside the value. Runs of backslashes are skipped whole.
-        let mut k = j + 2;
-        loop {
-            match c.get(k) {
-                None | Some('\n') => break k,
-                Some('\\') => {
-                    let n = run_len(c, k, |ch| ch == '\\');
-                    if n == 1 && c.get(k + 1) == Some(&'"') {
-                        break k + 2;
-                    }
-                    k += n;
-                }
-                Some(_) => k += 1,
-            }
-        }
-    } else if first == '"' || first == '\'' {
-        let mut k = j + 1;
-        loop {
-            match c.get(k) {
-                None | Some('\n') => break k,
-                Some('\\') => k += 2,
-                Some(&ch) if ch == first => break k + 1,
-                Some(_) => k += 1,
-            }
-        }
-        .min(c.len())
-    } else {
-        // Skip our own marker whole (its `]` would otherwise end the value),
-        // so redacting twice gives the same text.
-        let mark_len = if starts_with(c, j, MARK) {
-            MARK.len()
-        } else {
-            0
-        };
-        let end = j + mark_len + bare_run(c, j + mark_len);
-        if mark_len > 0 && end == j + mark_len {
-            return Some((end, end));
-        }
-        return (end > j).then_some((keep_end, end));
-    };
-    // Text glued to a closing quote is part of the value, so a second pass
-    // over the marker sees nothing new.
-    let end = quoted_end + bare_run(c, quoted_end);
-    (end > keep_end).then_some((keep_end, end))
 }
 
 // Deny-list tables. Keep in step with the deny list in Armature's
