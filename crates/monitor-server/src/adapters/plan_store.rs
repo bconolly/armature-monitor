@@ -208,3 +208,343 @@ impl PlanStore for FsPlanStore {
         self.replace(MARKER_NAME, marker.format().as_bytes(), None)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::{is_allowed_doc_name, AuditLine, DOC_NAMES};
+    use monitor_core::gate::ApprovalDate;
+    use proptest::prelude::*;
+    use std::collections::HashMap;
+    use std::fs;
+
+    #[derive(Default)]
+    struct Capture(Mutex<Vec<String>>);
+    impl AuditLog for Capture {
+        fn record(&self, line: AuditLine) {
+            self.0.lock().unwrap().push(line.0);
+        }
+    }
+
+    fn setup() -> (tempfile::TempDir, FsPlanStore, Arc<Capture>) {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("docs/plan")).unwrap();
+        let cap = Arc::new(Capture::default());
+        let store = FsPlanStore::new(tmp.path(), cap.clone()).unwrap();
+        (tmp, store, cap)
+    }
+
+    fn put(tmp: &tempfile::TempDir, name: &str, bytes: &[u8]) {
+        fs::write(tmp.path().join("docs/plan").join(name), bytes).unwrap();
+    }
+
+    fn marker(hash: &BlobHash) -> Marker {
+        Marker {
+            date: ApprovalDate::new(2, 12, 2026).unwrap(),
+            hash: hash.clone(),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn allow_list_accepts_exactly_the_five_names(s in "\\PC{0,24}") {
+            prop_assert_eq!(is_allowed_doc_name(&s), DOC_NAMES.contains(&s.as_str()));
+        }
+
+        #[test]
+        fn allow_list_rejects_near_misses(i in 0usize..5, cut in 0usize..3, extra in "[./\\\\A-Z\\x00 ]{1,3}") {
+            let n = DOC_NAMES[i];
+            let (suffixed, prefixed) = (format!("{n}{extra}"), format!("{extra}{n}"));
+            prop_assert!(!is_allowed_doc_name(&suffixed));
+            prop_assert!(!is_allowed_doc_name(&prefixed));
+            prop_assert!(!is_allowed_doc_name(&n[..n.len() - 1 - cut]));
+            prop_assert!(!is_allowed_doc_name(&n.to_uppercase()));
+        }
+
+        // Model: name -> bytes. External writes model an agent landing an edit
+        // between the owner opening a document and saving it.
+        #[test]
+        fn compare_and_write_succeeds_iff_base_equals_current(
+            ops in proptest::collection::vec(
+                (0usize..5, proptest::collection::vec(any::<u8>(), 0..16), 0u8..3, any::<bool>()),
+                1..12)
+        ) {
+            let (tmp, store, _cap) = setup();
+            let mut model: HashMap<&str, Vec<u8>> = HashMap::new();
+            for n in DOC_NAMES {
+                put(&tmp, n, b"seed");
+                model.insert(n, b"seed".to_vec());
+            }
+            for (i, bytes, kind, external) in ops {
+                let name = DOC_NAMES[i];
+                let opened = BlobHash::of_blob(&model[name]);
+                if external {
+                    let landed = [bytes.as_slice(), b"!"].concat();
+                    put(&tmp, name, &landed);
+                    model.insert(name, landed);
+                }
+                let base = match kind {
+                    0 => opened.clone(),
+                    1 => BlobHash::of_blob(&model[name]),
+                    _ => BlobHash::of_blob(b"never on disk"),
+                };
+                let current = BlobHash::of_blob(&model[name]);
+                let r = store.compare_and_write(name, &bytes, &base);
+                if base == current {
+                    prop_assert_eq!(r, Ok(BlobHash::of_blob(&bytes)));
+                    model.insert(name, bytes);
+                } else {
+                    prop_assert_eq!(r, Err(StoreError::Conflict { current: current.clone() }));
+                }
+                let on_disk = fs::read(tmp.path().join("docs/plan").join(name)).unwrap();
+                prop_assert_eq!(&on_disk, &model[name]);
+                let read = store.read(name).unwrap();
+                prop_assert_eq!(read.hash, BlobHash::of_blob(&model[name]));
+            }
+        }
+    }
+
+    #[test]
+    fn traversal_name_rejected() {
+        let (tmp, store, _c) = setup();
+        fs::write(tmp.path().join("docs/secret.md"), b"x").unwrap();
+        for bad in [
+            "../secret.md",
+            "../../etc/passwd",
+            "plan.md/",
+            "APPROVED",
+            "a.md",
+            "",
+        ] {
+            assert_eq!(store.read(bad), Err(StoreError::NameNotAllowed), "{bad}");
+            let h = BlobHash::of_blob(b"");
+            assert_eq!(
+                store.compare_and_write(bad, b"x", &h),
+                Err(StoreError::NameNotAllowed)
+            );
+        }
+    }
+
+    #[test]
+    fn stale_base_hash_conflicts_and_leaves_file() {
+        let (tmp, store, cap) = setup();
+        put(&tmp, "plan.md", b"one");
+        let stale = BlobHash::of_blob(b"zero");
+        let r = store.compare_and_write("plan.md", b"two", &stale);
+        assert_eq!(
+            r,
+            Err(StoreError::Conflict {
+                current: BlobHash::of_blob(b"one")
+            })
+        );
+        assert_eq!(
+            fs::read(tmp.path().join("docs/plan/plan.md")).unwrap(),
+            b"one"
+        );
+        assert!(cap.0.lock().unwrap().is_empty());
+        let leftovers: Vec<_> = fs::read_dir(tmp.path().join("docs/plan"))
+            .unwrap()
+            .collect();
+        assert_eq!(leftovers.len(), 1);
+    }
+
+    #[test]
+    fn write_returns_new_hash_and_audits_without_content() {
+        let (tmp, store, cap) = setup();
+        put(&tmp, "plan.md", b"one");
+        let new = store
+            .compare_and_write("plan.md", b"SECRET-two", &BlobHash::of_blob(b"one"))
+            .unwrap();
+        assert_eq!(new, BlobHash::of_blob(b"SECRET-two"));
+        let lines = cap.0.lock().unwrap();
+        assert_eq!(
+            *lines,
+            vec![format!(
+                "plan-write plan.md {}->{}",
+                BlobHash::of_blob(b"one").short(),
+                new.short()
+            )]
+        );
+        assert!(!lines[0].contains("SECRET") && !lines[0].contains("one "));
+    }
+
+    #[test]
+    fn audit_line_has_no_content() {
+        let (tmp, store, cap) = setup();
+        put(&tmp, "ux.md", b"old");
+        store
+            .compare_and_write("ux.md", b"token=abc123", &BlobHash::of_blob(b"old"))
+            .unwrap();
+        for l in cap.0.lock().unwrap().iter() {
+            assert!(!l.contains("abc123") && !l.contains("token"));
+        }
+    }
+
+    #[test]
+    fn symlinked_doc_rejected() {
+        let (tmp, store, _c) = setup();
+        let outside = tmp.path().join("outside.md");
+        fs::write(&outside, b"outside").unwrap();
+        std::os::unix::fs::symlink(&outside, tmp.path().join("docs/plan/plan.md")).unwrap();
+        assert_eq!(store.read("plan.md"), Err(StoreError::Unsafe));
+        let h = BlobHash::of_blob(b"outside");
+        assert_eq!(
+            store.compare_and_write("plan.md", b"x", &h),
+            Err(StoreError::Unsafe)
+        );
+        assert_eq!(fs::read(&outside).unwrap(), b"outside");
+        assert!(!store.present());
+        assert!(!store.list().contains(&"plan.md"));
+    }
+
+    #[test]
+    fn hard_linked_doc_rejected() {
+        let (tmp, store, _c) = setup();
+        put(&tmp, "plan.md", b"one");
+        fs::hard_link(
+            tmp.path().join("docs/plan/plan.md"),
+            tmp.path().join("elsewhere.md"),
+        )
+        .unwrap();
+        assert_eq!(store.read("plan.md"), Err(StoreError::Unsafe));
+        let h = BlobHash::of_blob(b"one");
+        assert_eq!(
+            store.compare_and_write("plan.md", b"x", &h),
+            Err(StoreError::Unsafe)
+        );
+        assert_eq!(fs::read(tmp.path().join("elsewhere.md")).unwrap(), b"one");
+    }
+
+    #[test]
+    fn directory_that_is_a_link_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("docs")).unwrap();
+        std::os::unix::fs::symlink(real.path(), tmp.path().join("docs/plan")).unwrap();
+        let r = FsPlanStore::new(tmp.path(), Arc::new(Capture::default()));
+        assert!(matches!(r, Err(StoreError::Unsafe)));
+    }
+
+    #[test]
+    fn directory_swapped_for_a_link_after_start_is_refused() {
+        let (tmp, store, _c) = setup();
+        put(&tmp, "plan.md", b"one");
+        let real = tempfile::tempdir().unwrap();
+        fs::write(real.path().join("plan.md"), b"elsewhere").unwrap();
+        fs::remove_dir_all(tmp.path().join("docs/plan")).unwrap();
+        std::os::unix::fs::symlink(real.path(), tmp.path().join("docs/plan")).unwrap();
+        assert_eq!(store.read("plan.md"), Err(StoreError::Unsafe));
+    }
+
+    #[test]
+    fn oversize_document_refused() {
+        let (tmp, store, _c) = setup();
+        put(&tmp, "plan.md", &vec![b'a'; 2 * 1024 * 1024 + 1]);
+        assert_eq!(store.read("plan.md"), Err(StoreError::TooLarge));
+        let big = vec![b'a'; 2 * 1024 * 1024 + 1];
+        let h = BlobHash::of_blob(b"");
+        assert_eq!(
+            store.compare_and_write("ux.md", &big, &h),
+            Err(StoreError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn missing_doc_is_missing_and_not_created() {
+        let (tmp, store, _c) = setup();
+        assert!(!store.present());
+        assert_eq!(store.read("plan.md"), Err(StoreError::Missing));
+        let h = BlobHash::of_blob(b"");
+        assert_eq!(
+            store.compare_and_write("plan.md", b"x", &h),
+            Err(StoreError::Missing)
+        );
+        assert!(!tmp.path().join("docs/plan/plan.md").exists());
+    }
+
+    #[test]
+    fn list_and_present_follow_the_files() {
+        let (tmp, store, _c) = setup();
+        put(&tmp, "ux.md", b"u");
+        put(&tmp, "plan.md", b"p");
+        put(&tmp, "notes.md", b"n");
+        assert!(store.present());
+        assert_eq!(store.list(), vec!["plan.md", "ux.md"]);
+    }
+
+    #[test]
+    fn write_preserves_file_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let (tmp, store, _c) = setup();
+        put(&tmp, "plan.md", b"one");
+        let p = tmp.path().join("docs/plan/plan.md");
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o640)).unwrap();
+        store
+            .compare_and_write("plan.md", b"two", &BlobHash::of_blob(b"one"))
+            .unwrap();
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+
+    #[test]
+    fn marker_round_trip_matches_skill_format() {
+        let (tmp, store, _c) = setup();
+        assert_eq!(store.read_marker(), Ok(None));
+        let h = BlobHash::of_blob(b"plan");
+        store.write_marker(&marker(&h)).unwrap();
+        let on_disk = fs::read(tmp.path().join("docs/plan/APPROVED")).unwrap();
+        assert_eq!(
+            on_disk,
+            format!("02/12/2026\n{}\n", h.as_str()).into_bytes()
+        );
+        assert_eq!(store.read_marker(), Ok(Some(on_disk)));
+        let leftovers = fs::read_dir(tmp.path().join("docs/plan")).unwrap().count();
+        assert_eq!(leftovers, 1);
+    }
+
+    #[test]
+    fn symlinked_marker_refused_on_write_and_read() {
+        let (tmp, store, _c) = setup();
+        let target = tmp.path().join("target");
+        fs::write(&target, b"keep").unwrap();
+        std::os::unix::fs::symlink(&target, tmp.path().join("docs/plan/APPROVED")).unwrap();
+        let h = BlobHash::of_blob(b"plan");
+        assert_eq!(store.write_marker(&marker(&h)), Err(StoreError::Unsafe));
+        assert_eq!(store.read_marker(), Err(StoreError::Unsafe));
+        assert_eq!(fs::read(&target).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn marker_replaces_an_older_one() {
+        let (_tmp, store, _c) = setup();
+        store
+            .write_marker(&marker(&BlobHash::of_blob(b"a")))
+            .unwrap();
+        let h2 = BlobHash::of_blob(b"b");
+        store.write_marker(&marker(&h2)).unwrap();
+        let got = Marker::parse(&store.read_marker().unwrap().unwrap()).unwrap();
+        assert_eq!(got.hash, h2);
+    }
+
+    #[test]
+    fn concurrent_writers_with_one_base_admit_exactly_one() {
+        let (tmp, store, _c) = setup();
+        put(&tmp, "plan.md", b"base");
+        let store = Arc::new(store);
+        let base = BlobHash::of_blob(b"base");
+        let handles: Vec<_> = (0..8u8)
+            .map(|i| {
+                let (s, b) = (store.clone(), base.clone());
+                std::thread::spawn(move || s.compare_and_write("plan.md", &[i], &b).is_ok())
+            })
+            .collect();
+        let wins = handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .filter(|w| *w)
+            .count();
+        assert_eq!(wins, 1);
+    }
+}
