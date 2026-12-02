@@ -89,3 +89,10 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T14-sec-5 | T14 | docs/proof/s1-dom.txt shows an HTML entity because tags are stripped by regex rather than decoded; cosmetic | security-reviewer | open |
 | T14-sec-6 | T14 | scripts/verify-s1.sh the retry loop stops as soon as the page contains asleep anywhere; per-agent checks follow so no security weight | security-reviewer | open |
 | T14-sec-7 | T14 | scripts/verify-s1.sh killed servers are not waited on; the trap kills them again anyway | security-reviewer | open |
+| T2-code-1 | T2 | crates/monitor-core/src/progress.rs:229 the safe-charset property uses any::<String>() so it rarely reaches the id check; build the row around an arbitrary id cell | code-reviewer | open |
+| T2-code-2 | T2 | crates/monitor-core/src/progress.rs:189 a test counts rows in the live docs/plan/progress.md and will fail on the first legitimate <slice>-fix<n> row; count rows as the shell does or use the fixture test | code-reviewer | open |
+| T2-code-3 | T2 | crates/monitor-core/src/progress.rs:24 trim_matches on pipes and Unicode whitespace splits rows differently from progress-check.sh for a row that starts with two pipes; strip one pipe each side | code-reviewer | open |
+| T2-sec-1 | T2 | crates/monitor-core/src/progress.rs ids have no length cap and rows no count cap; truncate ids to 64 and cap rows near 512 | security-reviewer | open |
+| T2-sec-2 | T2 | crates/monitor-core/src/progress.rs owner_accepted is set by any msg quote substring in an agent-writable file; label it as claimed in the UI | security-reviewer | open |
+| T2-sec-3 | T2 | crates/monitor-server/src/adapters/progress.rs symlink_metadata then open race; open with O_NOFOLLOW and fstat | security-reviewer | open |
+| T2-sec-4 | T2 | crates/monitor-core/src/progress.rs the slice skip is case and whitespace sensitive; cosmetic | security-reviewer | open |
