@@ -27,3 +27,10 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T4-sec-3 | T4 | .github/workflows/ci.yml push trigger has no branch filter so PR branches run CI twice; cost only, consider a concurrency group | security-reviewer | open |
 | T4-sec-4 | T4 | .github/workflows/ci.yml cargo audit has no --deny warnings so unmaintained or yanked crates do not fail the build | security-reviewer | open |
 | T4-sec-5 | T4 | .github/workflows/ci.yml cargo audit fetches the advisory database at run time and it is not pinned; expected for the tool | security-reviewer | open |
+| T5-code-1 | T5 | docs/dev/transcript-shape.md:135 activity rule attributes by file and has a read-time clock fallback; attribute by line agentId and drop the fallback so replay never wakes an agent | code-reviewer | planned in T9 |
+| T5-code-2 | T5 | docs/dev/transcript-shape.md:170 several transcript files need one line buffer and offset per file, or a file id on Chunk; the TranscriptSource port in architecture.md has one offset; replay cap per file | code-reviewer | planned in T11 |
+| T5-code-3 | T5 | crates/monitor-server/tests/fixtures/session.jsonl:12 toolUseResult.newString differs from the Edit input new_string on line 11; make them match | code-reviewer | open |
+| T5-sec-1 | T5 | docs/dev/transcript-shape.md treat agentId as untrusted and validate it before use as a map key; never build a file path from it | security-reviewer | planned in T9 |
+| T5-sec-2 | T5 | docs/dev/transcript-shape.md extend the no-symlink regular-file-only rule to the session directory, subagents directory and each agent file and meta file | security-reviewer | planned in T12 |
+| T5-sec-3 | T5 | docs/dev/transcript-shape.md cap and redact meta agentType and description before display, reduce agentType to a role-name charset, never forward the Agent prompt | security-reviewer | planned in T12 |
+| T5-sec-4 | T5 | docs/dev/transcript-shape.md choose the T9 line-cap value explicitly; too large weakens the DoS limit, too small drops edits | security-reviewer | planned in T9 |
