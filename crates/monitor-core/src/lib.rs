@@ -11,6 +11,7 @@ pub mod highlight;
 pub mod ingest;
 pub mod lane;
 pub mod palette;
+pub mod persona;
 pub mod plan;
 mod progress;
 pub mod redact;
