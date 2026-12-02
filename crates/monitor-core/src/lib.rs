@@ -4,6 +4,7 @@ mod activity;
 pub mod code_view;
 pub mod contrast;
 pub mod diff;
+pub mod editor;
 mod event;
 pub mod gate;
 pub mod highlight;
