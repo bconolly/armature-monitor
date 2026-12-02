@@ -125,3 +125,8 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T18-sec-1 | T18 | crates/monitor-core/src/diff.rs whole_replace has no row cap beyond the input caps; bound the emitted rows | security-reviewer | open |
 | T18-sec-2 | T18 | crates/monitor-core/src/diff.rs add a test that the caller redacts before diffing when it lands; planned for T20 review | security-reviewer | open |
 | T18-sec-3 | T18 | crates/monitor-core/src/diff.rs Cursor counters should use saturating_add | security-reviewer | open |
+| T19-code-1 | T19 | crates/monitor-core/src/palette.rs:15 CODE_BG is 111111 but the approved mockup panel is 162431 and the keyword colour differs; align with web/tokens.css | code-reviewer | open |
+| T19-code-2 | T19 | crates/monitor-core/src/highlight.rs:35 a Rust lifetime pair on one line such as fn f<'a>(x: &'a str) is coloured as a string; accept only char literal forms | code-reviewer | open |
+| T19-code-3 | T19 | crates/monitor-core/src/highlight.rs:44 a hash anywhere starts a comment so r#"x"# and this.#x miscolour the line; only at line start or after whitespace | code-reviewer | open |
+| T19-sec-1 | T19 | crates/monitor-core/src/highlight.rs next_token and string_len are quadratic on lines with many unpaired single quotes; bounded by the 16 KiB field cap | security-reviewer | open |
+| T19-sec-2 | T19 | crates/monitor-core/src/highlight.rs apply the highlighter after redact and truncation and set spans with textContent when wired in T20 | security-reviewer | open |
