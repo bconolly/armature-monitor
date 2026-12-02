@@ -186,7 +186,14 @@ fn url_userinfo(c: &[char], i: usize) -> Option<(usize, usize)> {
     });
     let run = &c[start..start + n];
     let (colon, at) = match run.iter().rposition(|&ch| ch == '@') {
-        Some(at) => (run[..at].iter().position(|&ch| ch == ':')?, at),
+        Some(at) => {
+            let colon = run[..at].iter().position(|&ch| ch == ':')?;
+            // The run stopped on a path delimiter, so a raw `@` further on may
+            // still belong to the password (`p@ss/word@host`).
+            let stopped = matches!(c.get(start + n), Some('/' | '?' | '#' | '\\'));
+            let wide = if stopped { last_at(c, start) } else { None };
+            (colon, wide.filter(|&w| w > at).unwrap_or(at))
+        }
         None => wide_userinfo(c, start, n)?,
     };
     let (keep_end, end) = (start + colon + 1, start + at);
@@ -202,29 +209,41 @@ fn url_userinfo(c: &[char], i: usize) -> Option<(usize, usize)> {
 /// How far past the delimiters a password is looked for.
 const URL_WIDE_CAP: usize = 256;
 
+fn is_token_end(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '"' | '\'' | '<' | '>')
+}
+
+/// Length of the token from `start` to whitespace, a quote or an angle
+/// bracket, looking at most `URL_WIDE_CAP` chars.
+fn token_window(c: &[char], start: usize) -> usize {
+    run_len(&c[..(start + URL_WIDE_CAP).min(c.len())], start, |ch| {
+        !is_token_end(ch)
+    })
+}
+
+/// Offset from `start` of the last `@` in the token window.
+fn last_at(c: &[char], start: usize) -> Option<usize> {
+    let wide = token_window(c, start);
+    c[start..start + wide].iter().rposition(|&ch| ch == '@')
+}
+
 /// A raw `/`, `?`, `#` or `\` in a password ends the run early. When the run
-/// holds a `:` that is not a port (`host:8080`), look on, to whitespace, a
-/// quote or an angle bracket, for the last `@`. Returns `(colon, at)` as
-/// offsets from `start`.
+/// holds a `:`, look on, to whitespace, a quote or an angle bracket, for the
+/// last `@`. Returns `(colon, at)` as offsets from `start`.
 fn wide_userinfo(c: &[char], start: usize, run: usize) -> Option<(usize, usize)> {
-    let is_end = |ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '<' | '>');
     let colon = c[start..start + run].iter().position(|&ch| ch == ':')?;
-    let after = &c[start + colon + 1..start + run];
-    let wide = run_len(&c[..(start + URL_WIDE_CAP).min(c.len())], start, |ch| {
-        !is_end(ch)
-    });
-    if let Some(at) = c[start..start + wide].iter().rposition(|&ch| ch == '@') {
+    if let Some(at) = last_at(c, start) {
         return (at > colon).then_some((colon, at));
     }
-    // Digits with no `@` anywhere in the token are a port (`host:8080/path`).
-    // With an `@` they are a password; that over-redacts `host:8080/a@b`.
-    if !after.is_empty() && after.iter().all(char::is_ascii_digit) {
-        return None;
-    }
     // No `@` in a window that the cap cut short: fail closed to the real end
-    // of the token. It is consumed by the match, so the scan stays linear.
-    let cut = wide == URL_WIDE_CAP && c.get(start + wide).is_some_and(|&ch| !is_end(ch));
-    cut.then(|| (colon, run_len(c, start, |ch| !is_end(ch))))
+    // of the token, port or not. The match consumes it, so the scan stays
+    // linear.
+    let wide = token_window(c, start);
+    if wide == URL_WIDE_CAP && c.get(start + wide).is_some_and(|&ch| !is_token_end(ch)) {
+        return Some((colon, run_len(c, start, |ch| !is_token_end(ch))));
+    }
+    // Neither an `@` nor a cut window: `host:8080/path`, a port, not userinfo.
+    None
 }
 
 /// `password|passwd|secret|token|api_key|apikey` (also as part of a longer
@@ -264,21 +283,64 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
         j += 1; // `==`, `:=`, `=>`
     }
     j += run_len(c, j, |ch| ch == ' ' || ch == '\t');
-    match c.get(j)? {
-        '\n' | '\r' => next_line_value(c, j, key_indent(c, i)),
-        '|' | '>' => block_scalar(c, j, key_indent(c, i)).or_else(|| value_end(c, j, false)),
-        _ => value_end(c, j, false),
+    if matches!(c.get(j)?, '\n' | '\r') {
+        return next_line_value(c, j, key_indent(c, i));
+    }
+    let ki = key_indent(c, i);
+    let indicator = skip_tags(c, j);
+    if matches!(c.get(indicator), Some('|' | '>')) {
+        if let Some((_, end)) = block_scalar(c, indicator, ki) {
+            return Some((j, end));
+        }
+    }
+    let (keep, end) = value_end(c, j, false)?;
+    Some(continue_value(c, j, (keep, end), ki))
+}
+
+/// Skips up to four YAML tags (`!!str`) or anchors (`&a`) and the blanks
+/// after them; returns the index of what follows.
+fn skip_tags(c: &[char], mut j: usize) -> usize {
+    for _ in 0..4 {
+        if !matches!(c.get(j), Some('!' | '&')) {
+            break;
+        }
+        j += run_len(c, j, |ch| !ch.is_whitespace());
+        j += run_len(c, j, is_blank_char);
+    }
+    j
+}
+
+/// A value that starts on the key line may go on over deeper lines: a plain
+/// scalar that reaches the end of its line, or a quote left open. Those lines
+/// are folded into the match, which then starts at the value, `j`.
+fn continue_value(c: &[char], j: usize, m: (usize, usize), key_indent: usize) -> (usize, usize) {
+    let (keep, end) = m;
+    let at_eol = matches!(c.get(end), Some('\n' | '\r'));
+    let open_quote =
+        matches!(c.get(j), Some('"' | '\'')) && (end == j + 1 || c.get(end - 1) != c.get(j));
+    let quoted = matches!(c.get(j), Some('"' | '\''));
+    if !at_eol || (quoted && !open_quote) {
+        return m;
+    }
+    let Some(next) = next_line_start(c, end) else {
+        return m;
+    };
+    let run_end = indented_run_end(c, next, key_indent + 1, end);
+    if run_end > end {
+        (j, extend_over_pem(c, j, run_end))
+    } else {
+        (keep, end)
     }
 }
 
-/// Indent of the line holding the key at `i`, with lines split on `\n` as
+/// Indent of the line holding the key at `i`, with lines split as
 /// `next_line_start` does. A line start not found within a short look-back
 /// counts as 0, which redacts more.
 fn key_indent(c: &[char], i: usize) -> usize {
     let from = i.saturating_sub(IDENT_SCAN_CAP * 4);
     let start = c[from..i]
         .iter()
-        .rposition(|&ch| ch == '\n')
+        .rposition(|&ch| ch == '\n' || ch == '\r')
         .map_or(if from == 0 { 0 } else { i }, |p| from + p + 1);
     run_len(c, start, is_blank_char).min(i - start)
 }
@@ -288,10 +350,14 @@ fn is_blank_char(ch: char) -> bool {
 }
 
 /// Index of the first char of the line after the one that ends at `eol`
-/// (`\n` or `\r\n`), or `None` at the end of the input.
+/// (`\n`, `\r\n` or a lone `\r`), or `None` at the end of the input.
 fn next_line_start(c: &[char], eol: usize) -> Option<usize> {
-    let k = eol + usize::from(c.get(eol) == Some(&'\r'));
-    (c.get(k) == Some(&'\n')).then_some(k + 1)
+    match c.get(eol)? {
+        '\n' => Some(eol + 1),
+        // A lone CR is a line break too; not seeing it would leave the value.
+        '\r' => Some(eol + 1 + usize::from(c.get(eol + 1) == Some(&'\n'))),
+        _ => None,
+    }
 }
 
 /// End of the last non-blank line, from `line` on, up to the first non-blank
@@ -370,14 +436,7 @@ fn block_scalar(c: &[char], j: usize, key_indent: usize) -> Option<(usize, usize
 /// YAML puts a long value on the line after its key, indented under it. An
 /// unindented next line is a sibling key or a list item, not a value.
 fn next_line_value(c: &[char], nl: usize, key_indent: usize) -> Option<(usize, usize)> {
-    let mut k = nl;
-    if c.get(k) == Some(&'\r') {
-        k += 1;
-    }
-    if c.get(k) != Some(&'\n') {
-        return None;
-    }
-    k += 1;
+    let k = next_line_start(c, nl)?;
     let indent = run_len(c, k, |ch| ch == ' ' || ch == '\t');
     if indent == 0 {
         return None;

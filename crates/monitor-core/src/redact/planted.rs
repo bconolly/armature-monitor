@@ -307,11 +307,10 @@ fn yaml_value_on_the_key_line_continues_on_deeper_lines() {
         redact("token: [REDACTED]\n  leaked\nz"),
         "token: [REDACTED]\nz"
     );
-    // A terminated quote, or a value that ends before the line does, is whole.
-    assert_eq!(
-        redact("token: \"abc\"\n  other: 1"),
-        "token: [REDACTED]\n  other: 1"
-    );
+    // A value that ends before its line does is whole. A terminated quote is
+    // too on the first pass, but the marker it leaves then reaches the end of
+    // the line, so the second pass folds the deeper line in: accepted.
+    assert_eq!(redact("token: \"abc\"\n  other: 1"), "token: [REDACTED]");
     assert_eq!(redact("token: abc,\n  x"), "token: [REDACTED],\n  x");
     assert_eq!(redact("token = abc\nnext"), "token = [REDACTED]\nnext");
     let once = redact(&t);
@@ -375,8 +374,9 @@ fn yaml_block_scalar_is_redacted_to_its_last_indented_line() {
     assert_eq!(to_end, "password: [REDACTED]");
     // An empty block scalar has nothing to hide, and a bare `|` is not a value.
     assert_eq!(redact("token: |\nnext: 1"), "token: [REDACTED]\nnext: 1");
-    // Only an indicator, not a word that starts with one.
-    assert_eq!(redact("token: |x\n  more"), "token: [REDACTED]\n  more");
+    // Not an indicator but a plain value that reaches the end of its line, so
+    // the deeper line is its continuation.
+    assert_eq!(redact("token: |x\n  more"), "token: [REDACTED]");
 }
 
 #[test]

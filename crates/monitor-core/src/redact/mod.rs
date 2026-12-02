@@ -10,8 +10,14 @@
 //! - Known limits, NOT covered by `redact` yet: JWTs, Stripe and Slack
 //!   tokens, `Authorization: Basic ...` and `x-api-key` headers, PuTTY `.ppk`
 //!   key files, and a bare `auth` key (it would also take `author:`).
-//!   A URL tail of digits followed by `@` in the same token is read as a
-//!   password, so `https://host:8080/a@b` is redacted (accepted over-redaction).
+//!   Accepted over-redaction (fail closed): a URL tail of digits followed by
+//!   `@` in the same token is read as a password (`https://host:8080/a@b`);
+//!   with a `:` before the first `/`, a token that outruns 256 chars with no
+//!   `@` is redacted from the colon to its end; a password followed by `@`
+//!   and a path takes the last `@` (`https://u:p@host/@me` loses the host);
+//!   a YAML value that starts on the key line and reaches its line end takes
+//!   every deeper line after it (so a terminated quote does too, on the
+//!   second pass).
 
 #[cfg(test)]
 mod planted;
