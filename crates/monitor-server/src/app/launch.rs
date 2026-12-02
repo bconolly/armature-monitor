@@ -1,4 +1,5 @@
-//! Per-run browser token and single-use launch code.
+//! Per-run browser token and single-use launch code (application layer: the
+//! HTTP layer only asks it to redeem).
 
 use std::fmt;
 use std::sync::Mutex;
@@ -8,14 +9,6 @@ use subtle::ConstantTimeEq;
 use crate::ports::{Entropy, EntropyError};
 
 const SECRET_BYTES: usize = 32;
-
-pub struct OsEntropy;
-
-impl Entropy for OsEntropy {
-    fn fill(&mut self, buf: &mut [u8]) -> Result<(), EntropyError> {
-        getrandom::fill(buf).map_err(|_| EntropyError)
-    }
-}
 
 /// Holds the browser token and the launch code that hands it out once.
 /// `Debug` is written by hand so neither secret can reach a log.
@@ -49,6 +42,11 @@ impl Launch {
             .map(|c| format!("http://127.0.0.1:{port}/?launch={c}"))
     }
 
+    /// True once the code has been redeemed.
+    pub fn is_burned(&self) -> bool {
+        self.lock().is_none()
+    }
+
     /// Returns the token if `presented` is the launch code, and burns the code.
     /// A wrong guess does not burn it. The check and the burn share one lock,
     /// so concurrent callers cannot both succeed.
@@ -80,6 +78,7 @@ fn random_hex(entropy: &mut dyn Entropy) -> Result<String, EntropyError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::entropy::OsEntropy;
     use proptest::prelude::*;
     use std::sync::Arc;
 
