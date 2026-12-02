@@ -36,7 +36,7 @@ Contradiction to note: `sessionId` inside a file does not always equal the file 
 
 ## Line framing
 
-JSON Lines: one JSON object per `\n`. Timestamps are ISO 8601 UTC with milliseconds and `Z`, for example `2026-01-01T10:00:00.000Z`. Line sizes: p99 about 20 to 46 KB, maximum seen about 240 KB (large tool results and request records). The per-field 16 KiB cap and the line cap in T9 must therefore drop or skip an over-long line without breaking sync on the next `\n`. A file can end mid-line while being written, so the tail adapter must only consume complete lines.
+JSON Lines: one JSON object per `\n`. Timestamps are ISO 8601 UTC with milliseconds and `Z`, for example `2026-01-01T10:00:00.000Z`. Line sizes: p99 about 20 to 46 KB, maximum seen about 240 KB (large tool results and request records). The per-field 16 KiB cap and the line cap in T9 must therefore drop or skip an over-long line without breaking sync on the next `\n`. T9 sets the line cap at 512 KiB (`MAX_LINE_BYTES`): about twice the largest line seen, so no observed edit is dropped, while the buffer stays under half a MiB; a longer line is skipped to its next `\n` and counted. A file can end mid-line while being written, so the tail adapter must only consume complete lines.
 
 Not every line has a `timestamp`. Of one session's lines, 1284 of 3427 had none (types listed below). Timestamps across lines are **not** monotonic. Use the largest seen timestamp for recency, not the last line's.
 
@@ -132,7 +132,7 @@ The subagent file lines carry no role name. Use `agent-<agentId>.meta.json`:
 
 There is no explicit "idle" record. Derive it (T8):
 
-- Activity for an agent is any `assistant` or `user` line attributed to it that has a `timestamp`: main file lines go to "main", subagent file lines go to the agent named by that file's meta. Use the line's `timestamp` when present, otherwise the time the monitor read the line.
+- Activity for an agent is any `assistant` or `user` line that has a valid `timestamp`, attributed by the line's own `agentId` (absent means "main"), never by which file it was read from. The name comes from `meta.json` `agentType` or, failing that, from the `Agent` spawn the main file records (`tool_use` id linked to `toolUseResult.agentId`); an unlinked id is the generic "subagent". A line with no valid timestamp gives no activity, and there is no read-time clock fallback, so replaying history can never wake an agent. `agentId` is untrusted: it is accepted only as 1 to 64 characters of `[A-Za-z0-9_-]`, used only as a map key, and never to build a path (T9).
 - Working or Reviewing while `now - last_activity <= active window`; otherwise Asleep. A tick never wakes an agent.
 - Turn end hints, optional: an `assistant` line with `stop_reason = "end_turn"` ends a main turn. A subagent ends by calling the `SubagentHandback` tool (it appeared in 38 calls across 33 subagent files; 32 of the 33 files end on its tool result), and the last line is then the matching `tool_result`. `meta.finished = true` is written when it completes, and `stoppedByUser = true` when stopped. These may mark the agent Asleep early, but silence alone must always end in Asleep because a killed run writes none of them.
 - Replaying history on start must not leave an agent Working: judge by timestamps against the clock, never by line order.
