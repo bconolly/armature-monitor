@@ -104,6 +104,30 @@ fn url_without_password_is_left_alone() {
 }
 
 #[test]
+fn url_password_with_a_path_delimiter_is_redacted() {
+    for sep in ["/", "?", "#", "\\"] {
+        let t = format!("go https://user:pa{sep}{RUN}@host.invalid/x now");
+        let out = redact(&t);
+        assert_eq!(
+            out, "go https://user:[REDACTED]@host.invalid/x now",
+            "{sep}"
+        );
+        assert_eq!(redact(&out), out);
+    }
+    // A port is not a password, and neither is a path that merely has an `@`.
+    for t in [
+        "https://example.com:8080/a@b",
+        "https://example.com:8080/a?b=c@d",
+        "http://localhost:3000/ and a@b.c",
+    ] {
+        assert_eq!(redact(t), t);
+    }
+    // The extended scan stops at whitespace, quotes and angle brackets.
+    let t = "https://user:pa/x and then@host";
+    assert_eq!(redact(t), t);
+}
+
+#[test]
 fn yaml_value_on_the_next_line_is_redacted() {
     assert_eq!(redact(&yaml()), "token:\n  [REDACTED]");
     assert_eq!(
