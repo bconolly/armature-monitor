@@ -340,6 +340,42 @@ fn yaml_quote_that_may_be_open_folds_the_next_line_in() {
 }
 
 #[test]
+fn a_token_that_fills_the_url_window_exactly_is_not_cut() {
+    let exact = format!("https://user:/{} end", "a".repeat(256 - "user:/".len()));
+    assert_eq!(redact(&exact), exact);
+    let over = format!("https://user:/{} end", "a".repeat(256 - "user:/".len() + 1));
+    assert!(redact(&over).contains("[REDACTED]"));
+}
+
+#[test]
+fn yaml_key_line_value_keeps_its_trailing_blanks_when_nothing_continues() {
+    assert_eq!(
+        redact("token: abc   \nnext: 1"),
+        "token: [REDACTED]   \nnext: 1"
+    );
+    assert_eq!(
+        redact("token: abc # c\nnext: 1"),
+        "token: [REDACTED] # c\nnext: 1"
+    );
+}
+
+#[test]
+fn yaml_key_indent_is_found_far_back_and_at_the_start_of_the_input() {
+    // Sibling at indent 3 is shallower than the key's value base (5): it is
+    // not part of the value, whatever the length of the key line.
+    let at_start = "    token:\n      abc\n   x\nnext";
+    assert_eq!(redact(at_start), "    token:\n      [REDACTED]\n   x\nnext");
+    let far = format!("\n    {} token:\n      abc\n   x\nnext", "a".repeat(100));
+    assert_eq!(
+        redact(&far),
+        format!(
+            "\n    {} token:\n      [REDACTED]\n   x\nnext",
+            "a".repeat(100)
+        )
+    );
+}
+
+#[test]
 fn yaml_value_on_the_next_line_is_redacted() {
     assert_eq!(redact(&yaml()), "token:\n  [REDACTED]");
     assert_eq!(
