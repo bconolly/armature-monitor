@@ -25,16 +25,24 @@ pub fn redact(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < chars.len() {
-        if let Some((keep_end, end)) = match_at(&chars, i) {
+        // Boundaries are judged on what was emitted, so a second pass sees the
+        // same boundaries as the first.
+        let prev = out.chars().next_back();
+        if let Some((keep_end, end)) = match_at(&chars, i, prev) {
             out.extend(&chars[i..keep_end]);
-            out.push_str(MARK);
+            if end > keep_end {
+                out.push_str(MARK);
+            }
             i = end;
         } else {
             out.push(chars[i]);
             i += 1;
         }
     }
-    if out.len() > MAX_BYTES {
+    // Already-truncated output passes through unchanged so redaction is
+    // idempotent; the bound `MAX_BYTES + TRUNC.len()` still holds.
+    let already_cut = out.len() <= MAX_BYTES + TRUNC.len() && out.ends_with(TRUNC);
+    if out.len() > MAX_BYTES && !already_cut {
         let mut cut = MAX_BYTES;
         while !out.is_char_boundary(cut) {
             cut -= 1;
@@ -46,9 +54,10 @@ pub fn redact(text: &str) -> String {
 }
 
 /// Returns `(keep_end, end)`: `c[i..keep_end]` is kept verbatim and
-/// `c[keep_end..end]` is replaced. `end > keep_end` always.
-fn match_at(c: &[char], i: usize) -> Option<(usize, usize)> {
-    let boundary = i == 0 || !c[i - 1].is_alphanumeric();
+/// `c[keep_end..end]` is replaced. `end > i` always. `end == keep_end` means
+/// the value was already our marker: the whole match is kept as is.
+fn match_at(c: &[char], i: usize, prev: Option<char>) -> Option<(usize, usize)> {
+    let boundary = !prev.is_some_and(char::is_alphanumeric);
     if boundary {
         if let Some(end) = token_shape(c, i)
             .or_else(|| bearer(c, i))
@@ -166,6 +175,13 @@ fn grouped(c: &[char], i: usize, sizes: &[usize]) -> Option<usize> {
     Some(k)
 }
 
+/// Length of a run of value characters up to whitespace or a closing delimiter.
+fn bare_run(c: &[char], from: usize) -> usize {
+    run_len(c, from, |ch| {
+        !ch.is_whitespace() && !matches!(ch, ',' | ';' | ')' | '}' | ']' | '"' | '\'')
+    })
+}
+
 /// `password|passwd|secret|token|api_key|apikey` (also as part of a longer
 /// identifier, e.g. `DB_PASSWORD`) followed by `=` or `:`. Keeps the key and
 /// separator, redacts the value.
@@ -193,7 +209,7 @@ fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     j += run_len(c, j, |ch| ch == ' ' || ch == '\t');
     let keep_end = j;
     let first = *c.get(j)?;
-    let end = if first == '\\' && c.get(j + 1) == Some(&'"') {
+    let quoted_end = if first == '\\' && c.get(j + 1) == Some(&'"') {
         // Escaped JSON string value: \"x\". The terminator is `\"` with
         // exactly one backslash; a longer run (`\\\"`) is an escaped quote
         // inside the value. Runs of backslashes are skipped whole.
@@ -223,10 +239,22 @@ fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
         }
         .min(c.len())
     } else {
-        j + run_len(c, j, |ch| {
-            !ch.is_whitespace() && !matches!(ch, ',' | ';' | ')' | '}' | ']' | '"' | '\'')
-        })
+        // Skip our own marker whole (its `]` would otherwise end the value),
+        // so redacting twice gives the same text.
+        let mark_len = if starts_with(c, j, MARK) {
+            MARK.len()
+        } else {
+            0
+        };
+        let end = j + mark_len + bare_run(c, j + mark_len);
+        if mark_len > 0 && end == j + mark_len {
+            return Some((end, end));
+        }
+        return (end > j).then_some((keep_end, end));
     };
+    // Text glued to a closing quote is part of the value, so a second pass
+    // over the marker sees nothing new.
+    let end = quoted_end + bare_run(c, quoted_end);
     (end > keep_end).then_some((keep_end, end))
 }
 
@@ -544,5 +572,91 @@ mod tests {
         // unterminated: no panic
         let _ = redact(r#"\"password\":\"abc\"#);
         let _ = redact("\\\"password\\\":\\\"é\\\\");
+    }
+
+    #[test]
+    fn redacting_twice_equals_once() {
+        let keyed = redact("passwordsk-1234567890=:");
+        assert_eq!(redact(&keyed), keyed);
+        let glued = redact("1234567890Bearer abcdefghijklmnopqrstuvwxyz");
+        assert_eq!(redact(&glued), glued);
+        let once = redact("password:A");
+        assert_eq!(once, "password:[REDACTED]");
+        assert_eq!(redact(&once), once);
+        // a value glued to our marker is still redacted
+        assert!(!redact("password:[REDACTED]hunter2").contains("hunter2"));
+        let t = format!("{}{}", "a".repeat(16_374), "a\u{b}\0𐀀𐀀");
+        let cut = redact(&t);
+        assert_eq!(redact(&cut), cut);
+    }
+
+    mod props {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// Mixes arbitrary text with fragments that exercise every matcher.
+        fn spicy() -> impl Strategy<Value = String> {
+            let frag = prop::sample::select(vec![
+                "password",
+                "token",
+                "secret",
+                "api_key",
+                "=",
+                ":",
+                "\\\"",
+                "\"",
+                "'",
+                "\\",
+                "Bearer ",
+                "sk-",
+                "ghp_",
+                "AKIA",
+                "1234567890",
+                "1234 56789 0",
+                " ",
+                "\n",
+                "é",
+                "😀",
+                "[REDACTED]",
+                "…[truncated]",
+            ]);
+            prop::collection::vec(prop_oneof![frag.prop_map(String::from), ".{0,12}"], 0..60)
+                .prop_map(|v| v.concat())
+        }
+
+        proptest! {
+            #[test]
+            fn never_panics(s in prop_oneof![any::<String>(), spicy()]) {
+                let _ = redact(&s);
+            }
+
+            #[test]
+            fn idempotent(s in prop_oneof![any::<String>(), spicy()]) {
+                let once = redact(&s);
+                prop_assert_eq!(redact(&once), once);
+            }
+
+            #[test]
+            fn idempotent_around_cap(pad in 16_370usize..16_400, tail in ".{0,40}", ch in prop::sample::select(vec!["a", "é", "😀"])) {
+                let s = format!("{}{tail}", ch.repeat(pad));
+                let once = redact(&s);
+                prop_assert_eq!(redact(&once), once);
+            }
+
+            #[test]
+            fn length_at_most_cap_plus_suffix(s in prop_oneof![any::<String>(), spicy(), ".{16000,17000}"]) {
+                prop_assert!(redact(&s).len() <= MAX_BYTES + TRUNC.len());
+            }
+
+            #[test]
+            fn ordinary_code_unchanged(words in prop::collection::vec(
+                prop::sample::select(vec![
+                    "fn", "let", "mut", "x", "a_b", "u32", "{", "}", "(", ")", "=", "+", ";",
+                    "//", "->", "1", "42", "123", "\n", "    ", "\"build\"", "café",
+                ]), 0..120)) {
+                let code = words.join(" ");
+                prop_assert_eq!(redact(&code), code);
+            }
+        }
     }
 }

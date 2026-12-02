@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 39f214034034f643ab57f1fdc26cb6b6ac90ccda5d358de372c97cc89bb11951 # shrinks to s = "password:A"
+cc 38263aa746bbd43bff369515d9b523b640fb205ec8d203242954f9a00ae1c729 # shrinks to pad = 16374, tail = "a\u{b}\0𐀀𐀀", ch = "a"
+cc 6932a8be144047f30e66f331e09f4b04ec2d0cc76d814cc51660758b40114ce7 # shrinks to s = "password:''\\"
+cc ffd3a14e551bf7dd366a6c9ebc00a5ce9bea68943f628d53022064bce686d942 # shrinks to s = "1234567890Bearer api_keyAAa1234567890"
+cc 0148a35e94dccc495bb2e30c7137068e7b2edcf42bcc17d4958a35e084739bb8 # shrinks to s = "passwordsk-1234567890=:"
