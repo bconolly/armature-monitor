@@ -6,6 +6,7 @@
 pub mod code;
 pub mod editor;
 pub mod gate;
+pub mod gpu;
 pub mod lane;
 pub mod net;
 pub mod roster;
@@ -120,12 +121,18 @@ mod tests {
             concat!("outer", "_html"),
             concat!("insert_adjacent", "_html"),
         ];
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            let text = std::fs::read_to_string(&path).unwrap();
-            for b in banned {
-                assert!(!text.contains(b), "{} uses {b}", path.display());
+        let mut pending = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                for b in banned {
+                    assert!(!text.contains(b), "{} uses {b}", path.display());
+                }
             }
         }
     }
