@@ -8,8 +8,10 @@ use std::time::{Duration, Instant};
 
 use monitor_core::TaskRow;
 
+use crate::adapters::audit::StreamAudit;
 use crate::adapters::clock::SystemClock;
 use crate::adapters::entropy::OsEntropy;
+use crate::adapters::plan_store::FsPlanStore;
 use crate::adapters::progress::ProgressWatch;
 use crate::adapters::session::{Discovery, FsLocator};
 use crate::adapters::tail::{run_with, Follower};
@@ -19,7 +21,7 @@ use crate::app::plan::spawn_plan_feed;
 use crate::app::state::{spawn_state, spawn_ticker};
 use crate::cli::Cli;
 use crate::http::static_files::Diag;
-use crate::ports::{BrowserOpener, SessionLocator};
+use crate::ports::{BrowserOpener, PlanStore, SessionLocator};
 
 const RESCAN_EVERY: Duration = Duration::from_secs(1);
 const PLAN_POLL: Duration = Duration::from_millis(250);
@@ -80,6 +82,11 @@ pub async fn start(
         .map_err(|e| format!("cannot listen on port {}: {}", cli.port, e.kind()))?;
     let addr = listener.local_addr().map_err(|e| e.kind().to_string())?;
 
+    // Without `docs/plan` the docs routes answer 404; the monitor still runs.
+    let plan: Option<Arc<dyn PlanStore>> =
+        FsPlanStore::new(&project, Arc::new(StreamAudit::new(diag.clone())))
+            .ok()
+            .map(|s| Arc::new(s) as Arc<dyn PlanStore>);
     let state = spawn_state(cli.active_window_secs.saturating_mul(1000));
     spawn_ticker(state.clone(), Arc::new(SystemClock), Duration::from_secs(1));
     spawn_plan_feed(
@@ -102,7 +109,7 @@ pub async fn start(
     let url = launch
         .launch_url(addr.port())
         .ok_or_else(|| "launch code unavailable".to_string())?;
-    let app = crate::http::app(launch, addr.port(), state, diag.clone());
+    let app = crate::http::app(launch, addr.port(), state, diag.clone(), plan);
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -237,6 +244,61 @@ mod tests {
         // Nothing but the launch line was written, and the token appears nowhere.
         let logged = diag_text(&diag);
         assert!(!logged.contains(&token) && !out.contains(&token));
+    }
+
+    #[tokio::test]
+    async fn a_saved_document_is_audited_without_its_content() {
+        use crate::http::testing::request;
+        let rig = rig(false);
+        let (addr, out, diag) = boot(&rig, &Recorder::default()).await;
+        let host = format!("127.0.0.1:{}", addr.port());
+        let page = get_raw(addr, &host, &format!("/?launch={}", code_of(&out))).await;
+        let token = page_token(&page.body).to_string();
+        let origin = format!("http://{host}");
+        let h = [
+            ("x-monitor-token", token.as_str()),
+            ("origin", origin.as_str()),
+        ];
+        let doc = request(addr, "GET", "/api/docs/plan.md", &host, &h, b"").await;
+        let hash = serde_json::from_str::<serde_json::Value>(&doc.body).unwrap()["hash"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let h = [
+            ("x-monitor-token", token.as_str()),
+            ("origin", origin.as_str()),
+            ("content-type", "application/json"),
+        ];
+        let body = serde_json::json!({"content": "hush-content", "base_hash": hash}).to_string();
+        let put = request(addr, "PUT", "/api/docs/plan.md", &host, &h, body.as_bytes()).await;
+        assert_eq!(put.status, 200, "{}", put.body);
+        let logged = diag_text(&diag);
+        assert!(logged.contains("audit plan-write plan.md"), "{logged}");
+        assert!(!logged.contains("hush-content") && !logged.contains(&token));
+        let on_disk = std::fs::read_to_string(rig.cli.project.join("docs/plan/plan.md")).unwrap();
+        assert_eq!(on_disk, "hush-content");
+    }
+
+    #[tokio::test]
+    async fn a_project_without_docs_plan_serves_404_on_the_docs_routes() {
+        use crate::http::testing::request;
+        let rig = rig(false);
+        std::fs::remove_dir_all(rig.cli.project.join("docs/plan")).unwrap();
+        let (addr, out, _) = boot(&rig, &Recorder::default()).await;
+        let host = format!("127.0.0.1:{}", addr.port());
+        let page = get_raw(addr, &host, &format!("/?launch={}", code_of(&out))).await;
+        let token = page_token(&page.body).to_string();
+        let origin = format!("http://{host}");
+        let h = [
+            ("x-monitor-token", token.as_str()),
+            ("origin", origin.as_str()),
+        ];
+        assert_eq!(
+            request(addr, "GET", "/api/docs", &host, &h, b"")
+                .await
+                .status,
+            404
+        );
     }
 
     #[tokio::test]
