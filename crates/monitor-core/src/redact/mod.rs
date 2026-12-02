@@ -10,8 +10,8 @@
 //! - Known limits, NOT covered by `redact` yet: JWTs, Stripe and Slack
 //!   tokens, `Authorization: Basic ...` and `x-api-key` headers, PuTTY `.ppk`
 //!   key files, and a bare `auth` key (it would also take `author:`).
-//!   A URL password with a raw `/` is taken only when the userinfo does not
-//!   look like `host.name:port`; `john.smith:123/x@host` is read as a port.
+//!   A URL tail of digits followed by `@` in the same token is read as a
+//!   password, so `https://host:8080/a@b` is redacted (accepted over-redaction).
 
 #[cfg(test)]
 mod planted;

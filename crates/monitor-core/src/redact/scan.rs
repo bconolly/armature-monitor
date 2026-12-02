@@ -210,18 +210,16 @@ fn wide_userinfo(c: &[char], start: usize, run: usize) -> Option<(usize, usize)>
     let is_end = |ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '<' | '>');
     let colon = c[start..start + run].iter().position(|&ch| ch == ':')?;
     let after = &c[start + colon + 1..start + run];
-    // A port follows a host name, which has a dot; `user:123/x@host` is not.
-    let port = !after.is_empty()
-        && after.iter().all(char::is_ascii_digit)
-        && c[start..start + colon].contains(&'.');
-    if port {
-        return None;
-    }
     let wide = run_len(&c[..(start + URL_WIDE_CAP).min(c.len())], start, |ch| {
         !is_end(ch)
     });
     if let Some(at) = c[start..start + wide].iter().rposition(|&ch| ch == '@') {
         return (at > colon).then_some((colon, at));
+    }
+    // Digits with no `@` anywhere in the token are a port (`host:8080/path`).
+    // With an `@` they are a password; that over-redacts `host:8080/a@b`.
+    if !after.is_empty() && after.iter().all(char::is_ascii_digit) {
+        return None;
     }
     // No `@` in a window that the cap cut short: fail closed to the real end
     // of the token. It is consumed by the match, so the scan stays linear.
