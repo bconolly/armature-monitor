@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc a492333618a8820092ee4ad8d55e4064097be0d04350fedffa1a99e7fd53eb61 # shrinks to evs = [Edit(Edit { id: "0", path: "a.rs", agent: None, old: "", new: "", ts_ms: 0 })]

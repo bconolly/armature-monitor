@@ -12,7 +12,7 @@ impl Rgb {
 }
 
 /// Background of the code panel; every syntax colour is checked against it.
-pub const CODE_BG: Rgb = Rgb(0x11, 0x11, 0x11);
+pub const CODE_BG: Rgb = Rgb(0x16, 0x24, 0x31);
 
 /// Syntax classes the highlighter emits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -39,10 +39,10 @@ impl TokenKind {
     pub fn colour(self) -> Rgb {
         match self {
             TokenKind::Plain => Rgb(0xee, 0xee, 0xee),
-            TokenKind::Keyword => Rgb(0xff, 0x7b, 0x9c),
-            TokenKind::String => Rgb(0xa5, 0xd6, 0xa7),
-            TokenKind::Comment => Rgb(0x9e, 0x9e, 0x9e),
-            TokenKind::Number => Rgb(0xff, 0xcc, 0x80),
+            TokenKind::Keyword => Rgb(0xc9, 0xa3, 0xff),
+            TokenKind::String => Rgb(0x58, 0xc9, 0xa8),
+            TokenKind::Comment => Rgb(0x8a, 0xa0, 0xb2),
+            TokenKind::Number => Rgb(0xe6, 0xa7, 0x3c),
             TokenKind::Punct => Rgb(0xbd, 0xbd, 0xbd),
         }
     }
