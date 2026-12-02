@@ -1,0 +1,272 @@
+//! A thin Chrome DevTools Protocol client: headless Chrome started from the command
+//! line, spoken to over a websocket. No browser download, no WebDriver, no new crates.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+const WAIT: Duration = Duration::from_secs(15);
+
+/// `CHROME` first, then the usual install locations. `None` means skip.
+fn find_chrome() -> Option<PathBuf> {
+    if let Some(c) = std::env::var_os("CHROME") {
+        return Some(PathBuf::from(c));
+    }
+    [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/usr/bin/google-chrome",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .find(|p| p.exists())
+}
+
+pub struct Browser {
+    child: Child,
+    ws_url: String,
+    _profile: tempfile::TempDir,
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Browser {
+    /// Starts headless Chrome with a throwaway profile and a free debugging port.
+    /// The browser sandbox stays on. `None` when there is no Chrome.
+    pub fn launch() -> Option<Browser> {
+        let chrome = find_chrome()?;
+        let profile = tempfile::tempdir().unwrap();
+        let child = Command::new(chrome)
+            .args([
+                "--headless=new",
+                "--remote-debugging-port=0",
+                "--no-first-run",
+            ])
+            .args(["--no-default-browser-check", "--window-size=1280,900"])
+            .arg(format!("--user-data-dir={}", profile.path().display()))
+            .arg("about:blank")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut b = Browser {
+            child,
+            ws_url: String::new(),
+            _profile: profile,
+        };
+        // Chrome writes the chosen port and the browser websocket path here.
+        let file = b._profile.path().join("DevToolsActivePort");
+        let start = Instant::now();
+        while start.elapsed() < WAIT {
+            if let Ok(s) = std::fs::read_to_string(&file) {
+                let mut lines = s.lines();
+                if let (Some(port), Some(path)) = (lines.next(), lines.next()) {
+                    b.ws_url = format!("ws://127.0.0.1:{port}{path}");
+                    return Some(b);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("Chrome started but did not publish DevToolsActivePort");
+    }
+
+    /// Opens a new tab at `url` and returns it, ready to query.
+    pub async fn open(&self, url: &str) -> Page {
+        let (ws, _) = tokio_tungstenite::connect_async(&self.ws_url)
+            .await
+            .unwrap();
+        let mut page = Page {
+            ws,
+            next_id: 0,
+            session: None,
+            errors: Vec::new(),
+        };
+        let t = page
+            .send("Target.createTarget", json!({"url": "about:blank"}))
+            .await;
+        let target = t["targetId"].as_str().unwrap().to_string();
+        let a = page
+            .send(
+                "Target.attachToTarget",
+                json!({"targetId": target, "flatten": true}),
+            )
+            .await;
+        page.session = Some(a["sessionId"].as_str().unwrap().to_string());
+        for domain in ["Runtime", "Log", "Page"] {
+            page.send(&format!("{domain}.enable"), json!({})).await;
+        }
+        page.send("Page.navigate", json!({"url": url})).await;
+        page
+    }
+}
+
+pub struct Page {
+    ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    next_id: u64,
+    session: Option<String>,
+    errors: Vec<String>,
+}
+
+impl Page {
+    /// Sends one command and returns its result, recording console errors seen meanwhile.
+    async fn send(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        let mut msg = json!({"id": id, "method": method, "params": params});
+        if let Some(s) = &self.session {
+            msg["sessionId"] = json!(s);
+        }
+        self.ws.send(Message::text(msg.to_string())).await.unwrap();
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let m = tokio::time::timeout(left, self.ws.next())
+                .await
+                .unwrap_or_else(|_| panic!("timed out waiting for {method}"))
+                .unwrap()
+                .unwrap();
+            let Message::Text(t) = m else { continue };
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if v["id"] == id {
+                assert!(v.get("error").is_none(), "{method}: {}", v["error"]);
+                return v["result"].clone();
+            }
+            self.note_event(&v);
+        }
+    }
+
+    fn note_event(&mut self, v: &Value) {
+        let p = &v["params"];
+        match v["method"].as_str() {
+            Some("Runtime.exceptionThrown") => {
+                self.errors.push(p["exceptionDetails"]["text"].to_string());
+            }
+            Some("Runtime.consoleAPICalled") if p["type"] == "error" => {
+                self.errors.push(p["args"].to_string());
+            }
+            Some("Log.entryAdded") if p["entry"]["level"] == "error" => {
+                let (text, url) = (&p["entry"]["text"], &p["entry"]["url"]);
+                self.errors.push(format!("{text} {url}"));
+            }
+            _ => {}
+        }
+    }
+
+    /// Evaluates JavaScript in the page and returns its value.
+    pub async fn eval(&mut self, expr: &str) -> Value {
+        let r = self
+            .send(
+                "Runtime.evaluate",
+                json!({"expression": expr, "returnByValue": true, "awaitPromise": true}),
+            )
+            .await;
+        assert!(r.get("exceptionDetails").is_none(), "{expr}: {r}");
+        r["result"]["value"].clone()
+    }
+
+    pub async fn text(&mut self) -> String {
+        self.eval("document.body.innerText")
+            .await
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    }
+
+    pub async fn wait_for_js(&mut self, expr: &str) {
+        let start = Instant::now();
+        while start.elapsed() < WAIT {
+            if self.eval(expr).await == json!(true) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let text = self.text().await;
+        panic!("timed out waiting for `{expr}`; page text:\n{text}");
+    }
+
+    pub async fn wait_for_text(&mut self, needle: &str) {
+        let js = format!("document.body.innerText.includes({})", json!(needle));
+        self.wait_for_js(&js).await;
+    }
+
+    /// (role, name) of every node in the accessibility tree that has a name or a
+    /// meaningful role.
+    pub async fn ax_nodes(&mut self) -> Vec<(String, String)> {
+        let r = self.send("Accessibility.getFullAXTree", json!({})).await;
+        let pick = |n: &Value, k: &str| n[k]["value"].as_str().unwrap_or("").to_string();
+        r["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| (pick(n, "role"), pick(n, "name")))
+            .collect()
+    }
+
+    /// Presses and releases one named key (a `KeyboardEvent.key` value).
+    pub async fn press_key(&mut self, key: &str) {
+        let (code, vk) = match key {
+            "PageDown" => ("PageDown", 34),
+            "PageUp" => ("PageUp", 33),
+            "End" => ("End", 35),
+            "Home" => ("Home", 36),
+            "ArrowDown" => ("ArrowDown", 40),
+            "ArrowUp" => ("ArrowUp", 38),
+            "Tab" => ("Tab", 9),
+            "Enter" => ("Enter", 13),
+            "Escape" => ("Escape", 27),
+            _ => panic!("press_key: add {key} to the table"),
+        };
+        for kind in ["rawKeyDown", "keyUp"] {
+            let p = json!({"type": kind, "key": key, "code": code, "windowsVirtualKeyCode": vk});
+            self.send("Input.dispatchKeyEvent", p).await;
+        }
+    }
+
+    /// Saves a PNG of the viewport to `path`.
+    pub async fn screenshot(&mut self, path: &Path) {
+        let r = self
+            .send("Page.captureScreenshot", json!({"format": "png"}))
+            .await;
+        std::fs::write(path, base64_decode(r["data"].as_str().unwrap())).unwrap();
+    }
+
+    /// Console errors and uncaught exceptions seen so far.
+    pub fn console_errors(&mut self) -> Vec<String> {
+        self.errors.clone()
+    }
+}
+
+fn base64_decode(s: &str) -> Vec<u8> {
+    let (mut out, mut acc, mut bits) = (Vec::new(), 0u32, 0);
+    for c in s.bytes().filter(|c| *c != b'=') {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => panic!("bad base64"),
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    out
+}
