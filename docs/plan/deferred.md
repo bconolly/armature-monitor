@@ -191,7 +191,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T28-sec-4 | T28 | crates/monitor-server/tests/browser_s3.rs the git hash-object cross-check panics when git is missing; skip with a message | security-reviewer | open |
 | T29-code-1 | T29 | docs/dev/webgpu-proof.md:82 ten more crates in Cargo.lock overstates growth since bitflags indexmap and log are already locked; recount when T32 lands | code-reviewer | planned in T32 |
 | T29-code-2 | T29 | docs/dev/webgpu-proof.md:53 the 12 to 40 percent growth range understates the top end which is about 46 percent; correct the figure | code-reviewer | open |
-| T29-sec-1 | T29 | T32 and T33 keep the CSP unchanged with no unsafe-eval and never put agent or transcript text into WGSL; only numbers cross to shaders | security-reviewer | planned in T33 |
+| T29-sec-1 | T29 | T32 and T33 keep the CSP unchanged with no unsafe-eval and never put agent or transcript text into WGSL; only numbers cross to shaders | security-reviewer | fixed in T33 |
 | T29-sec-2 | T29 | T35 harness takes extra Chrome launch flags from a fixed allow-list in test code not from environment input and enable-unsafe-webgpu stays out of user-facing docs | security-reviewer | planned in T35 |
 | T29-sec-3 | T29 | the client must not send or log requestAdapter info vendor and arch | security-reviewer | fixed in T32 |
 | T29-sec-4 | T29 | if T32 adopts wasm-opt or binaryen it needs the dependency check and an SBOM entry | security-reviewer | fixed in T32 |
@@ -201,8 +201,15 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T31-code-1 | T31 | crates/monitor-core/src/scene.rs:238 the property only checks a working crab sits above the shelf not inside the stage; assert the stage bound | code-reviewer | open |
 | T31-sec-1 | T31 | crates/monitor-core/src/scene.rs the totality property checks only left bottom and size; also assert right top and beam endpoints are finite | security-reviewer | open |
 | T31-sec-2 | T31 | the code that builds the agent list for scene layout should cap the agent count at ingest so a runaway transcript cannot drive a large per-frame allocation | security-reviewer | fixed in T32 |
-| T32-code-1 | T32 | crates/monitor-client/src/gpu/mod.rs:48 no test covers the roster state to AgentState mapping in crab_specs; add an example test over working reviewing asleep done | code-reviewer | planned in T33 |
+| T32-code-1 | T32 | crates/monitor-client/src/gpu/mod.rs:48 no test covers the roster state to AgentState mapping in crab_specs; add an example test over working reviewing asleep done | code-reviewer | fixed in T33 |
 | T32-code-2 | T32 | docs/dev/webgpu-proof.md:82 still says ten more crates; correct to 35 lock entries and 14 compiled for wasm32 and fix the growth range from T29-code-2 | code-reviewer | open |
 | T32-code-3 | T32 | crates/monitor-client/src/gpu/device.rs:50 no uncaptured-error or device-lost handler after request_device so a later validation error may panic the wasm module; add handlers that drop errors silently and stop drawing | code-reviewer | open |
 | T32-sec-1 | T32 | crates/monitor-client/Cargo.toml wgpu uses a caret version while sibling wasm crates use exact pins; pin =30.0.2 | security-reviewer | open |
 | T32-sec-2 | T32 | cargo audit was not run by the reviewer so the no new advisory claim is unverified until CI runs it in T44 | security-reviewer | planned in T44 |
+| T33-code-1 | T33 | crates/monitor-client/src/gpu/device.rs:282 a failed request_animation_frame leaves looping true so animation never restarts; reset the flag on failure | code-reviewer | open |
+| T33-code-2 | T33 | crates/monitor-client/src/gpu/anim.rs:353 performance.now is cast to f32 before the modulo so the dash flow steps on a long-running tab; reduce in f64 first | code-reviewer | open |
+| T33-code-3 | T33 | crates/monitor-client/src/gpu/anim.rs:328 animation clocks are keyed by scene index so eviction or reorder lets a crab inherit a neighbour's wake time; key by a stable id | code-reviewer | open |
+| T33-code-4 | T33 | crates/monitor-client/src/gpu/mod.rs:44 the writing rule and its 5 s window live in the client crate and differ from the 30 s active window; move to monitor-core | code-reviewer | open |
+| T33-sec-1 | T33 | crates/monitor-client/src/gpu/device.rs request_frame ignores a request_animation_frame error so the loop can stall and leak its closure; clear looping and take the slot on failure | security-reviewer | open |
+| T33-sec-2 | T33 | crates/monitor-client/src/gpu/anim.rs writing state follows the snapshot clock so a stalled feed leaves the beam flowing and the loop rendering at full rate; stop animating when ticks stop | security-reviewer | open |
+| T33-sec-3 | T33 | crates/monitor-client/proptest-regressions/gpu/beam.txt keep the extreme viewport regression seed committed | security-reviewer | open |
