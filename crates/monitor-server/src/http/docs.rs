@@ -349,4 +349,65 @@ mod tests {
         h.clear();
         assert_eq!(r.plan_on_disk(), b"n");
     }
+
+    #[tokio::test]
+    async fn oversize_body_is_413_and_nothing_is_written() {
+        let r = rig().await;
+        let big = "a".repeat(crate::app::docs::MAX_BODY_BYTES + 1);
+        let res = r
+            .put(
+                "/api/docs/plan.md",
+                &put_body(&big, &BlobHash::of_blob(b"old\n")),
+            )
+            .await;
+        assert_eq!(res.status, 413);
+        assert_eq!(r.plan_on_disk(), b"old\n");
+    }
+
+    #[tokio::test]
+    async fn responses_carry_no_cors_headers_and_options_is_not_answered() {
+        let r = rig().await;
+        let res = r.get("/api/docs").await;
+        assert!(!res.head.to_lowercase().contains("access-control-"));
+        let pre = request(
+            r.addr,
+            "OPTIONS",
+            "/api/docs/plan.md",
+            &r.host,
+            &r.headers(&[]),
+            b"",
+        )
+        .await;
+        assert_eq!(pre.status, 405);
+        assert!(!pre.head.to_lowercase().contains("access-control-"));
+    }
+
+    #[tokio::test]
+    async fn without_a_plan_directory_every_route_is_404() {
+        let l = crate::http::bind_loopback(0).await.unwrap();
+        let addr = l.local_addr().unwrap();
+        serve(l, router(Guard::new(addr.port(), TOKEN), None));
+        let host = format!("127.0.0.1:{}", addr.port());
+        let origin = format!("http://{host}");
+        let h = [("x-monitor-token", TOKEN), ("origin", origin.as_str())];
+        assert_eq!(
+            request(addr, "GET", "/api/docs", &host, &h, b"")
+                .await
+                .status,
+            404
+        );
+        assert_eq!(
+            request(addr, "GET", "/api/docs/plan.md", &host, &h, b"")
+                .await
+                .status,
+            404
+        );
+    }
+
+    #[test]
+    fn a_missing_origin_on_get_is_refused_until_the_owner_rules() {
+        // T10-code-3: the architecture says Origin is exact. Browsers omit it on
+        // same-origin GETs, so this needs a ruling before the editor calls GET.
+        assert_eq!(super::GET_ORIGIN_RULE, OriginRule::Exact);
+    }
 }
