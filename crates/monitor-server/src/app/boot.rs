@@ -16,6 +16,7 @@ use crate::adapters::progress::ProgressWatch;
 use crate::adapters::session::{Discovery, FsLocator};
 use crate::adapters::tail::{run_with, Follower};
 use crate::adapters::watch::FsPlanSource;
+use crate::app::gate::GateService;
 use crate::app::launch::Launch;
 use crate::app::plan::spawn_plan_feed;
 use crate::app::state::{spawn_state, spawn_ticker};
@@ -83,10 +84,20 @@ pub async fn start(
     let addr = listener.local_addr().map_err(|e| e.kind().to_string())?;
 
     // Without `docs/plan` the docs routes answer 404; the monitor still runs.
-    let plan: Option<Arc<dyn PlanStore>> =
-        FsPlanStore::new(&project, Arc::new(StreamAudit::new(diag.clone())))
-            .ok()
-            .map(|s| Arc::new(s) as Arc<dyn PlanStore>);
+    let audit: Arc<StreamAudit> = Arc::new(StreamAudit::new(diag.clone()));
+    let plan: Option<Arc<dyn PlanStore>> = FsPlanStore::new(&project, audit.clone())
+        .ok()
+        .map(|s| Arc::new(s) as Arc<dyn PlanStore>);
+    // The one holder of the approval handle. The state actor and the ingest tasks started below
+    // are given none, so no transcript line can approve.
+    let gate = plan.clone().map(|store| {
+        Arc::new(GateService::new(
+            store,
+            audit,
+            Arc::new(SystemClock),
+            Box::new(OsEntropy),
+        ))
+    });
     let state = spawn_state(cli.active_window_secs.saturating_mul(1000));
     spawn_ticker(state.clone(), Arc::new(SystemClock), Duration::from_secs(1));
     spawn_plan_feed(
@@ -109,7 +120,7 @@ pub async fn start(
     let url = launch
         .launch_url(addr.port())
         .ok_or_else(|| "launch code unavailable".to_string())?;
-    let app = crate::http::app(launch, addr.port(), state, diag.clone(), plan);
+    let app = crate::http::app(launch, addr.port(), state, diag.clone(), plan, gate);
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });

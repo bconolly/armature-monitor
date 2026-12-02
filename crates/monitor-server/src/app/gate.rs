@@ -5,8 +5,6 @@
 //! issued by `dialog` for the exact bytes the owner was shown. Transcript and hook ingest hold
 //! no `GateService`.
 
-#![allow(dead_code)]
-
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 

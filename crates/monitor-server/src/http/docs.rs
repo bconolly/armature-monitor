@@ -41,7 +41,7 @@ pub fn router(guard: Guard, store: Option<Arc<dyn PlanStore>>) -> Router {
         .with_state(Arc::new(DocsState { guard, store }))
 }
 
-const TOKEN_HEADER: &str = "x-monitor-token";
+pub(crate) const TOKEN_HEADER: &str = "x-monitor-token";
 
 impl DocsState {
     fn allowed(&self, headers: &HeaderMap, rule: OriginRule) -> bool {
@@ -66,7 +66,7 @@ async fn run(
     }
 }
 
-fn send(reply: Reply) -> Response {
+pub(crate) fn send(reply: Reply) -> Response {
     let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (
         status,
@@ -98,7 +98,7 @@ async fn read(
 }
 
 /// `application/json`, with or without parameters, in any letter case.
-fn is_json(headers: &HeaderMap) -> bool {
+pub(crate) fn is_json(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())

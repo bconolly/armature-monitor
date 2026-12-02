@@ -1,4 +1,5 @@
 pub mod docs;
+pub mod gate;
 pub mod guard;
 pub mod headers;
 pub mod static_files;
@@ -13,6 +14,7 @@ use axum::Router;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
+use crate::app::gate::GateService;
 use crate::app::launch::Launch;
 use crate::app::state::StateHandle;
 use crate::http::guard::Guard;
@@ -34,10 +36,12 @@ pub fn app(
     state: StateHandle,
     diag: Diag,
     plan: Option<Arc<dyn PlanStore>>,
+    gate: Option<Arc<GateService>>,
 ) -> Router {
     let guard = Guard::new(port, launch.token());
     ws::router(guard, state)
         .merge(docs::router(Guard::new(port, launch.token()), plan))
+        .merge(gate::router(Guard::new(port, launch.token()), gate))
         .merge(static_files::router(launch, port, diag))
         .layer(axum::middleware::map_response(security_headers))
 }
@@ -141,7 +145,7 @@ mod tests {
         let addr = l.local_addr().unwrap();
         let diag: Diag = Arc::new(std::sync::Mutex::new(Vec::new()));
         let state = crate::app::state::spawn_state(30_000);
-        serve(l, app(launch, addr.port(), state, diag, None));
+        serve(l, app(launch, addr.port(), state, diag, None, None));
         let host = format!("127.0.0.1:{}", addr.port());
         for (path, status) in [
             ("/", 200),
