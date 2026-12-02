@@ -1,0 +1,20 @@
+S3 VERIFY (T28): plan gate and editor, headless Chrome against the real binary on a temp project.
+Test file: crates/monitor-server/tests/browser_s3.rs. Screenshots: docs/proof/s3-gate-*.png, s3-editor-conflict.png.
+
+AC-14 no plan.md, no control, no space      gate_runs_from_hidden_through_approval_and_back_to_plan_changed (s3-gate-hidden.png)
+AC-15 Review and approve plan, enabled      same test (s3-gate-review-and-approve.png)
+AC-16 Plan approved dd/mm/yyyy, status text, click opens nothing   same test (s3-gate-approved.png)
+AC-17 Plan changed: re-approve, enabled     same test (s3-gate-plan-changed.png), and
+                                            a_ticked_plan_with_no_marker_or_an_old_one_reads_plan_changed_never_approved
+AC-18 native dialog via showModal, ticked plan read-only, short hash, Cancel and Approve plan   gate_runs_from_... (s3-gate-dialog.png)
+AC-19 no approve request on open, Cancel or Esc; one on the Approve click   gate_runs_from_... (counts /api/gate/approve in the resource timeline: 0, 0, 0, then 1)
+AC-20 approval bound to the dialog hash; plan changed after open is refused, dialog says reopen   approving_a_plan_that_changed_after_the_dialog_opened_is_refused (also a wrong hash burns the nonce, a replay is refused)
+AC-21 closing the dialog returns focus to the gate button   gate_runs_from_... (Cancel and Esc)
+AC-22 only existing allow-listed files are listed, native textarea with a visible label   editor_lists_opens_types_reviews_saves_and_a_saved_approved_plan_needs_re_approval
+AC-23 Review diff with + and - signs before Save; reviewing writes nothing   same test
+AC-24 concurrent write: nothing written, role=alert, text kept, Save disabled until Reload   a_concurrent_write_keeps_the_owners_text_disables_save_and_reload_recovers (s3-editor-conflict.png)
+AC-25 saving an approved plan.md shows Plan changed: re-approve through the gate push   editor_lists_opens_types_... 
+
+Tick then hash: gate_runs_from_... compares marker line 2 with `git hash-object` of the ticked plan.md on disk (test only).
+Crash ordering: a_crash_after_the_plan_write_never_reads_approved. The fault is a linked APPROVED injected while the dialog is open: the ticked plan.md is written, the marker write is refused, the link and its target are untouched, the gate never reads Approved, and with the fault removed it reads Plan changed: re-approve. The store-level fault at every step is covered in app/gate.rs (property test) and monitor-core (T46).
+Console errors: every test asserts the exact list of console errors. A refused request is logged by Chrome as one failed resource, and the tests that refuse a request name it; any other error fails the test.

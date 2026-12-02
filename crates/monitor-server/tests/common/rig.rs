@@ -33,10 +33,23 @@ impl Rig {
     /// As `start`, with a custom active window in seconds and extra subagents
     /// given as (agent id, agent type). Their transcripts are empty until appended to.
     pub fn start_with(active_window_secs: u32, extra: &[(&str, &str)]) -> Rig {
+        Rig::start_inner(active_window_secs, extra, false)
+    }
+
+    /// As `start`, with an empty `docs/plan/` already there. The server decides at boot
+    /// whether the plan documents exist, so a test of the gate or the editor needs this.
+    pub fn start_with_plan_dir() -> Rig {
+        Rig::start_inner(30, &[], true)
+    }
+
+    fn start_inner(active_window_secs: u32, extra: &[(&str, &str)], plan_dir: bool) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let project = root.join("app");
         std::fs::create_dir_all(&project).unwrap();
+        if plan_dir {
+            std::fs::create_dir_all(project.join("docs/plan")).unwrap();
+        }
         let slug: String = project
             .to_string_lossy()
             .chars()

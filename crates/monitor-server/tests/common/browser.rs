@@ -254,6 +254,35 @@ impl Page {
         }
     }
 
+    /// A real (trusted) mouse click at the centre of the first element matching
+    /// `selector`, as a person's click: `element.click()` is not trusted and the page
+    /// ignores it.
+    pub async fn click(&mut self, selector: &str) {
+        let js = format!(
+            "(() => {{ const e = document.querySelector({sel}); e.scrollIntoView({{block: 'center'}}); \
+             const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }})()",
+            sel = json!(selector)
+        );
+        let at = self.eval(&js).await;
+        let (x, y) = (at[0].as_f64().unwrap(), at[1].as_f64().unwrap());
+        for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
+            let p = json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1});
+            self.send("Input.dispatchMouseEvent", p).await;
+        }
+    }
+
+    /// Types `text` into the element matching `selector`, at the end of what it holds,
+    /// as the browser's own text insertion (fires a trusted `input` event).
+    pub async fn type_into(&mut self, selector: &str, text: &str) {
+        let js = format!(
+            "(() => {{ const e = document.querySelector({sel}); e.focus(); \
+             e.setSelectionRange(e.value.length, e.value.length); return true; }})()",
+            sel = json!(selector)
+        );
+        self.eval(&js).await;
+        self.send("Input.insertText", json!({"text": text})).await;
+    }
+
     /// Saves a PNG of the viewport to `path`.
     pub async fn screenshot(&mut self, path: &Path) {
         let r = self
