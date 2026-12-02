@@ -8,7 +8,10 @@
 //! - `path_denied` is lexical only. It does not resolve symlinks or `..`;
 //!   the caller must canonicalise and confine paths first.
 //! - Known limits, NOT covered by `redact` yet: JWTs, Stripe and Slack
-//!   tokens, `Authorization: Basic ...` and `x-api-key` headers.
+//!   tokens, `Authorization: Basic ...` and `x-api-key` headers, PuTTY `.ppk`
+//!   key files, and a bare `auth` key (it would also take `author:`).
+//!   A URL password with a raw `/` is taken only when the userinfo does not
+//!   look like `host.name:port`; `john.smith:123/x@host` is read as a port.
 
 #[cfg(test)]
 mod planted;
@@ -582,7 +585,7 @@ mod tests {
                         ";", "//", "->", "1", "42", "123", "\n", "    ", "\"build\"", "café",
                     ]).prop_map(String::from),
                     "[a-z_]{1,12}".prop_filter("secret key word", |w| {
-                        !["password", "passwd", "pwd", "token", "secret", "key", "auth", "bearer", "sk", "ghp", "akia", "asia", "github"]
+                        !["password", "passwd", "pwd", "token", "secret", "key", "auth", "bearer", "sk", "ghp", "akia", "asia", "github", "credential", "private", "access"]
                             .iter()
                             .any(|k| w.contains(k))
                     }),

@@ -38,7 +38,8 @@ pub(super) fn token_shape(c: &[char], i: usize) -> Option<usize> {
     let key_char: Pred = |ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-';
     let alnum: Pred = |ch| ch.is_ascii_alphanumeric() || ch == '_';
     let upper_digit: Pred = |ch| ch.is_ascii_uppercase() || ch.is_ascii_digit();
-    let shapes: [(&str, usize, Pred); 9] = [
+    let shapes: [(&str, usize, Pred); 10] = [
+        ("AGE-SECRET-KEY-", 40, upper_digit),
         ("sk-", 16, key_char),
         ("ghp_", 20, alnum),
         ("gho_", 20, alnum),
@@ -232,7 +233,19 @@ fn wide_userinfo(c: &[char], start: usize, run: usize) -> Option<(usize, usize)>
 /// identifier, e.g. `DB_PASSWORD`) followed by `=` or `:`. Keeps the key and
 /// separator, redacts the value, which may sit on the next indented line.
 pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
-    const KEYS: [&str; 6] = ["password", "passwd", "secret", "token", "api_key", "apikey"];
+    const KEYS: [&str; 11] = [
+        "password",
+        "passwd",
+        "pwd",
+        "secret",
+        "token",
+        "api_key",
+        "apikey",
+        "private_key",
+        "access_key",
+        "credential",
+        "privatekey",
+    ];
     let key = KEYS.iter().find(|k| starts_with_ci(c, i, k))?;
     let mut j = i + key.len();
     let lim = (j + IDENT_SCAN_CAP).min(c.len());
