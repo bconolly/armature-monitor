@@ -174,4 +174,130 @@ mod tests {
         let j = serde_json::to_string(&e).unwrap();
         assert_eq!(serde_json::from_str::<Event>(&j).unwrap(), e);
     }
+    mod props {
+        use super::*;
+        use proptest::prelude::*;
+
+        // Small id pools force collisions so upsert and de-dup paths run.
+        fn id() -> impl Strategy<Value = String> {
+            (0u8..8).prop_map(|n| format!("i{n}"))
+        }
+
+        fn arb_agent() -> impl Strategy<Value = AgentState> {
+            (
+                id(),
+                "[a-z]{0,6}",
+                proptest::option::of(id()),
+                prop_oneof![
+                    Just(AgentStatus::Active),
+                    Just(AgentStatus::Idle),
+                    Just(AgentStatus::Done)
+                ],
+                proptest::option::of("[a-z]{0,6}"),
+            )
+                .prop_map(|(id, name, parent, status, last_tool)| AgentState {
+                    id,
+                    name,
+                    parent,
+                    status,
+                    last_tool,
+                })
+        }
+
+        fn arb_task() -> impl Strategy<Value = TaskRow> {
+            (
+                id(),
+                prop_oneof![
+                    Just(TaskState::Building),
+                    Just(TaskState::Built),
+                    Just(TaskState::Reviewed),
+                    Just(TaskState::Done)
+                ],
+                any::<u8>(),
+                any::<bool>(),
+            )
+                .prop_map(|(id, state, turn, owner_accepted)| TaskRow {
+                    id,
+                    state,
+                    turn,
+                    owner_accepted,
+                })
+        }
+
+        fn arb_edit() -> impl Strategy<Value = Edit> {
+            // Wide id pool so sequences exceed the cap as well as collide.
+            (
+                0u8..120,
+                "\\PC{0,8}",
+                proptest::option::of(id()),
+                "\\PC{0,8}",
+                "\\PC{0,8}",
+                any::<u64>(),
+            )
+                .prop_map(|(n, path, agent, old, new, ts_ms)| Edit {
+                    id: format!("e{n}"),
+                    path,
+                    agent,
+                    old,
+                    new,
+                    ts_ms,
+                })
+        }
+
+        fn arb_event() -> impl Strategy<Value = Event> {
+            prop_oneof![
+                arb_agent().prop_map(Event::Agent),
+                proptest::collection::vec(arb_task(), 0..4).prop_map(Event::Tasks),
+                any::<bool>().prop_map(Event::PlanPresent),
+                arb_edit().prop_map(Event::Edit),
+                any::<bool>().prop_map(|approved| Event::Gate { approved }),
+            ]
+        }
+
+        fn arb_snapshot() -> impl Strategy<Value = Snapshot> {
+            proptest::collection::vec(arb_event(), 0..150).prop_map(|evs| {
+                let mut s = Snapshot::default();
+                for e in &evs {
+                    s.apply(e);
+                }
+                s
+            })
+        }
+
+        proptest! {
+            #[test]
+            fn apply_is_idempotent(base in arb_snapshot(), e in arb_event()) {
+                let mut once = base.clone();
+                once.apply(&e);
+                let mut twice = once.clone();
+                twice.apply(&e);
+                prop_assert_eq!(once, twice);
+            }
+
+            #[test]
+            fn recent_edits_never_exceed_cap(evs in proptest::collection::vec(arb_event(), 0..200)) {
+                let mut s = Snapshot::default();
+                for e in &evs {
+                    s.apply(e);
+                    prop_assert!(s.recent_edits.len() <= MAX_EDITS);
+                }
+            }
+
+            #[test]
+            fn event_json_roundtrips_with_adjacent_tagging(e in arb_event()) {
+                let j = serde_json::to_value(&e).unwrap();
+                let obj = j.as_object().unwrap();
+                prop_assert!(obj.contains_key("kind") && obj.contains_key("data"));
+                prop_assert_eq!(obj.len(), 2);
+                let back: Event = serde_json::from_value(j).unwrap();
+                prop_assert_eq!(back, e);
+            }
+
+            #[test]
+            fn snapshot_json_roundtrips(s in arb_snapshot()) {
+                let j = serde_json::to_string(&s).unwrap();
+                prop_assert_eq!(serde_json::from_str::<Snapshot>(&j).unwrap(), s);
+            }
+        }
+    }
 }
