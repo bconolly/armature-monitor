@@ -315,18 +315,18 @@ fn skip_tags(c: &[char], mut j: usize) -> usize {
 /// are folded into the match, which then starts at the value, `j`.
 fn continue_value(c: &[char], j: usize, m: (usize, usize), key_indent: usize) -> (usize, usize) {
     let (keep, end) = m;
-    let at_eol = matches!(c.get(end), Some('\n' | '\r'));
-    let open_quote =
-        matches!(c.get(j), Some('"' | '\'')) && (end == j + 1 || c.get(end - 1) != c.get(j));
-    let quoted = matches!(c.get(j), Some('"' | '\''));
-    if !at_eol || (quoted && !open_quote) {
-        return m;
+    // Trailing blanks and a ` #comment` do not end the value's line.
+    let mut eol = end + run_len(c, end, is_blank_char);
+    if eol > end && c.get(eol) == Some(&'#') {
+        eol += run_len(c, eol, |ch| ch != '\n' && ch != '\r');
     }
-    let Some(next) = next_line_start(c, end) else {
+    // A quote known to be closed ends the value; in doubt, fold on.
+    let closed = quoted_end(c, j).is_some_and(|(_, closed)| closed);
+    let Some(next) = next_line_start(c, eol).filter(|_| !closed) else {
         return m;
     };
-    let run_end = indented_run_end(c, next, key_indent + 1, end);
-    if run_end > end {
+    let run_end = indented_run_end(c, next, key_indent + 1, eol);
+    if run_end > eol {
         (j, extend_over_pem(c, j, run_end))
     } else {
         (keep, end)
@@ -471,6 +471,46 @@ fn quoted_pem(c: &[char], j: usize) -> Option<usize> {
     Some(if closed { end + close.len() } else { end })
 }
 
+/// End of a quoted value that opens at `j` (`"`, `'` or an escaped `\"`), and
+/// whether its closing quote was found. A value is cut at a newline, so an
+/// open quote is reported as not closed.
+fn quoted_end(c: &[char], j: usize) -> Option<(usize, bool)> {
+    let first = *c.get(j)?;
+    if first == '\\' && c.get(j + 1) == Some(&'"') {
+        // Escaped JSON string value: \"x\". The terminator is `\"` with
+        // exactly one backslash; a longer run (`\\\"`) is an escaped quote
+        // inside the value. Runs of backslashes are skipped whole.
+        let mut k = j + 2;
+        loop {
+            match c.get(k) {
+                None | Some('\n') => return Some((k, false)),
+                Some('\\') => {
+                    let n = run_len(c, k, |ch| ch == '\\');
+                    if n == 1 && c.get(k + 1) == Some(&'"') {
+                        return Some((k + 2, true));
+                    }
+                    k += n;
+                }
+                Some(_) => k += 1,
+            }
+        }
+    }
+    if first != '"' && first != '\'' {
+        return None;
+    }
+    let mut k = j + 1;
+    loop {
+        match c.get(k) {
+            None | Some('\n') => return Some((k.min(c.len()), false)),
+            Some('\\') => k += 2,
+            // YAML escapes a single quote inside single quotes by doubling it.
+            Some('\'') if first == '\'' && c.get(k + 1) == Some(&'\'') => k += 2,
+            Some(&ch) if ch == first => return Some((k + 1, true)),
+            Some(_) => k += 1,
+        }
+    }
+}
+
 /// The value starting at `j`. `to_eol` takes a bare value to the end of its
 /// line (a next-line value may hold spaces); otherwise it ends at whitespace
 /// or a closing delimiter.
@@ -478,36 +518,9 @@ fn value_end(c: &[char], j: usize, to_eol: bool) -> Option<(usize, usize)> {
     if let Some(end) = quoted_pem(c, j) {
         return Some((j, end));
     }
-    let first = *c.get(j)?;
-    let quoted_end = if first == '\\' && c.get(j + 1) == Some(&'"') {
-        // Escaped JSON string value: \"x\". The terminator is `\"` with
-        // exactly one backslash; a longer run (`\\\"`) is an escaped quote
-        // inside the value. Runs of backslashes are skipped whole.
-        let mut k = j + 2;
-        loop {
-            match c.get(k) {
-                None | Some('\n') => break k,
-                Some('\\') => {
-                    let n = run_len(c, k, |ch| ch == '\\');
-                    if n == 1 && c.get(k + 1) == Some(&'"') {
-                        break k + 2;
-                    }
-                    k += n;
-                }
-                Some(_) => k += 1,
-            }
-        }
-    } else if first == '"' || first == '\'' {
-        let mut k = j + 1;
-        loop {
-            match c.get(k) {
-                None | Some('\n') => break k,
-                Some('\\') => k += 2,
-                Some(&ch) if ch == first => break k + 1,
-                Some(_) => k += 1,
-            }
-        }
-        .min(c.len())
+    c.get(j)?;
+    let quoted_end = if let Some((end, _)) = quoted_end(c, j) {
+        end
     } else {
         // Skip our own marker whole (its `]` would otherwise end the value),
         // so redacting twice gives the same text.
