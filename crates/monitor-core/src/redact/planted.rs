@@ -126,6 +126,25 @@ fn yaml_unindented_next_line_is_not_a_value() {
 }
 
 #[test]
+fn secret_key_then_pem_block_is_redacted_whole() {
+    let out = redact(&format!("secret = {}\nafter", pem()));
+    assert_eq!(out, "secret = [REDACTED]\nafter");
+    let out = redact(&format!("password: \"{}\"\nafter", pem()));
+    assert_eq!(out, "password: [REDACTED]\nafter");
+    let out = redact(&format!("{{\\\"token\\\":\\\"{}\\\"}}", pem()));
+    assert!(!out.contains("QQQQ") && !out.contains("END"), "{out}");
+    assert_eq!(redact(&out), out);
+}
+
+#[test]
+fn next_line_pem_block_is_redacted_whole() {
+    let body = pem().replace('\n', "\n  ");
+    let out = redact(&format!("token:\n  {body}\nnext: 1"));
+    assert_eq!(out, "token:\n  [REDACTED]\nnext: 1");
+    assert_eq!(redact(&out), out);
+}
+
+#[test]
 fn input_is_bounded_before_the_scan() {
     let big = format!("{}{}", "a".repeat(MAX_BYTES + SCAN_MARGIN + 10), pem());
     let out = redact(&big);
@@ -153,10 +172,10 @@ proptest! {
     fn planted_secret_wrapped_in_text_never_survives(
         pre in "[^Q]{0,60}",
         post in "[^Q]{0,60}",
-        which in 0usize..4,
+        which in 0usize..5,
         pad in prop::option::of(16_300usize..16_420),
     ) {
-        let secret = [pem(), pem_no_end(), url(), yaml()][which].clone();
+        let secret = [pem(), pem_no_end(), url(), yaml(), format!("token: {}", pem())][which].clone();
         let pre = pad.map_or(pre.clone(), |n| format!("{}{pre}", "a".repeat(n)));
         let out = redact(&format!("{pre}{secret}{post}"));
         prop_assert!(!out.contains("QQQQ"), "{}", out);
