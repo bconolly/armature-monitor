@@ -11,3 +11,5 @@
 | actions/upload-artifact | v7.0.2 (SHA cf430e0) | GitHub Action, SHA-pinned | https://github.com/actions/upload-artifact | 2026-10-07 | Upload SBOM and reports (T4) |
 | taiki-e/install-action | v2.90.12 (SHA 43dc658) | GitHub Action, SHA-pinned | https://github.com/taiki-e/install-action | 2026-12-01 | Install the cargo tools above (T4) |
 | dtolnay/rust-toolchain | stable branch (SHA 3900882) | GitHub Action, SHA-pinned; no release tags | https://github.com/dtolnay/rust-toolchain | 2026-11-15 | Install Rust 1.97.0 with clippy, rustfmt, wasm target (T4) |
+| subtle | 2.6 (2.6.1) | dependency (monitor-server) | https://crates.io/crates/subtle (repo https://github.com/dalek-cryptography/subtle) | 2024-06-24 | Constant-time token and launch code comparison (T10). Stable, feature-complete crate from the dalek-cryptography project; the old release date reflects maturity, not abandonment |
+| getrandom | 0.4 (0.4.3) | dependency (monitor-server) | https://crates.io/crates/getrandom (repo https://github.com/rust-random/getrandom) | 2026-06-17 | OS RNG for the browser token and launch code (T10). Already in Cargo.lock through proptest |
