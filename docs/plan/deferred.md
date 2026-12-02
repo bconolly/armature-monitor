@@ -198,3 +198,6 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T30-code-1 | T30 | crates/monitor-core/src/persona.rs:182 the totality proptest cannot fail on unknown names getting the generic persona; assert against a reference key | code-reviewer | open |
 | T30-code-2 | T30 | crates/monitor-core/src/persona.rs:188 the separator and case proptest is a 7-value loop that never tries underscores or mixed case; generate variations | code-reviewer | open |
 | T30-sec-1 | T30 | crates/monitor-core/src/persona.rs the doc comment says hyphens are treated alike but they pass through unchanged and non-ASCII lookalikes fall back to generic; align the comment | security-reviewer | open |
+| T31-code-1 | T31 | crates/monitor-core/src/scene.rs:238 the property only checks a working crab sits above the shelf not inside the stage; assert the stage bound | code-reviewer | open |
+| T31-sec-1 | T31 | crates/monitor-core/src/scene.rs the totality property checks only left bottom and size; also assert right top and beam endpoints are finite | security-reviewer | open |
+| T31-sec-2 | T31 | the code that builds the agent list for scene layout should cap the agent count at ingest so a runaway transcript cannot drive a large per-frame allocation | security-reviewer | planned in T32 |
