@@ -1,0 +1,170 @@
+//! Planted-secret tests: fake secrets are assembled at run time from pieces
+//! so no secret-shaped literal is committed.
+
+use super::{redact, MAX_BYTES, SCAN_MARGIN, TRUNC};
+use proptest::prelude::*;
+
+const RUN: &str = "QQQQQQQQQQQQQQQQQQQQQQQQ";
+
+fn pem() -> String {
+    [
+        "-----BEGIN PRIVATE",
+        " KEY-----\n",
+        &RUN.repeat(2),
+        "\n-----END PRIVATE",
+        " KEY-----",
+    ]
+    .concat()
+}
+
+fn pem_no_end() -> String {
+    [
+        "-----BEGIN RSA PRIVATE",
+        " KEY-----\n",
+        &RUN.repeat(2),
+        "\nmore",
+    ]
+    .concat()
+}
+
+fn url() -> String {
+    ["https://fake:", &RUN[..12], "@example.invalid/path"].concat()
+}
+
+fn yaml() -> String {
+    ["token:\n  ", RUN].concat()
+}
+
+#[test]
+fn pem_block_is_replaced_whole() {
+    let out = redact(&format!("before {} after", pem()));
+    assert_eq!(out, "before [REDACTED] after");
+}
+
+#[test]
+fn pem_begin_without_end_redacts_to_end_of_input() {
+    let out = redact(&format!("before {}", pem_no_end()));
+    assert_eq!(out, "before [REDACTED]");
+}
+
+#[test]
+fn pem_label_variants_and_non_private_blocks() {
+    for label in [
+        "ENCRYPTED PRIVATE",
+        "OPENSSH PRIVATE",
+        "EC PRIVATE",
+        "DSA PRIVATE",
+    ] {
+        let t = format!("-----BEGIN {label} KEY-----\n{RUN}\n-----END {label} KEY-----\nok");
+        assert_eq!(redact(&t), "[REDACTED]\nok", "{label}");
+    }
+    let public = format!("-----BEGIN PUBLIC KEY-----\n{RUN}\n-----END PUBLIC KEY-----");
+    assert_eq!(redact(&public), public);
+    let cert = format!("-----BEGIN CERTIFICATE-----\n{RUN}\n-----END CERTIFICATE-----");
+    assert_eq!(redact(&cert), cert);
+}
+
+#[test]
+fn pem_glued_to_a_word_is_still_redacted() {
+    let out = redact(&format!("x{}", pem()));
+    assert!(!out.contains("QQQQ"), "{out}");
+}
+
+#[test]
+fn url_userinfo_password_is_redacted() {
+    let out = redact(&format!("clone {} now", url()));
+    assert_eq!(
+        out,
+        "clone https://fake:[REDACTED]@example.invalid/path now"
+    );
+    assert_eq!(redact(&out), out);
+}
+
+#[test]
+fn url_without_password_is_left_alone() {
+    for t in [
+        "ssh://git@github.com/x/y.git",
+        "https://example.com:8080/path?a=b",
+        "see https://example.com/a@b and mailto:a@b.c",
+        "https://:@host/x",
+    ] {
+        assert_eq!(redact(t), t);
+    }
+}
+
+#[test]
+fn yaml_value_on_the_next_line_is_redacted() {
+    assert_eq!(redact(&yaml()), "token:\n  [REDACTED]");
+    assert_eq!(
+        redact("secret:\r\n\tabc def\r\nnext: 1"),
+        "secret:\r\n\t[REDACTED]\r\nnext: 1"
+    );
+    assert_eq!(
+        redact("api_key: \n  \"a b\"\nz"),
+        "api_key: \n  [REDACTED]\nz"
+    );
+    let once = redact(&yaml());
+    assert_eq!(redact(&once), once);
+}
+
+#[test]
+fn yaml_unindented_next_line_is_not_a_value() {
+    for t in ["token:\nfoo: 1", "token:\n- a", "token:\n\nfoo", "token:"] {
+        assert_eq!(redact(t), t);
+    }
+}
+
+#[test]
+fn input_is_bounded_before_the_scan() {
+    let big = format!("{}{}", "a".repeat(MAX_BYTES + SCAN_MARGIN + 10), pem());
+    let out = redact(&big);
+    assert!(out.ends_with(TRUNC) && !out.contains("QQQQ"));
+    assert_eq!(redact(&out), out);
+    // Redaction shrinks the text below the cap, yet dropped input is flagged.
+    let shrink = format!(
+        "{}{}",
+        pem().repeat(2000),
+        "a".repeat(MAX_BYTES + SCAN_MARGIN)
+    );
+    let out = redact(&shrink);
+    assert!(
+        out.ends_with(TRUNC),
+        "{}",
+        &out[out.len().saturating_sub(40)..]
+    );
+    assert_eq!(redact(&out), out);
+    let huge = "ab".repeat(2_000_000);
+    assert!(redact(&huge).len() <= MAX_BYTES + TRUNC.len());
+}
+
+proptest! {
+    #[test]
+    fn planted_secret_wrapped_in_text_never_survives(
+        pre in "[^Q]{0,60}",
+        post in "[^Q]{0,60}",
+        which in 0usize..4,
+        pad in prop::option::of(16_300usize..16_420),
+    ) {
+        let secret = [pem(), pem_no_end(), url(), yaml()][which].clone();
+        let pre = pad.map_or(pre.clone(), |n| format!("{}{pre}", "a".repeat(n)));
+        let out = redact(&format!("{pre}{secret}{post}"));
+        prop_assert!(!out.contains("QQQQ"), "{}", out);
+        prop_assert_eq!(redact(&out), out);
+    }
+
+    #[test]
+    fn arbitrary_text_with_secret_fragments_never_panics_and_is_idempotent(
+        parts in prop::collection::vec(prop_oneof![
+            Just("-----BEGIN PRIVATE KEY-----".to_string()),
+            Just("-----END PRIVATE KEY-----".to_string()),
+            Just("://".to_string()), Just("@".to_string()), Just(":".to_string()),
+            Just("token:".to_string()), Just("\n".to_string()), Just("\r\n  ".to_string()),
+            Just("[REDACTED]".to_string()), Just(TRUNC.to_string()),
+            ".{0,8}",
+        ], 0..50)
+    ) {
+        let once = redact(&parts.concat());
+        prop_assert!(once.len() <= MAX_BYTES + TRUNC.len());
+        prop_assert_eq!(redact(&once), once);
+    }
+}

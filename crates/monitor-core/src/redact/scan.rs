@@ -120,6 +120,14 @@ pub(super) fn bare_run(c: &[char], from: usize) -> usize {
 /// `c[keep_end..end]` is replaced. `end > i` always. `end == keep_end` means
 /// the value was already our marker: the whole match is kept as is.
 pub(super) fn match_at(c: &[char], i: usize, prev: Option<char>) -> Option<(usize, usize)> {
+    // Block and URL shapes have no word boundary: gluing a letter in front of
+    // `-----BEGIN` or `://` must not hide the secret.
+    if let Some(end) = pem_block(c, i) {
+        return Some((i, end));
+    }
+    if let Some(m) = url_userinfo(c, i) {
+        return Some(m);
+    }
     let boundary = !prev.is_some_and(char::is_alphanumeric);
     if boundary {
         if let Some(end) = token_shape(c, i)
@@ -132,9 +140,65 @@ pub(super) fn match_at(c: &[char], i: usize, prev: Option<char>) -> Option<(usiz
     assignment(c, i)
 }
 
+const PEM_BEGIN: &str = "-----BEGIN ";
+const PEM_END: &str = "-----END ";
+const PEM_DASHES: &str = "-----";
+/// A PEM label (`RSA PRIVATE KEY`) is short; a longer run is not a header.
+const PEM_LABEL_CAP: usize = 40;
+
+/// If `c[at..]` is `prefix`, a label naming a private key, then `-----`,
+/// returns the index after the dashes.
+fn pem_line(c: &[char], at: usize, prefix: &str) -> Option<usize> {
+    if !starts_with(c, at, prefix) {
+        return None;
+    }
+    let start = at + prefix.len();
+    let n = run_len(c, start, |ch| ch.is_ascii_uppercase() || ch == ' ');
+    let end = start + n;
+    if n > PEM_LABEL_CAP || !starts_with(c, end, PEM_DASHES) {
+        return None;
+    }
+    let label: String = c[start..end].iter().collect();
+    label
+        .contains("PRIVATE KEY")
+        .then_some(end + PEM_DASHES.len())
+}
+
+/// A PEM private key block, from its BEGIN line through the END line, or to
+/// the end of the input when no END line follows (a block cut by the cap).
+fn pem_block(c: &[char], i: usize) -> Option<usize> {
+    let body = pem_line(c, i, PEM_BEGIN)?;
+    let end = (body..c.len()).find_map(|k| pem_line(c, k, PEM_END));
+    Some(end.unwrap_or(c.len()))
+}
+
+/// `://user:password@host`: keeps the scheme and user, redacts the password.
+/// The password runs to the last `@` before a path, query, quote or space, so
+/// an unescaped `@` inside it cannot leave a tail behind.
+fn url_userinfo(c: &[char], i: usize) -> Option<(usize, usize)> {
+    if !starts_with(c, i, "://") {
+        return None;
+    }
+    let start = i + 3;
+    let n = run_len(c, start, |ch| {
+        !ch.is_whitespace() && !matches!(ch, '/' | '?' | '#' | '"' | '\'' | '<' | '>' | '\\')
+    });
+    let run = &c[start..start + n];
+    let at = run.iter().rposition(|&ch| ch == '@')?;
+    let colon = run[..at].iter().position(|&ch| ch == ':')?;
+    let (keep_end, end) = (start + colon + 1, start + at);
+    if end == keep_end {
+        return None;
+    }
+    if starts_with(c, keep_end, MARK) && end == keep_end + MARK.len() {
+        return Some((end, end));
+    }
+    Some((keep_end, end))
+}
+
 /// `password|passwd|secret|token|api_key|apikey` (also as part of a longer
 /// identifier, e.g. `DB_PASSWORD`) followed by `=` or `:`. Keeps the key and
-/// separator, redacts the value.
+/// separator, redacts the value, which may sit on the next indented line.
 pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     const KEYS: [&str; 6] = ["password", "passwd", "secret", "token", "api_key", "apikey"];
     let key = KEYS.iter().find(|k| starts_with_ci(c, i, k))?;
@@ -157,7 +221,34 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
         j += 1; // `==`, `:=`, `=>`
     }
     j += run_len(c, j, |ch| ch == ' ' || ch == '\t');
-    let keep_end = j;
+    match c.get(j)? {
+        '\n' | '\r' => next_line_value(c, j),
+        _ => value_end(c, j, false),
+    }
+}
+
+/// YAML puts a long value on the line after its key, indented under it. An
+/// unindented next line is a sibling key or a list item, not a value.
+fn next_line_value(c: &[char], nl: usize) -> Option<(usize, usize)> {
+    let mut k = nl;
+    if c.get(k) == Some(&'\r') {
+        k += 1;
+    }
+    if c.get(k) != Some(&'\n') {
+        return None;
+    }
+    k += 1;
+    let indent = run_len(c, k, |ch| ch == ' ' || ch == '\t');
+    if indent == 0 {
+        return None;
+    }
+    value_end(c, k + indent, true)
+}
+
+/// The value starting at `j`. `to_eol` takes a bare value to the end of its
+/// line (a next-line value may hold spaces); otherwise it ends at whitespace
+/// or a closing delimiter.
+fn value_end(c: &[char], j: usize, to_eol: bool) -> Option<(usize, usize)> {
     let first = *c.get(j)?;
     let quoted_end = if first == '\\' && c.get(j + 1) == Some(&'"') {
         // Escaped JSON string value: \"x\". The terminator is `\"` with
@@ -196,14 +287,20 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
         } else {
             0
         };
-        let end = j + mark_len + bare_run(c, j + mark_len);
-        if mark_len > 0 && end == j + mark_len {
+        let rest = j + mark_len;
+        let end = rest
+            + if to_eol {
+                run_len(c, rest, |ch| ch != '\n' && ch != '\r')
+            } else {
+                bare_run(c, rest)
+            };
+        if mark_len > 0 && end == rest {
             return Some((end, end));
         }
-        return (end > j).then_some((keep_end, end));
+        return (end > j).then_some((j, end));
     };
     // Text glued to a closing quote is part of the value, so a second pass
     // over the marker sees nothing new.
     let end = quoted_end + bare_run(c, quoted_end);
-    (end > keep_end).then_some((keep_end, end))
+    (end > j).then_some((j, end))
 }

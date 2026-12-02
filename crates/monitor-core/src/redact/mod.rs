@@ -7,26 +7,69 @@
 //!   Escaped forms are only partly handled (`\"password\":\"x\"` is).
 //! - `path_denied` is lexical only. It does not resolve symlinks or `..`;
 //!   the caller must canonicalise and confine paths first.
-//! - Known limits, NOT covered by `redact`: PEM private key blocks, JWTs,
-//!   URL userinfo (`https://user:pass@host`), `Authorization: Basic ...`,
-//!   and secret values placed on the line after their key.
+//! - Known limits, NOT covered by `redact` yet: JWTs, Stripe and Slack
+//!   tokens, `Authorization: Basic ...` and `x-api-key` headers.
 
+#[cfg(test)]
+mod planted;
 mod scan;
 
 use scan::match_at;
 
 const MAX_BYTES: usize = 16 * 1024;
+/// Extra input beyond the cap that the scan may see, so a secret starting
+/// before the cap is matched whole. `redact` bounds its input to the sum.
+const SCAN_MARGIN: usize = 4 * 1024;
 const MARK: &str = "[REDACTED]";
 const TRUNC: &str = "…[truncated]";
 /// Cap on identifier-tail scanning so pathological input stays linear-ish.
 const IDENT_SCAN_CAP: usize = 64;
 
+/// Cuts `text` to the scan bound on a char boundary; the flag says it was cut.
+fn bound_input(text: &str) -> (&str, bool) {
+    let limit = MAX_BYTES + SCAN_MARGIN;
+    if text.len() <= limit {
+        return (text, false);
+    }
+    let mut cut = limit;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    (&text[..cut], true)
+}
+
+/// Passes `redact` may take to reach a fixed point. Two cover every case seen
+/// so far (a replacement can expose a new match next to the marker); four is
+/// headroom, and the bound keeps the work linear.
+const MAX_PASSES: usize = 4;
+
 /// Replace secret-like and identifier-like substrings with `[REDACTED]`, then
 /// truncate to 16 KiB (on a char boundary) with a `…[truncated]` suffix.
 /// Redaction runs before truncation so a cut can never leave half a secret.
+///
+/// Input longer than the cap plus a 4 KiB margin is cut first, so the scan
+/// never reads more than that; callers should still bound their reads. The
+/// scan repeats until its output stops changing, which makes `redact`
+/// idempotent even when a replacement creates a new match beside the marker.
 pub fn redact(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len());
+    let mut cur = pass(text);
+    for _ in 0..MAX_PASSES {
+        let next = pass(&cur);
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    cur
+}
+
+fn pass(text: &str) -> String {
+    let (text, bounded) = bound_input(text);
+    // Text we already truncated: scan the body only, so the suffix we added
+    // is never mistaken for a value, then put the suffix back.
+    let (body, had_suffix) = split_suffix(text);
+    let chars: Vec<char> = body.chars().collect();
+    let mut out = String::with_capacity(body.len());
     let mut i = 0;
     while i < chars.len() {
         // Boundaries are judged on what was emitted, so a second pass sees the
@@ -43,26 +86,39 @@ pub fn redact(text: &str) -> String {
             i += 1;
         }
     }
-    // Already-truncated output passes through unchanged so redaction is
-    // idempotent; the bound `MAX_BYTES + TRUNC.len()` still holds.
-    let already_cut = out.len() <= MAX_BYTES + TRUNC.len() && out.ends_with(TRUNC);
-    if out.len() > MAX_BYTES && !already_cut {
-        let mut cut = MAX_BYTES;
-        while !out.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        // A cut inside a digit run can leave a prefix that is itself a match
-        // (a 10-digit prefix of a longer run, a partial 4-5-1 group). Every
-        // such match ends in a digit, so dropping trailing digits is enough;
-        // stepping back over spaces or hyphens too would split a following
-        // `key = value` assignment at the cap and break idempotence.
-        while cut > 0 && out.as_bytes()[cut - 1].is_ascii_digit() {
-            cut -= 1;
-        }
-        out.truncate(cut);
-        out.push_str(TRUNC);
+    if out.len() > MAX_BYTES || bounded || had_suffix {
+        cut_to_cap(&mut out);
     }
     out
+}
+
+/// Splits our own truncation suffix off text that is within the output bound.
+fn split_suffix(text: &str) -> (&str, bool) {
+    match text.strip_suffix(TRUNC) {
+        Some(body) if text.len() <= MAX_BYTES + TRUNC.len() => (body, true),
+        _ => (text, false),
+    }
+}
+
+/// Cuts `out` to the cap on a char boundary and appends the suffix.
+fn cut_to_cap(out: &mut String) {
+    let mut cut = MAX_BYTES.min(out.len());
+    while !out.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    // A cut inside a digit run can leave a prefix that is itself a match
+    // (a 10-digit prefix of a longer run, a partial 4-5-1 group). Every
+    // such match ends in a digit, so dropping trailing digits is enough;
+    // stepping back over spaces or hyphens too would split a following
+    // `key = value` assignment at the cap and break idempotence. The PEM,
+    // URL userinfo and next-line matchers end on a non-digit, but a cut
+    // prefix of their output cannot start a new match: PEM and URL matches
+    // are already the marker, and a cut marker is repaired by the next pass.
+    while cut > 0 && out.as_bytes()[cut - 1].is_ascii_digit() {
+        cut -= 1;
+    }
+    out.truncate(cut);
+    out.push_str(TRUNC);
 }
 
 // Deny-list tables. Keep in step with the deny list in Armature's
@@ -471,7 +527,7 @@ mod tests {
                 pad in 16_340usize..16_390,
                 key in prop::sample::select(vec!["password", "\"key\"", "token", "api_key", "secret"]),
                 sep in prop::sample::select(vec![" = ", ": ", "=", " : "]),
-                val in prop::sample::select(vec!["\"x\"", "x", "hunter2secret", "'v'"]),
+                val in prop::sample::select(vec!["\"x\"", "x", "hunter2secret", "'v'", "\u{a0}x", "\u{3000}x"]),
             ) {
                 let s = format!("{} {key}{sep}{val}", "a".repeat(pad));
                 let once = redact(&s);
