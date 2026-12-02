@@ -1,6 +1,6 @@
 // Accessories, drawn over the finished crab. Appended to crab.wgsl, so it uses its helpers.
 // Ids: 1 scroll and glasses, 2 headset, 3 magnifier, 4 shield and visor, 5 wig and gavel.
-// Other ids draw nothing (the generic crab; Designer and Reader have their own shader).
+// 0 draws nothing (the generic crab); 6 and 7 are in accessory_extra.wgsl.
 
 fn ring(p: vec2<f32>, c: vec2<f32>, r: f32, w: f32) -> f32 {
   return abs(length(p - c) - r) - w;
@@ -52,6 +52,8 @@ fn accessory(o_in: vec4<f32>, p: vec2<f32>, id: f32, accent: vec3<f32>, ink: vec
     let wood = vec3<f32>(0.55, 0.35, 0.2);
     o = part(o, sd_capsule(p, vec2<f32>(0.9, 0.3), vec2<f32>(0.9, 0.12), 0.018), wood, ink, ow, aa);
     o = part(o, sd_capsule(p, vec2<f32>(0.81, 0.1), vec2<f32>(0.97, 0.1), 0.05), wood * 1.15, ink, ow, aa);
+  } else {
+    o = accessory_extra(o, p, id, accent, ink, ow, aa);
   }
   return o;
 }

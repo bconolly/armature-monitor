@@ -2,6 +2,7 @@
 //! changes; the real adapter (WebGPU through wgpu) is wasm only, a recording fake serves tests.
 
 pub mod accessory;
+pub mod accessory_extra;
 pub mod anim;
 pub mod beam;
 pub mod crab;

@@ -69,7 +69,8 @@ impl WgpuRenderer {
         // The accessory shapes are appended to the crab shader's source.
         let crab_src = concat!(
             include_str!("../../shaders/crab.wgsl"),
-            include_str!("../../shaders/accessory.wgsl")
+            include_str!("../../shaders/accessory.wgsl"),
+            include_str!("../../shaders/accessory_extra.wgsl")
         );
         let pipeline = pipeline_for(
             &device,

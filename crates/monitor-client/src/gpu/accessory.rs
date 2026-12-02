@@ -1,10 +1,11 @@
 //! What each persona wears, as numbers for the shader: an id that picks the shape and an accent
 //! colour for it. The shapes are drawn in `shaders/accessory.wgsl`. Pure; names never get here.
 
+use super::accessory_extra;
 use monitor_core::persona::Accessory;
 
-/// The id the shader switches on. 0 draws nothing: the generic crab, and the Designer and Reader
-/// accessories (6 and 7) until their own shader lands.
+/// The id the shader switches on. 0 draws nothing: the generic crab. 6 and 7 (Designer, Reader)
+/// are drawn by `shaders/accessory_extra.wgsl`.
 pub fn id(a: Accessory) -> f32 {
     match a {
         Accessory::None => 0.0,
@@ -27,7 +28,7 @@ pub fn accent(a: Accessory) -> [f32; 4] {
         Accessory::Magnifier => [0.7, 0.86, 0.96, 1.0],
         Accessory::ShieldAndVisor => [0.74, 0.8, 0.86, 1.0],
         Accessory::WigAndGavel => [0.8, 0.8, 0.88, 1.0],
-        _ => [0.0; 4],
+        _ => accessory_extra::accent(a),
     }
 }
 
