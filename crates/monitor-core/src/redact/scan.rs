@@ -206,18 +206,26 @@ const URL_WIDE_CAP: usize = 256;
 /// quote or an angle bracket, for the last `@`. Returns `(colon, at)` as
 /// offsets from `start`.
 fn wide_userinfo(c: &[char], start: usize, run: usize) -> Option<(usize, usize)> {
+    let is_end = |ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '<' | '>');
     let colon = c[start..start + run].iter().position(|&ch| ch == ':')?;
     let after = &c[start + colon + 1..start + run];
-    if after.iter().all(char::is_ascii_digit) {
+    // A port follows a host name, which has a dot; `user:123/x@host` is not.
+    let port = !after.is_empty()
+        && after.iter().all(char::is_ascii_digit)
+        && c[start..start + colon].contains(&'.');
+    if port {
         return None;
     }
-    let wide = c[start..]
-        .iter()
-        .take(URL_WIDE_CAP)
-        .take_while(|&&ch| !ch.is_whitespace() && !matches!(ch, '"' | '\'' | '<' | '>'))
-        .count();
-    let at = c[start..start + wide].iter().rposition(|&ch| ch == '@')?;
-    (at > colon).then_some((colon, at))
+    let wide = run_len(&c[..(start + URL_WIDE_CAP).min(c.len())], start, |ch| {
+        !is_end(ch)
+    });
+    if let Some(at) = c[start..start + wide].iter().rposition(|&ch| ch == '@') {
+        return (at > colon).then_some((colon, at));
+    }
+    // No `@` in a window that the cap cut short: fail closed to the real end
+    // of the token. It is consumed by the match, so the scan stays linear.
+    let cut = wide == URL_WIDE_CAP && c.get(start + wide).is_some_and(|&ch| !is_end(ch));
+    cut.then(|| (colon, run_len(c, start, |ch| !is_end(ch))))
 }
 
 /// `password|passwd|secret|token|api_key|apikey` (also as part of a longer
@@ -246,10 +254,21 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     }
     j += run_len(c, j, |ch| ch == ' ' || ch == '\t');
     match c.get(j)? {
-        '\n' | '\r' => next_line_value(c, j),
-        '|' | '>' => block_scalar(c, j).or_else(|| value_end(c, j, false)),
+        '\n' | '\r' => next_line_value(c, j, key_indent(c, i)),
+        '|' | '>' => block_scalar(c, j, key_indent(c, i)).or_else(|| value_end(c, j, false)),
         _ => value_end(c, j, false),
     }
+}
+
+/// Indent of the line holding the key at `i`. A line start not found within a
+/// short look-back counts as 0, which redacts more.
+fn key_indent(c: &[char], i: usize) -> usize {
+    let from = i.saturating_sub(IDENT_SCAN_CAP * 4);
+    let start = c[from..i]
+        .iter()
+        .rposition(|&ch| ch == '\n' || ch == '\r')
+        .map_or(if from == 0 { 0 } else { i }, |p| from + p + 1);
+    run_len(c, start, is_blank_char).min(i - start)
 }
 
 fn is_blank_char(ch: char) -> bool {
@@ -263,20 +282,19 @@ fn next_line_start(c: &[char], eol: usize) -> Option<usize> {
     (c.get(k) == Some(&'\n')).then_some(k + 1)
 }
 
-/// End of the last non-blank line, from `line` on, that is indented at least
-/// `base` (`None`: the first non-blank line sets it, and must be indented).
-/// Blank lines do not end the run. `end` is returned when no line qualifies.
-/// One pass over the lines, so the work is linear in the text it covers.
-fn indented_run_end(c: &[char], mut line: usize, mut base: Option<usize>, mut end: usize) -> usize {
+/// End of the last non-blank line, from `line` on, up to the first non-blank
+/// line indented less than `base`. Blank lines do not end the run. `end` is
+/// returned when no line qualifies. One pass over the lines, so the work is
+/// linear in the text it covers.
+fn indented_run_end(c: &[char], mut line: usize, base: usize, mut end: usize) -> usize {
     loop {
         let indent = run_len(c, line, is_blank_char);
         let body = line + indent;
         let eol = body + run_len(c, body, |ch| ch != '\n' && ch != '\r');
         if eol > body {
-            if indent < base.unwrap_or(1) {
+            if indent < base {
                 return end;
             }
-            base.get_or_insert(indent);
             end = eol;
         }
         match next_line_start(c, eol) {
@@ -305,9 +323,9 @@ fn extend_over_pem(c: &[char], from: usize, mut end: usize) -> usize {
 }
 
 /// YAML block scalar (`|`, `>`, with an optional chomping sign and indent
-/// digit) at `j`: everything indented under the key, to the first line that
-/// is indented less than the first content line.
-fn block_scalar(c: &[char], j: usize) -> Option<(usize, usize)> {
+/// digit, then an optional comment) at `j`: every line indented deeper than
+/// the key. The indent digit is ignored, so it can never narrow the run.
+fn block_scalar(c: &[char], j: usize, key_indent: usize) -> Option<(usize, usize)> {
     let mut k = j + 1;
     for _ in 0..2 {
         if matches!(c.get(k), Some('+' | '-' | '0'..='9')) {
@@ -315,14 +333,18 @@ fn block_scalar(c: &[char], j: usize) -> Option<(usize, usize)> {
         }
     }
     k += run_len(c, k, is_blank_char);
+    if c.get(k) == Some(&'#') {
+        k += run_len(c, k, |ch| ch != '\n' && ch != '\r');
+    }
     let first_line = next_line_start(c, k).filter(|_| matches!(c.get(k), Some('\n' | '\r')))?;
-    let end = indented_run_end(c, first_line, None, j);
+    let end = indented_run_end(c, first_line, key_indent + 1, j);
     (end > j).then(|| (j, extend_over_pem(c, j, end)))
 }
 
-/// YAML puts a long value on the line after its key, indented under it. An
-/// unindented next line is a sibling key or a list item, not a value.
-fn next_line_value(c: &[char], nl: usize) -> Option<(usize, usize)> {
+/// YAML puts a long value on the line after its key, indented under it. A
+/// next line that is not deeper than the key is a sibling key or a list item,
+/// not a value.
+fn next_line_value(c: &[char], nl: usize, key_indent: usize) -> Option<(usize, usize)> {
     let mut k = nl;
     if c.get(k) == Some(&'\r') {
         k += 1;
@@ -332,18 +354,18 @@ fn next_line_value(c: &[char], nl: usize) -> Option<(usize, usize)> {
     }
     k += 1;
     let indent = run_len(c, k, |ch| ch == ' ' || ch == '\t');
-    if indent == 0 {
+    if indent <= key_indent {
         return None;
     }
     let start = k + indent;
     let (keep, end) = value_end(c, start, true)?;
-    // Later lines indented as deep belong to the same value. Even when the
+    // Later lines deeper than the key belong to the same value. Even when the
     // first line is already our marker, so a hand-written leftover is covered.
     let rest = end + run_len(c, end, |ch| ch != '\n' && ch != '\r');
     let Some(next) = next_line_start(c, rest) else {
         return Some((keep, end));
     };
-    let run_end = indented_run_end(c, next, Some(indent), end);
+    let run_end = indented_run_end(c, next, key_indent + 1, end);
     if run_end > end {
         return Some((start, extend_over_pem(c, start, run_end)));
     }
