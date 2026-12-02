@@ -145,6 +145,46 @@ fn next_line_pem_block_is_redacted_whole() {
 }
 
 #[test]
+fn yaml_block_scalar_is_redacted_to_its_last_indented_line() {
+    for ind in ["|", ">", ">-", "|+", "|2", "|-", ">+1", "| "] {
+        let t = format!("token: {ind}\n  {RUN}\n    deeper\n\n  last\nnext: 1");
+        assert_eq!(redact(&t), "token: [REDACTED]\nnext: 1", "{ind}");
+        assert_eq!(
+            redact("token: [REDACTED]\nnext: 1"),
+            "token: [REDACTED]\nnext: 1"
+        );
+    }
+    let crlf = redact(&format!("secret: |\r\n  {RUN}\r\n  b\r\nnext: 1"));
+    assert_eq!(crlf, "secret: [REDACTED]\r\nnext: 1");
+    let to_end = redact(&format!("password: >\n\t{RUN}\n\tmore"));
+    assert_eq!(to_end, "password: [REDACTED]");
+    // An empty block scalar has nothing to hide, and a bare `|` is not a value.
+    assert_eq!(redact("token: |\nnext: 1"), "token: [REDACTED]\nnext: 1");
+    // Only an indicator, not a word that starts with one.
+    assert_eq!(redact("token: |x\n  more"), "token: [REDACTED]\n  more");
+}
+
+#[test]
+fn yaml_block_scalar_holding_a_pem_block_is_redacted_whole() {
+    let t = format!("token: |\n  x\n{}\nnext: 1", pem());
+    let out = redact(&t);
+    assert!(!out.contains("QQQQ") && !out.contains("END"), "{out}");
+    assert_eq!(redact(&out), out);
+}
+
+#[test]
+fn yaml_plain_multi_line_next_line_value_is_redacted() {
+    let t = format!("token:\n  {RUN}\n  second\n\n  third\nnext: 1");
+    assert_eq!(redact(&t), "token:\n  [REDACTED]\nnext: 1");
+    assert_eq!(
+        redact("token:\n  [REDACTED]\n  leaked\nz"),
+        "token:\n  [REDACTED]\nz"
+    );
+    let once = redact(&t);
+    assert_eq!(redact(&once), once);
+}
+
+#[test]
 fn input_is_bounded_before_the_scan() {
     let big = format!("{}{}", "a".repeat(MAX_BYTES + SCAN_MARGIN + 10), pem());
     let out = redact(&big);
@@ -172,10 +212,11 @@ proptest! {
     fn planted_secret_wrapped_in_text_never_survives(
         pre in "[^Q]{0,60}",
         post in "[^Q]{0,60}",
-        which in 0usize..5,
+        which in 0usize..7,
         pad in prop::option::of(16_300usize..16_420),
     ) {
-        let secret = [pem(), pem_no_end(), url(), yaml(), format!("token: {}", pem())][which].clone();
+        let secret = [pem(), pem_no_end(), url(), yaml(), format!("token: {}", pem()),
+            format!("token: |\n  a\n  {RUN}\n  b"), format!("token:\n  a\n  {RUN}\n  b")][which].clone();
         let pre = pad.map_or(pre.clone(), |n| format!("{}{pre}", "a".repeat(n)));
         let out = redact(&format!("{pre}{secret}{post}"));
         prop_assert!(!out.contains("QQQQ"), "{}", out);
