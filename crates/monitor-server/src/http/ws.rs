@@ -174,7 +174,7 @@ async fn serve(mut socket: WebSocket, state: StateHandle, _slot: OwnedSemaphoreP
 mod tests {
     use super::*;
     use crate::app::state::{spawn_state_with, StateHandle};
-    use futures_util::StreamExt;
+    use futures_util::{SinkExt, StreamExt};
     use monitor_core::{Edit, Event};
     use serde_json::Value;
     use std::time::Duration;
@@ -356,5 +356,88 @@ mod tests {
         assert!(!shown.contains(TOKEN), "{shown}");
         let st = WsState::new(Guard::new(1, TOKEN), s.state.clone());
         assert!(!format!("{st:?}").contains(TOKEN));
+    }
+
+    #[tokio::test]
+    async fn a_ninth_socket_is_refused_until_one_closes() {
+        let s = start(1024).await;
+        let mut open = Vec::new();
+        for _ in 0..MAX_SOCKETS {
+            open.push(connect(s.port).await);
+        }
+        assert_eq!(status(connect_with(s.port, |_| {}).await), 503);
+        let mut gone = open.pop().unwrap();
+        gone.close(None).await.unwrap();
+        for _ in 0..100 {
+            if status(connect_with(s.port, |_| {}).await) == 101 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the slot was never freed");
+    }
+
+    #[tokio::test]
+    async fn a_client_data_frame_closes_the_socket() {
+        let s = start(1024).await;
+        for frame in [Message::text("hi"), Message::binary(vec![1u8])] {
+            let mut ws = connect(s.port).await;
+            next_json(&mut ws).await;
+            ws.send(frame).await.unwrap();
+            let end = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    match ws.next().await {
+                        Some(Ok(Message::Close(c))) => break c.map(|c| u16::from(c.code)),
+                        Some(Ok(_)) => continue,
+                        _ => break None,
+                    }
+                }
+            })
+            .await
+            .expect("socket stayed open");
+            assert!(end.is_none() || end == Some(1008), "{end:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn ping_is_answered_and_keeps_the_socket_open() {
+        let s = start(1024).await;
+        let mut ws = connect(s.port).await;
+        next_json(&mut ws).await;
+        ws.send(Message::Ping(vec![7u8].into())).await.unwrap();
+        let m = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(m, Message::Pong(_)), "{m:?}");
+        s.state.observed(vec![edit("e1")]).await;
+        assert_eq!(next_json(&mut ws).await["kind"], "edit");
+    }
+
+    #[tokio::test]
+    async fn a_lagging_socket_gets_a_fresh_snapshot_instead_of_deltas() {
+        let s = start(2).await;
+        let mut ws = connect(s.port).await;
+        assert_eq!(next_json(&mut ws).await["seq"], 0);
+        s.state
+            .observed((0..10).map(|i| edit(&format!("e{i}"))).collect())
+            .await;
+        let fresh = next_json(&mut ws).await;
+        assert_eq!(fresh["kind"], "snapshot");
+        assert_eq!(fresh["seq"], 10);
+        assert_eq!(fresh["data"]["recent_edits"].as_array().unwrap().len(), 10);
+    }
+
+    #[tokio::test]
+    async fn every_delta_message_carries_a_seq_and_adjacent_kind_and_data() {
+        let s = start(1024).await;
+        let mut ws = connect(s.port).await;
+        next_json(&mut ws).await;
+        s.state.tick(5).await;
+        let m = next_json(&mut ws).await;
+        assert_eq!(m["kind"], "tick");
+        assert_eq!(m["data"]["now_ms"], 5);
+        assert_eq!(m["seq"], 1);
     }
 }
