@@ -331,6 +331,7 @@ fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ingest::fake_secret;
     use crate::{Edit, Event};
     use proptest::prelude::*;
     use serde_json::{json, Value};
@@ -532,6 +533,37 @@ mod tests {
     }
 
     #[test]
+    fn secrets_are_redacted_in_every_forwarded_field() {
+        let s = fake_secret();
+        let mut ex = Extractor::new();
+        let yaml = format!("token:\n  {}", "X".repeat(24));
+        let block = json!({"type":"tool_use","id":s,"name":"Edit",
+            "input":{"file_path":format!("/p/{s}.rs"),"old_string":format!("k = \"{s}\""),"new_string":yaml}});
+        let out = run(&mut ex, &tool_line(None, Some(T), block));
+        let json = serde_json::to_string(&out).unwrap();
+        assert!(!json.contains(&"X".repeat(12)), "{json}");
+        assert_eq!(edits(&out).len(), 1);
+        // a secret in the role name never reaches an event
+        let spawn = tool_line(
+            None,
+            Some(T),
+            json!({"type":"tool_use","id":"toolu_s","name":"Agent","input":{"subagent_type":format!("dev {s}")}}),
+        );
+        run(&mut ex, &spawn);
+        let result = json!({"type":"user","timestamp":T,
+            "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_s"}]},
+            "toolUseResult":{"agentId":AID}});
+        run(&mut ex, &result);
+        let v = tool_line(Some(AID), Some(T), edit_block("/p/a.rs", "a", "b"));
+        let json = serde_json::to_string(&run(&mut ex, &v)).unwrap();
+        assert!(!json.contains(&"X".repeat(12)), "{json}");
+        assert!(ex.name_agent("a2", &s));
+        let v = tool_line(Some("a2"), Some(T), edit_block("/p/a.rs", "a", "b"));
+        let json = serde_json::to_string(&run(&mut ex, &v)).unwrap();
+        assert!(!json.contains(&"X".repeat(12)), "{json}");
+    }
+
+    #[test]
     fn the_name_table_is_bounded() {
         let mut ex = Extractor::new();
         for i in 0..MAX_NAMES {
@@ -593,6 +625,56 @@ mod tests {
         fn arbitrary_bytes_never_panic(b in prop::collection::vec(any::<u8>(), 0..400)) {
             let mut ex = Extractor::new();
             let _ = ex.line(&b);
+        }
+
+        #[test]
+        fn arbitrary_json_shapes_never_panic(
+            ty in prop::sample::select(vec!["user", "assistant", "system"]),
+            name in "[A-Za-z]{0,12}",
+            junk in "\\PC{0,40}",
+        ) {
+            let mut ex = Extractor::new();
+            for input in [json!({"file_path": junk, "edits": [{"old_string": junk}]}), json!(junk), json!([junk])] {
+                let v = json!({"type":ty,"timestamp":T,"agentId":name,
+                    "message":{"content":[{"type":"tool_use","id":junk,"name":name,"input":input},{"type":"tool_result","tool_use_id":junk}]},
+                    "toolUseResult":{"agentId":junk}});
+                let _ = run(&mut ex, &v);
+            }
+        }
+
+        #[test]
+        fn planted_secret_never_survives_in_any_field(
+            pre in "[ -~]{0,30}", post in "[ -~]{0,30}", at in 0usize..5,
+        ) {
+            let s = fake_secret();
+            let tainted = format!("{pre} {s} {post}");
+            let mut ex = Extractor::new();
+            ex.name_agent(AID, if at == 4 { &tainted } else { "developer" });
+            let id = if at == 0 { tainted.as_str() } else { "toolu_x" };
+            let path = if at == 1 { format!("/p/{tainted}.rs") } else { "/p/a.rs".to_string() };
+            let old = if at == 2 { tainted.as_str() } else { "o" };
+            let new = if at == 3 { tainted.as_str() } else { "n" };
+            let block = json!({"type":"tool_use","id":id,"name":"Edit","input":{"file_path":path,"old_string":old,"new_string":new}});
+            let out = run(&mut ex, &tool_line(Some(AID), Some(T), block));
+            let json = serde_json::to_string(&out).unwrap();
+            prop_assert!(!json.contains(&"X".repeat(12)), "{}", json);
+        }
+
+        #[test]
+        fn denied_paths_emit_no_content(
+            dir in "[a-z/]{0,12}",
+            name in prop::sample::select(vec![".env", ".env.local", "id_rsa", "server.pem", ".dev.vars", "secrets.toml", "a.tfstate"]),
+            body in "[A-Za-z0-9]{8,30}",
+        ) {
+            let mut ex = Extractor::new();
+            let path = format!("/{dir}/{name}");
+            let v = tool_line(None, Some(T), edit_block(&path, &body, &body));
+            let out = run(&mut ex, &v);
+            let json = serde_json::to_string(&out).unwrap();
+            prop_assert!(!json.contains(&body) || path.contains(&body), "{}", json);
+            for e in edits(&out) {
+                prop_assert!(e.old.is_empty() && e.new.is_empty());
+            }
         }
     }
 }
