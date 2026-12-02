@@ -97,9 +97,21 @@ impl SessionLocator for FsLocator {
     }
 }
 
-/// The `agentType` of a meta file. Nothing else is read, so the description
-/// and the spawn prompt never leave the file. The caller's `name_agent`
-/// reduces the value to a role name.
+const MAX_ROLE: usize = 64;
+
+/// Keeps only `[A-Za-z0-9._-]`, at most [`MAX_ROLE`] characters; `None` when
+/// nothing is left. Spaces, markup and bidi controls are dropped.
+fn role_name(raw: &str) -> Option<String> {
+    let kept: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .take(MAX_ROLE)
+        .collect();
+    (!kept.is_empty()).then_some(kept)
+}
+
+/// The `agentType` of a meta file, reduced to a role name. Nothing else is
+/// read, so the description and the spawn prompt never leave the file.
 pub fn read_agent_type(meta: &Path) -> Option<String> {
     let m = fs::symlink_metadata(meta).ok()?;
     if !m.is_file() || m.len() > MAX_META_BYTES {
@@ -112,7 +124,7 @@ pub fn read_agent_type(meta: &Path) -> Option<String> {
         .read_to_end(&mut buf)
         .ok()?;
     let v: serde_json::Value = serde_json::from_slice(&buf).ok()?;
-    v.get("agentType")?.as_str().map(str::to_string)
+    role_name(v.get("agentType")?.as_str()?)
 }
 
 /// Adds each session file to the follower once, and names subagents from their
@@ -279,6 +291,22 @@ mod tests {
             );
         }
         assert_eq!(newest(&t).unwrap().subagents.len(), MAX_SUBAGENTS);
+    }
+
+    #[test]
+    fn a_hostile_agent_type_is_reduced_to_a_role_name() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("m.json");
+        let read = |v: &str| {
+            let body = serde_json::json!({ "agentType": v }).to_string();
+            write(&p, &body);
+            read_agent_type(&p)
+        };
+        assert_eq!(read("dev\u{202e}eloper ").as_deref(), Some("developer"));
+        assert_eq!(read("dev\u{202e}eloper <b>").as_deref(), Some("developerb"));
+        assert_eq!(read("code-reviewer").as_deref(), Some("code-reviewer"));
+        assert_eq!(read("\u{202e} <>").as_deref(), None);
+        assert_eq!(read(&"a".repeat(500)).map(|s| s.len()), Some(MAX_ROLE));
     }
 
     #[test]
