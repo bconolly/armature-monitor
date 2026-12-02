@@ -8,7 +8,18 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<main>
 <h1>Armature Monitor</h1>
-<p>Waiting for the client build.</p>
+<p id="status" role="status">Starting...</p>
+<section aria-labelledby="roster-h">
+<h2 id="roster-h">Agents</h2>
+<ul id="roster"></ul>
+</section>
+<section aria-labelledby="code-h">
+<h2 id="code-h">Recent edits</h2>
+<div id="code"></div>
+</section>
+</main>
+<script type="module" src="/boot.js"></script>
 </body>
 </html>

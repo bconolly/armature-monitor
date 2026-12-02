@@ -7,6 +7,9 @@ pub mod code;
 pub mod net;
 pub mod roster;
 
+#[cfg(target_arch = "wasm32")]
+mod web;
+
 use monitor_core::Snapshot;
 
 /// The only DOM operations the client uses. There is deliberately no way to
@@ -32,3 +35,79 @@ pub fn render<D: Dom>(dom: &D, snap: &Snapshot) {
 
 #[cfg(test)]
 pub(crate) mod fake;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::FakeDom;
+    use monitor_core::{AgentState, AgentStatus, Edit, Event};
+
+    const PLANTED: &str = "<script>alert(1)</script><img src=x onerror=alert(2)>";
+
+    #[test]
+    fn planted_markup_reaches_the_dom_only_as_text() {
+        let mut snap = Snapshot::default();
+        snap.apply(&Event::Agent(AgentState {
+            id: "a".into(),
+            name: PLANTED.into(),
+            parent: None,
+            status: AgentStatus::Active,
+            last_tool: Some(PLANTED.into()),
+        }));
+        snap.apply(&Event::Edit(Edit {
+            id: "e".into(),
+            path: PLANTED.into(),
+            agent: Some(PLANTED.into()),
+            old: String::new(),
+            new: format!("</pre>{PLANTED}"),
+            ts_ms: 0,
+        }));
+        let dom = FakeDom::with_containers();
+        render(&dom, &snap);
+        let tags = dom.tags();
+        assert!(
+            tags.iter()
+                .all(|t| !["script", "img"].contains(&t.as_str())),
+            "{tags:?}"
+        );
+        let texts = dom.texts();
+        assert!(texts.iter().any(|t| t == PLANTED), "name kept verbatim");
+        assert!(texts.iter().any(|t| t == &format!("</pre>{PLANTED}")));
+    }
+
+    #[test]
+    fn missing_containers_are_skipped() {
+        struct Empty;
+        impl Dom for Empty {
+            type Node = ();
+            fn by_id(&self, _: &str) -> Option<()> {
+                None
+            }
+            fn create(&self, _: &str) {
+                panic!("nothing to draw into")
+            }
+            fn set_text(&self, _: &(), _: &str) {}
+            fn append(&self, _: &(), _: ()) {}
+            fn clear(&self, _: &()) {}
+        }
+        render(&Empty, &Snapshot::default());
+    }
+
+    #[test]
+    fn no_source_file_can_set_markup() {
+        // Built from parts so this file does not match itself.
+        let banned = [
+            concat!("inner", "_html"),
+            concat!("outer", "_html"),
+            concat!("insert_adjacent", "_html"),
+        ];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            for b in banned {
+                assert!(!text.contains(b), "{} uses {b}", path.display());
+            }
+        }
+    }
+}
