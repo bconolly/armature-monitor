@@ -215,3 +215,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T33-sec-3 | T33 | crates/monitor-client/proptest-regressions/gpu/beam.txt keep the extreme viewport regression seed committed | security-reviewer | open |
 | T45-code-1 | T45 | crates/monitor-client/src/gpu/accessory.rs:17 id hard-codes 6.0 and 7.0 instead of delegating to accessory_extra::spec so two sources of truth for accessory ids | code-reviewer | open |
 | T45-code-2 | T45 | crates/monitor-client/src/gpu/device.rs:73 no committed test validates the concatenated WGSL with naga; add a native test or cover in T35 and record naga as a dev-dependency | code-reviewer | planned in T35 |
+| T34-code-1 | T34 | crates/monitor-core/src/announce.rs:53 announcements carry the agent name and state but never the redacted file path AC-28 gives as an example; confirm with the owner or add the redacted file to the Working line | code-reviewer | open |
+| T34-code-2 | T34 | crates/monitor-server/tests/browser_s2.rs:316 the same-state check waits a fixed 2 s and can pass without proving anything; wait on a visible update marker instead | code-reviewer | open |
+| T34-sec-1 | T34 | crates/monitor-core/src/announce.rs two agents whose names share the first 64 characters collapse to one entry so one change is not announced; accessibility only | security-reviewer | open |
+| T34-sec-2 | T34 | crates/monitor-client/src/roster.rs rapid snapshot bursts can make a screen reader read several 4-line batches in a row; coalesce across updates | security-reviewer | open |
