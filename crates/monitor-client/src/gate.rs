@@ -258,6 +258,7 @@ mod tests {
     use super::testkit::Page;
     use super::*;
     use monitor_core::gate::{derive_gate, ApprovalDate, BlobHash};
+    use proptest::prelude::*;
 
     const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
     const TICKED: &str = "# Plan\r\n- [x] Plan approved\n<script>alert(1)</script>\n";
@@ -477,5 +478,50 @@ mod tests {
             before,
             "focus would be lost otherwise"
         );
+    }
+
+    fn any_input() -> impl Strategy<Value = Input> {
+        prop_oneof![
+            Just(Input::State(GateState::Hidden)),
+            Just(Input::State(GateState::ReviewAndApprove)),
+            Just(Input::State(GateState::PlanChanged)),
+            any::<bool>().prop_map(|trusted| Input::GateClick { trusted }),
+            Just(Input::Loaded(Ok(opened()))),
+            Just(Input::Loaded(Err(LoadError::NothingToApprove))),
+            any::<bool>().prop_map(|trusted| Input::ApproveClick { trusted }),
+            Just(Input::Approved(Ok("02/12/2026".into()))),
+            Just(Input::Approved(Err(ApproveError::Stale))),
+            Just(Input::Approved(Err(ApproveError::Failed))),
+            Just(Input::Dismissed),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn an_approval_is_requested_only_by_a_trusted_click_and_once_per_dialog(
+            inputs in proptest::collection::vec(any_input(), 0..40)
+        ) {
+            let page = Page::new();
+            let mut g = Gate::default();
+            let mut dialogs = 0usize;
+            let mut approvals = 0usize;
+            for i in inputs {
+                let sent = g.handle(&page, i.clone());
+                match sent {
+                    Some(Request::Approve { .. }) => {
+                        prop_assert_eq!(&i, &Input::ApproveClick { trusted: true });
+                        approvals += 1;
+                    }
+                    Some(Request::Dialog) => {
+                        prop_assert_eq!(&i, &Input::GateClick { trusted: true });
+                        dialogs += 1;
+                    }
+                    None => {}
+                }
+                prop_assert!(approvals <= dialogs, "one approval at most per dialog request");
+            }
+        }
     }
 }
