@@ -2,6 +2,7 @@
 
 mod activity;
 mod event;
+pub mod ingest;
 mod progress;
 pub mod redact;
 
