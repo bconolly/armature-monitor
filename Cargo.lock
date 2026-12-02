@@ -535,6 +535,7 @@ dependencies = [
  "axum",
  "futures-util",
  "getrandom 0.4.3",
+ "monitor-client",
  "monitor-core",
  "proptest",
  "serde_json",

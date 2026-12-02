@@ -16,6 +16,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 
 [dev-dependencies]
+# The browser client's own frame handling and view models, so the end-to-end test
+# reads frames the way the page does. A workspace crate, not a registry dependency.
+monitor-client = { path = "../monitor-client" }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.30"
