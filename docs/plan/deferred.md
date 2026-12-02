@@ -182,3 +182,10 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T27-code-3 | T27 | crates/monitor-client/src/editor.rs:154 feat commits precede their test commits so two commits do not build under test; commit tests with the code next time | code-reviewer | open |
 | T27-sec-1 | T27 | crates/monitor-client/src/editor.rs a textarea turns CRLF into LF so saving an edited CRLF doc rewrites every line ending against the exact-bytes rule; keep a read-only notice or restore endings and test a CRLF round trip | security-reviewer | open |
 | T27-sec-2 | T27 | crates/monitor-client/src/editor.rs the docs list click handler reads data-doc only from the event target so padding clicks are ignored; use closest | security-reviewer | open |
+| T28-code-2 | T28 | crates/monitor-server/tests/browser_s3.rs:372 the post-refusal gate check runs before the push so it passes on stale text; wait for Plan changed first and drop the vacuous check at 379 | code-reviewer | open |
+| T28-code-3 | T28 | crates/monitor-server/tests/browser_s3.rs:399 the old-marker case passes immediately because the page already shows Plan changed; move the gate to another state first | code-reviewer | open |
+| T28-code-4 | T28 | crates/monitor-server/tests/browser_s3.rs:253 resource-timing counts may miss an in-flight request; settle before counting | code-reviewer | open |
+| T28-sec-1 | T28 | crates/monitor-server/src/app/gate_feed.rs gate_from_disk maps a read error on APPROVED to Hidden so snapshot and push disagree; show a distinct error state | security-reviewer | open |
+| T28-sec-2 | T28 | crates/monitor-server/src/app/boot.rs a plan directory created after boot never gets a gate or editor until restart; re-check on a watcher event | security-reviewer | open |
+| T28-sec-3 | T28 | crates/monitor-server/tests/common/rig.rs ARMATURE_PROOF_DIR lets a run write screenshots anywhere; keep documented as owner-set only | security-reviewer | open |
+| T28-sec-4 | T28 | crates/monitor-server/tests/browser_s3.rs the git hash-object cross-check panics when git is missing; skip with a message | security-reviewer | open |
