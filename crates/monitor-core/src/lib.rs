@@ -3,6 +3,7 @@
 mod activity;
 mod event;
 pub mod ingest;
+pub mod lane;
 pub mod plan;
 mod progress;
 pub mod redact;

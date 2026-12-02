@@ -1,0 +1,198 @@
+//! Lane view model: plan tasks grouped by slice, joined with progress rows.
+
+use crate::plan::{slice_order, PlanTask};
+use crate::{TaskRow, TaskState};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LaneState {
+    NotStarted,
+    Building,
+    InReview(u8),
+    Done,
+}
+
+impl LaneState {
+    /// Always non-empty so a state is never conveyed by colour alone.
+    pub fn text(self) -> String {
+        match self {
+            Self::NotStarted => "not started".into(),
+            Self::Building => "building".into(),
+            Self::InReview(turn) => format!("in review, turn {turn}"),
+            Self::Done => "done".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaneTask {
+    /// Plain name first, id second.
+    pub name: String,
+    pub id: String,
+    pub state: LaneState,
+    pub state_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaneSlice {
+    pub name: String,
+    pub tasks: Vec<LaneTask>,
+}
+
+/// Slices in plan order; each task exactly once, in plan order within its slice.
+/// When progress has several rows for an id, the last one wins.
+pub fn build_lane(plan: &[PlanTask], progress: &[TaskRow]) -> Vec<LaneSlice> {
+    let rows: HashMap<&str, &TaskRow> = progress.iter().map(|r| (r.id.as_str(), r)).collect();
+    let mut lane: Vec<LaneSlice> = slice_order(plan)
+        .into_iter()
+        .map(|name| LaneSlice {
+            name,
+            tasks: Vec::new(),
+        })
+        .collect();
+    let index: HashMap<String, usize> = lane
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.name.clone(), i))
+        .collect();
+    for t in plan {
+        let state = rows
+            .get(t.id.as_str())
+            .map_or(LaneState::NotStarted, |r| match r.state {
+                TaskState::Building => LaneState::Building,
+                TaskState::Built | TaskState::Reviewed => LaneState::InReview(r.turn),
+                TaskState::Done => LaneState::Done,
+            });
+        lane[index[&t.slice]].tasks.push(LaneTask {
+            name: t.name.clone(),
+            id: t.id.clone(),
+            state,
+            state_text: state.text(),
+        });
+    }
+    lane
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse_progress;
+    use crate::plan::parse_plan;
+    use proptest::prelude::*;
+
+    const PLAN: &str = "| Task id | Slice | Name |\n|---|---|---|\n\
+| T1 | S1 One | Alpha |\n| T2 | S2 Two | Beta |\n| T3 | S1 One | Gamma |\n| T4 | S2 Two | Delta |\n| T5 | S2 Two | Eps |\n";
+    const PROGRESS: &str = "| id | state | turn | detail |\n|---|---|---|---|\n\
+| T1 | done | 2 | x |\n| T2 | built | 3 | x |\n| T3 | building | 0 | x |\n| T5 | reviewed | 1 | x |\n";
+
+    fn lane() -> Vec<LaneSlice> {
+        build_lane(&parse_plan(PLAN), &parse_progress(PROGRESS))
+    }
+
+    #[test]
+    fn slices_in_plan_order_with_name_first_and_id_second() {
+        let l = lane();
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].name, "S1 One");
+        let s1: Vec<_> = l[0]
+            .tasks
+            .iter()
+            .map(|t| (&t.name[..], &t.id[..]))
+            .collect();
+        assert_eq!(s1, [("Alpha", "T1"), ("Gamma", "T3")]);
+        assert_eq!(l[1].tasks.len(), 3);
+    }
+
+    #[test]
+    fn state_text_for_each_state() {
+        let l = lane();
+        assert_eq!(l[0].tasks[0].state_text, "done");
+        assert_eq!(l[1].tasks[0].state_text, "in review, turn 3");
+        assert_eq!(l[0].tasks[1].state_text, "building");
+        assert_eq!(l[1].tasks[1].state_text, "not started");
+        assert_eq!(l[1].tasks[2].state_text, "in review, turn 1");
+    }
+
+    #[test]
+    fn last_progress_row_wins() {
+        let p = parse_progress("| T1 | building | 1 | a |\n| T1 | done | 1 | b |\n");
+        let l = build_lane(&parse_plan(PLAN), &p);
+        assert_eq!(l[0].tasks[0].state, LaneState::Done);
+    }
+
+    #[test]
+    fn progress_rows_not_in_plan_are_ignored() {
+        let p = parse_progress("| Z9 | done | 1 | a |\n");
+        let l = build_lane(&parse_plan(PLAN), &p);
+        assert_eq!(l.iter().map(|s| s.tasks.len()).sum::<usize>(), 5);
+    }
+
+    #[test]
+    fn real_files_build_a_lane_robustly() {
+        let d = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/plan/");
+        let (Ok(plan), Ok(prog)) = (
+            std::fs::read_to_string(format!("{d}plan.md")),
+            std::fs::read_to_string(format!("{d}progress.md")),
+        ) else {
+            return;
+        };
+        let plan = parse_plan(&plan);
+        let l = build_lane(&plan, &parse_progress(&prog));
+        assert_eq!(l.iter().map(|s| s.tasks.len()).sum::<usize>(), plan.len());
+        assert!(l
+            .iter()
+            .flat_map(|s| &s.tasks)
+            .all(|t| !t.state_text.is_empty()));
+    }
+
+    fn state() -> impl Strategy<Value = TaskState> {
+        prop_oneof![
+            Just(TaskState::Building),
+            Just(TaskState::Built),
+            Just(TaskState::Reviewed),
+            Just(TaskState::Done)
+        ]
+    }
+
+    fn row() -> impl Strategy<Value = TaskRow> {
+        ("T[0-9]{1,2}", state(), 0u8..=4, any::<bool>()).prop_map(
+            |(id, state, turn, owner_accepted)| TaskRow {
+                id,
+                state,
+                turn,
+                owner_accepted,
+            },
+        )
+    }
+
+    proptest! {
+        #[test]
+        fn never_panics_and_every_plan_task_appears_once(
+            plan in any::<String>(),
+            rows in prop::collection::vec(row(), 0..10),
+        ) {
+            let plan = parse_plan(&plan);
+            let l = build_lane(&plan, &rows);
+            let mut got: Vec<&str> = l.iter().flat_map(|s| s.tasks.iter().map(|t| t.id.as_str())).collect();
+            let mut want: Vec<&str> = plan.iter().map(|t| t.id.as_str()).collect();
+            got.sort_unstable();
+            want.sort_unstable();
+            prop_assert_eq!(got, want);
+        }
+
+        #[test]
+        fn lane_slice_order_equals_first_appearance_and_state_text_non_empty(
+            tags in prop::collection::vec("[a-d]", 0..20),
+            rows in prop::collection::vec(row(), 0..10),
+        ) {
+            let mut md = String::from("| Task id | Slice | Name |\n|---|---|---|\n");
+            for (i, s) in tags.iter().enumerate() { md.push_str(&format!("| T{i} | {s} | n |\n")); }
+            let l = build_lane(&parse_plan(&md), &rows);
+            let mut expected: Vec<&String> = Vec::new();
+            for s in &tags { if !expected.contains(&s) { expected.push(s); } }
+            prop_assert_eq!(l.iter().map(|s| &s.name).collect::<Vec<_>>(), expected);
+            for t in l.iter().flat_map(|s| &s.tasks) { prop_assert!(!t.state_text.is_empty()); }
+        }
+    }
+}
