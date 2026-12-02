@@ -245,10 +245,28 @@ fn next_line_value(c: &[char], nl: usize) -> Option<(usize, usize)> {
     value_end(c, k + indent, true)
 }
 
+/// A PEM block that is a value, bare or inside one pair of quotes (`"`, `'`
+/// or an escaped `\"`). Returns the end, past the closing quote if present.
+/// The assignment matcher would otherwise take only the first word of it.
+fn quoted_pem(c: &[char], j: usize) -> Option<usize> {
+    let (open, close): (usize, &[char]) = match (c.get(j)?, c.get(j + 1)) {
+        ('\\', Some('"')) => (2, &['\\', '"']),
+        ('"', _) => (1, &['"']),
+        ('\'', _) => (1, &['\'']),
+        _ => (0, &[]),
+    };
+    let end = pem_block(c, j + open)?;
+    let closed = open > 0 && c[end..].starts_with(close);
+    Some(if closed { end + close.len() } else { end })
+}
+
 /// The value starting at `j`. `to_eol` takes a bare value to the end of its
 /// line (a next-line value may hold spaces); otherwise it ends at whitespace
 /// or a closing delimiter.
 fn value_end(c: &[char], j: usize, to_eol: bool) -> Option<(usize, usize)> {
+    if let Some(end) = quoted_pem(c, j) {
+        return Some((j, end));
+    }
     let first = *c.get(j)?;
     let quoted_end = if first == '\\' && c.get(j + 1) == Some(&'"') {
         // Escaped JSON string value: \"x\". The terminator is `\"` with
