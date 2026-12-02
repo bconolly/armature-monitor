@@ -139,3 +139,8 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T21-code-1 | T21 | crates/monitor-server/tests/browser_s2.rs:129 contrast is measured against the panel background only, not the tinted added and removed line backgrounds | code-reviewer | open |
 | T21-code-2 | T21 | web/style.css:12 inactive tab label and chip are about 2.6:1 on the white page background, below AC-27; fix in T38 | code-reviewer | planned in T38 |
 | T21-code-3 | T21 | crates/monitor-server/tests/browser_s2.rs:136 a 4 s activity window may expire before the chip is read on a slow runner; use 6 to 8 s | code-reviewer | open |
+| T22-code-1 | T22 | crates/monitor-core/src/gate/nonce.rs:46 issue overwrites the outstanding nonce so Superseded is never produced; drop the variant or record it and test the transition | code-reviewer | planned in T25 |
+| T22-code-2 | T22 | crates/monitor-core/src/gate/state.rs:190 and marker.rs:137 proptest generators rarely form a valid marker so the Approved and reformat branches are weakly covered; mix structured inputs | code-reviewer | open |
+| T22-sec-1 | T22 | crates/monitor-core/src/gate/nonce.rs:35 NonceBook derives Debug and would print the nonce id if logged; hand-write a redacting Debug before T25 | security-reviewer | planned in T25 |
+| T22-sec-2 | T22 | crates/monitor-core/src/gate/nonce.rs issue accepts any id string; the server must issue at least 128-bit OS-RNG ids and reject short ones | security-reviewer | planned in T25 |
+| T22-sec-3 | T22 | crates/monitor-core/src/gate/nonce.rs expiry trusts the caller's now; use a monotonic clock in T25 | security-reviewer | planned in T25 |

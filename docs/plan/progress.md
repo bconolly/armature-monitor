@@ -25,3 +25,4 @@
 | T20 | done | 3 | base: 10eff21e0f6fa7cc5068423858425c2ca9f60488, head: 2664134958d6442748680f487a4083e46fab0d6e, code: PASS, sec: PASS, 6 deferred, closed: code-1@3f, code-2@2f, code-3@1d, code-4@1d, code-5@2d, sec-1@1d, sec-2@1d, sec-3@2d |
 | T21 | done | 1 | base: e137feaaf49780e5587961c39ae2dcaaefae330e, head: b08e2bb5c0074076ce0107be34705c5e80e6e991, code: PASS, sec: PASS, 3 deferred, closed: code-1@1d, code-2@1d, code-3@1d |
 | slice S2 | accepted | 03/12/2026 | msg: "Approve S2 (Recommended)" |
+| T22 | done | 1 | base: c00b72be5072c4f09b8d72b349b2412460c6a629, head: aa25c4bbe4e2b771c7547c6bf92ce303828eb0d5, code: PASS, sec: PASS, 5 deferred, closed: code-1@1d, code-2@1d, sec-1@1d, sec-2@1d, sec-3@1d |
