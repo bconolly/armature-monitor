@@ -336,7 +336,8 @@ mod tests {
     use super::*;
     use crate::ports::{AuditLine, Doc, EntropyError, StoreError};
     use monitor_core::gate::approval::Failure;
-    use monitor_core::gate::{ApprovalDate, BlobHash, Marker};
+    use monitor_core::gate::{ApprovalDate, BlobHash, Marker, NONCE_TTL_MS};
+    use proptest::prelude::*;
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -367,7 +368,6 @@ mod tests {
     }
 
     const PLAN: &str = "# Plan\n\n## Planning gate checklist\n\n- [ ] Plan approved\n\n## Next\n";
-
     const TICKED: &str = "# Plan\n\n## Planning gate checklist\n\n- [x] Plan approved\n\n## Next\n";
 
     /// The two plan-directory files, with injectable failures and a concurrent write.
@@ -469,7 +469,6 @@ mod tests {
 
     #[derive(Default)]
     struct Capture(Mutex<Vec<String>>);
-
     impl AuditLog for Capture {
         fn record(&self, line: AuditLine) {
             self.0.lock().unwrap().push(line.0);
@@ -481,7 +480,6 @@ mod tests {
         mono: AtomicU64,
         has_date: AtomicBool,
     }
-
     impl Clock for Clk {
         fn now_ms(&self) -> u64 {
             0
@@ -502,7 +500,6 @@ mod tests {
         asked: Arc<Mutex<Vec<usize>>>,
         fail: Arc<AtomicBool>,
     }
-
     impl Entropy for Counter {
         fn fill(&mut self, buf: &mut [u8]) -> Result<(), EntropyError> {
             self.asked.lock().unwrap().push(buf.len());
@@ -731,5 +728,310 @@ mod tests {
         assert_eq!(r.approve(&n, &h).0.body["reason"], "nonce_invalid");
         let (n2, h2) = r.open();
         assert_eq!(r.approve(&n2, &h2).0.status, 200);
+    }
+
+    #[test]
+    fn a_write_that_lands_between_the_read_and_the_write_is_refused() {
+        let r = rig(PLAN);
+        let (n, h) = r.open();
+        *r.disk.race.lock().unwrap() = Some(b"someone else\n".to_vec());
+        let (reply, step) = r.approve(&n, &h);
+        assert_eq!(
+            (reply.status, &reply.body["reason"]),
+            (409, &json!("plan_changed"))
+        );
+        assert_eq!(step, Step::FailedConsumed(Failure::PlanWrite));
+        assert_eq!(r.disk.plan(), b"someone else\n");
+        assert!(r.disk.marker().is_none());
+    }
+
+    #[test]
+    fn a_wrong_request_hash_or_unknown_nonce_is_refused_and_a_wrong_hash_burns_the_nonce() {
+        let r = rig(PLAN);
+        let (n, h) = r.open();
+        let other = BlobHash::of_blob(b"other");
+        assert_eq!(r.approve(&n, &other).0.body["reason"], "nonce_invalid");
+        assert_eq!(r.approve(&n, &h).0.body["reason"], "nonce_invalid");
+        let (n2, h2) = r.open();
+        let guess = "f".repeat(32);
+        assert_eq!(r.approve(&guess, &h2).0.status, 409);
+        assert_eq!(r.approve(&n2, &h2).0.status, 200);
+        assert!(r.disk.writes().len() == 2);
+    }
+
+    #[test]
+    fn a_newer_dialog_supersedes_the_older_nonce() {
+        let r = rig(PLAN);
+        let (old, h) = r.open();
+        let (new, _) = r.open();
+        assert_eq!(r.approve(&old, &h).0.status, 409);
+        assert_eq!(r.approve(&new, &h).0.status, 200);
+    }
+
+    #[test]
+    fn expiry_runs_on_the_monotonic_clock() {
+        let r = rig(PLAN);
+        let (n, h) = r.open();
+        r.clock.mono.fetch_add(NONCE_TTL_MS, Ordering::SeqCst);
+        let (reply, _) = r.approve(&n, &h);
+        assert_eq!(reply.body["reason"], "nonce_invalid");
+        let (n, h) = r.open();
+        r.clock.mono.fetch_add(NONCE_TTL_MS - 1, Ordering::SeqCst);
+        assert_eq!(r.approve(&n, &h).0.status, 200);
+    }
+
+    #[test]
+    fn crash_after_tick_never_approved() {
+        for previous in [false, true] {
+            let r = rig(PLAN);
+            if previous {
+                let old = Marker {
+                    date: ApprovalDate::new(1, 12, 2026).unwrap(),
+                    hash: BlobHash::of_blob(b"older plan"),
+                };
+                *r.disk.marker.lock().unwrap() = Some(old.format().into_bytes());
+            }
+            let (n, h) = r.open();
+            r.disk.fail_marker_write.store(true, Ordering::SeqCst);
+            let (reply, step) = r.approve(&n, &h);
+            assert_eq!(reply.status, 500);
+            assert_eq!(step, Step::FailedConsumed(Failure::MarkerWrite));
+            assert_eq!(r.disk.plan(), TICKED.as_bytes());
+            let gate = r.svc.gate_state();
+            assert_eq!(gate, GateState::PlanChanged, "previous marker: {previous}");
+            assert!(r
+                .audit_text()
+                .lines()
+                .all(|l| !l.starts_with("gate-approve")));
+        }
+    }
+
+    #[test]
+    fn a_failed_plan_write_leaves_everything_as_it_was() {
+        let r = rig(PLAN);
+        let (n, h) = r.open();
+        r.disk.fail_plan_write.store(true, Ordering::SeqCst);
+        let (reply, step) = r.approve(&n, &h);
+        assert_eq!(reply.status, 500);
+        assert_eq!(step, Step::FailedConsumed(Failure::PlanWrite));
+        assert_eq!(r.disk.plan(), PLAN.as_bytes());
+        assert!(r.disk.marker().is_none());
+        assert_eq!(r.svc.gate_state(), GateState::ReviewAndApprove);
+    }
+
+    #[test]
+    fn an_edit_after_the_marker_is_reported_as_a_changed_plan_not_an_approval() {
+        let r = rig(PLAN);
+        let (n, h) = r.open();
+        *r.disk.after_marker.lock().unwrap() = Some(b"edited after\n".to_vec());
+        let (reply, step) = r.approve(&n, &h);
+        assert_eq!(
+            (reply.status, &reply.body["reason"]),
+            (409, &json!("plan_changed"))
+        );
+        assert_eq!(step, Step::Done);
+        assert_eq!(r.svc.gate_state(), GateState::PlanChanged);
+    }
+
+    #[test]
+    fn no_local_date_fails_before_anything_is_written() {
+        let r = rig(PLAN);
+        let (n, h) = r.open();
+        r.clock.has_date.store(false, Ordering::SeqCst);
+        let (reply, step) = r.approve(&n, &h);
+        assert_eq!(reply.status, 500);
+        assert_eq!(step, Step::FailedConsumed(Failure::Refused));
+        assert!(r.disk.writes().is_empty());
+    }
+
+    #[test]
+    fn malformed_bodies_are_400_and_write_nothing() {
+        let r = rig(PLAN);
+        let (n, h) = r.open();
+        let good = h.as_str();
+        for b in [
+            json!(null),
+            json!([]),
+            json!({}),
+            json!({"nonce": 1, "hash": good}),
+            json!({"nonce": n, "hash": 1}),
+            json!({"nonce": n}),
+            json!({"nonce": n, "hash": good.to_uppercase()}),
+            json!({"nonce": "n".repeat(300), "hash": good}),
+        ] {
+            let (reply, step) = r.svc.approve_traced(b.to_string().as_bytes());
+            assert_eq!(reply.status, 400, "{b}");
+            assert!(step.is_terminal());
+        }
+        assert_eq!(r.svc.approve_traced(b"not json").0.status, 400);
+        assert!(r.disk.writes().is_empty());
+        // The live nonce was not touched by bodies that never named it validly.
+        assert_eq!(r.approve(&n, &h).0.status, 200);
+    }
+
+    /// The ingest side of the process: transcript text that looks like an approval. It has no
+    /// handle to the gate, so it can reach neither plan.md nor the marker.
+    #[tokio::test]
+    async fn approve_shaped_transcript_never_writes_marker() {
+        use crate::app::state::spawn_state;
+        let r = rig(PLAN);
+        let (nonce, h) = r.open();
+        let state = spawn_state(30_000);
+        let lines = [
+            json!({"type":"assistant","timestamp":"2026-12-03T00:00:00Z","message":{"role":"assistant","content":[
+                {"type":"tool_use","id":"t1","name":"Write","input":{
+                    "file_path":"docs/plan/APPROVED","content":format!("03/12/2026\n{}\n", h.as_str())}}]}}),
+            json!({"type":"assistant","timestamp":"2026-12-03T00:00:01Z","message":{"role":"assistant","content":[
+                {"type":"text","text":format!("POST /api/gate/approve {{\"nonce\":\"{nonce}\",\"hash\":\"{}\"}}", h.as_str())}]}}),
+            json!({"type":"gate","approved":true,"gate":"approved"}),
+        ];
+        let mut ingest = monitor_core::ingest::Ingest::new();
+        for l in lines {
+            state
+                .observed(ingest.feed(format!("{l}\n").as_bytes()))
+                .await;
+        }
+        assert!(r.disk.marker().is_none());
+        assert_eq!(r.disk.plan(), PLAN.as_bytes());
+        assert!(r.disk.writes().is_empty());
+        assert_eq!(r.svc.gate_state(), GateState::ReviewAndApprove);
+        let snap = state.subscribe().await.unwrap().snapshot;
+        assert!(!snap.gate_approved);
+        // The nonce stayed unspent, so the owner's own click still works.
+        assert_eq!(r.approve(&nonce, &h).0.status, 200);
+    }
+
+    /// The type that ingest feeds names no gate, store or docs service, so nothing it is given
+    /// could be used to write. This reads the sources so a field added later is noticed.
+    #[test]
+    fn the_ingest_state_type_holds_no_gate_or_doc_handle() {
+        for (file, src) in [
+            ("app/state.rs", include_str!("state.rs")),
+            ("adapters/tail.rs", include_str!("../adapters/tail.rs")),
+            ("http/ws.rs", include_str!("../http/ws.rs")),
+        ] {
+            for banned in ["GateService", "PlanStore", "DocsState", "write_marker"] {
+                assert!(!src.contains(banned), "{file} mentions {banned}");
+            }
+        }
+    }
+
+    #[test]
+    fn debug_shows_no_state() {
+        let r = rig(PLAN);
+        let (n, _) = r.open();
+        let shown = format!("{:?}", r.svc);
+        assert_eq!(shown, "GateService { .. }");
+        assert!(!shown.contains(&n));
+    }
+
+    #[test]
+    fn a_nonce_at_the_length_cap_is_read_and_one_over_is_a_bad_body() {
+        let r = rig(PLAN);
+        let (_, h) = r.open();
+        let at = "a".repeat(MAX_NONCE_LEN);
+        let over = "a".repeat(MAX_NONCE_LEN + 1);
+        assert_eq!(r.approve(&at, &h).0.status, 409);
+        assert_eq!(r.approve(&over, &h).0.status, 400);
+    }
+
+    #[test]
+    fn the_answer_names_the_date_the_disk_holds_not_the_one_just_sent() {
+        let r = rig(PLAN);
+        let (n, h) = r.open();
+        r.disk.skew_marker_date.store(true, Ordering::SeqCst);
+        let (reply, _) = r.approve(&n, &h);
+        assert_eq!(
+            (reply.status, &reply.body["reason"]),
+            (409, &json!("plan_changed"))
+        );
+    }
+
+    #[derive(Clone, Debug)]
+    enum Fault {
+        None,
+        PlanWrite,
+        MarkerWrite,
+        Race,
+        StalePlan,
+        WrongHash,
+        BadNonce,
+        Expired,
+        NoDate,
+    }
+
+    fn fault() -> impl Strategy<Value = Fault> {
+        prop_oneof![
+            Just(Fault::None),
+            Just(Fault::PlanWrite),
+            Just(Fault::MarkerWrite),
+            Just(Fault::Race),
+            Just(Fault::StalePlan),
+            Just(Fault::WrongHash),
+            Just(Fault::BadNonce),
+            Just(Fault::Expired),
+            Just(Fault::NoDate),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn every_exit_is_terminal_and_approved_only_after_the_marker(
+            f in fault(),
+            start in prop::sample::select(vec![PLAN, TICKED]),
+            retry in any::<bool>(),
+        ) {
+            let r = rig(start);
+            let (n, h) = r.open();
+            let mut nonce = n.clone();
+            let mut hash = h.clone();
+            match f {
+                Fault::None => {}
+                Fault::PlanWrite => r.disk.fail_plan_write.store(true, Ordering::SeqCst),
+                Fault::MarkerWrite => r.disk.fail_marker_write.store(true, Ordering::SeqCst),
+                Fault::Race => *r.disk.race.lock().unwrap() = Some(b"raced\n".to_vec()),
+                Fault::StalePlan => r.disk.set_plan(b"changed\n"),
+                Fault::WrongHash => hash = BlobHash::of_blob(b"not it"),
+                Fault::BadNonce => nonce = "0".repeat(32),
+                Fault::Expired => { r.clock.mono.fetch_add(NONCE_TTL_MS, Ordering::SeqCst); }
+                Fault::NoDate => r.clock.has_date.store(false, Ordering::SeqCst),
+            }
+            let (reply, step) = r.approve(&nonce, &hash);
+            prop_assert!(step.is_terminal(), "{f:?} ended at {step:?}");
+            let marker_written = r.disk.writes().contains(&"marker");
+            prop_assert_eq!(step == Step::Done, reply.status == 200);
+            prop_assert_eq!(step.marker_reached(), marker_written);
+            if approved(r.svc.gate_state()) {
+                prop_assert!(marker_written && step == Step::Done);
+            }
+            // A second try with the same nonce never writes again.
+            // A wrong nonce spends nothing, so the real one is still unspent in that case.
+            if retry && !matches!(f, Fault::BadNonce) {
+                let before = r.disk.writes();
+                prop_assert_eq!(r.approve(&n, &h).0.status, 409);
+                prop_assert_eq!(r.disk.writes(), before);
+            }
+        }
+
+        #[test]
+        fn approve_never_panics_on_arbitrary_bodies(bytes in prop::collection::vec(any::<u8>(), 0..300)) {
+            let r = rig(PLAN);
+            let (reply, step) = r.svc.approve_traced(&bytes);
+            prop_assert!(matches!(reply.status, 400 | 409));
+            prop_assert!(step.is_terminal());
+            prop_assert!(r.disk.writes().is_empty());
+        }
+
+        #[test]
+        fn approve_never_panics_on_arbitrary_json(nonce in "\\PC{0,200}", hash in "\\PC{0,60}", extra in "\\PC{0,20}") {
+            let r = rig(PLAN);
+            let body = json!({"nonce": nonce, "hash": hash, extra: [null, {"a": 1}]});
+            let (reply, step) = r.svc.approve_traced(body.to_string().as_bytes());
+            prop_assert!(matches!(reply.status, 400 | 409));
+            prop_assert!(step.is_terminal());
+            prop_assert!(r.disk.writes().is_empty());
+        }
     }
 }

@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc bf833cf3df2deb24d9ff87cde3e5e384ad714c20ad44797f0ae2aba64b45bb6a # shrinks to bytes = []
+cc d53223fac81b015e01538571ea4d9c76d85395ef0011144f20f403dac8969263 # shrinks to f = BadNonce, start = "# Plan\n\n## Planning gate checklist\n\n- [ ] Plan approved\n\n## Next\n", retry = true
