@@ -47,7 +47,7 @@ All routes are served on `127.0.0.1:<port>` only. "Guard" means: `Host` is exact
 | `POST /api/gate/dialog` | Guard; JSON | Read plan.md, compute the ticked plan, issue the nonce bound to both hashes, return the ticked bytes (exactly what will be written and hashed) | 200 `{nonce, plan_text, hash, short_hash, ticked_line}` where `hash` is the approved hash; 409 when the gate is Hidden or Approved; 422 `{reason: "approval_line_missing" or "approval_line_duplicated"}` |
 | `POST /api/gate/approve` | Guard; JSON; `Sec-Fetch-Site: same-origin` required (defence in depth only, forgeable) | `{nonce, hash}`; writes the ticked plan.md, then the marker | 200 `{date}`, 409 `{reason: "plan_changed" or "nonce_invalid"}`, 403 |
 
-WebSocket messages use adjacent tagging `{"kind": ..., "data": ...}` (as `Event` already does in commit 48af9b6). Kinds: `snapshot`, `agent`, `edit`, `tasks`, `plan`, `gate`. Every message carries a `seq`; on a broadcast lag the server sends a fresh `snapshot` instead of deltas. Content in `edit` is capped and redacted before serialisation.
+WebSocket messages use adjacent tagging `{"kind": ..., "data": ...}` (as `Event` already does in commit 48af9b6). Kinds: `snapshot`, `agent`, `edit`, `tasks`, `plan`, `gate`, `activity`, `tick`, `lane` (the task lane built from `plan.md` and `progress.md`; a snapshot carries it as `lane`). A client ignores a kind it does not know. Every message carries a `seq`; on a broadcast lag the server sends a fresh `snapshot` instead of deltas. Content in `edit` is capped and redacted before serialisation.
 
 ## Ports (traits)
 

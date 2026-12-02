@@ -4,6 +4,7 @@
 //! `web` (wasm32 only).
 
 pub mod code;
+pub mod lane;
 pub mod net;
 pub mod roster;
 
@@ -23,13 +24,16 @@ pub trait Dom {
     fn clear(&self, node: &Self::Node);
 }
 
-/// Redraw both panels from the snapshot. A missing container is skipped.
+/// Redraw every panel from the snapshot. A missing container is skipped.
 pub fn render<D: Dom>(dom: &D, snap: &Snapshot) {
     if let Some(list) = dom.by_id(roster::LIST_ID) {
         roster::render(dom, &list, &roster::rows(snap));
     }
     if let Some(panel) = dom.by_id(code::PANEL_ID) {
         code::render(dom, &panel, &code::blocks(snap));
+    }
+    if let Some(container) = dom.by_id(lane::LANE_ID) {
+        lane::render(dom, &container, &snap.lane);
     }
 }
 

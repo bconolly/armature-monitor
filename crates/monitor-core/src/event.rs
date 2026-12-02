@@ -1,6 +1,7 @@
 use crate::activity::{
     Activity, ActivityInput, AgentActivity, DEFAULT_ACTIVE_WINDOW_MS, MAX_AGENTS,
 };
+use crate::lane::LaneSlice;
 use serde::{Deserialize, Serialize};
 
 /// Maximum number of edits retained in a snapshot.
@@ -68,6 +69,8 @@ pub enum Event {
     Tick {
         now_ms: u64,
     },
+    /// The task lane built from `plan.md` and `progress.md`; replaces the old one.
+    Lane(Vec<LaneSlice>),
 }
 
 /// Live view state. Edit de-dup only sees the retained window of
@@ -89,6 +92,9 @@ pub struct Snapshot {
     pub plan_present: bool,
     pub recent_edits: Vec<Edit>,
     pub gate_approved: bool,
+    /// Slices in plan order; empty when there is no readable `plan.md`.
+    #[serde(default)]
+    pub lane: Vec<LaneSlice>,
 }
 
 fn default_window() -> u64 {
@@ -106,6 +112,7 @@ impl Default for Snapshot {
             plan_present: false,
             recent_edits: Vec::new(),
             gate_approved: false,
+            lane: Vec::new(),
         }
     }
 }
@@ -137,6 +144,7 @@ impl Snapshot {
                 }
             }
             Event::Gate { approved } => self.gate_approved = *approved,
+            Event::Lane(l) => self.lane.clone_from(l),
         }
     }
 
@@ -279,6 +287,30 @@ mod tests {
     }
 
     #[test]
+    fn a_lane_event_replaces_the_lane_and_an_old_snapshot_has_none() {
+        use crate::lane::{LaneSlice, LaneState, LaneTask};
+        let lane = vec![LaneSlice {
+            name: "S1".into(),
+            tasks: vec![LaneTask {
+                name: "Alpha".into(),
+                id: "T1".into(),
+                state: LaneState::Done,
+                state_text: "done".into(),
+            }],
+        }];
+        let mut s = Snapshot::default();
+        s.apply(&Event::Lane(lane.clone()));
+        assert_eq!(s.lane, lane);
+        s.apply(&Event::Lane(vec![]));
+        assert!(s.lane.is_empty());
+        let old = r#"{"agents":[],"tasks":[],"plan_present":false,"recent_edits":[],"gate_approved":false}"#;
+        assert!(serde_json::from_str::<Snapshot>(old)
+            .unwrap()
+            .lane
+            .is_empty());
+    }
+
+    #[test]
     fn wire_kind_of_every_variant() {
         let cases = [
             (Event::Agent(agent("a", AgentStatus::Idle)), "agent"),
@@ -294,6 +326,7 @@ mod tests {
                 "activity",
             ),
             (Event::Tick { now_ms: 9 }, "tick"),
+            (Event::Lane(vec![]), "lane"),
         ];
         for (ev, kind) in cases {
             let j = serde_json::to_value(&ev).unwrap();

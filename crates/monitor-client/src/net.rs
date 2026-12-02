@@ -14,6 +14,11 @@ pub fn protocols(token: &str) -> [String; 2] {
     ["monitor".to_string(), format!("monitor.{token}")]
 }
 
+/// Delta kinds this client understands; any other kind is skipped.
+const KNOWN_KINDS: [&str; 8] = [
+    "agent", "tasks", "plan", "edit", "gate", "activity", "tick", "lane",
+];
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum FrameError {
     TooLarge,
@@ -51,6 +56,11 @@ impl Session {
             self.snapshot = Some(snap);
             self.seq = Some(seq);
             return Ok(true);
+        }
+        if let Some(k) = v.get("kind").and_then(Value::as_str) {
+            if !KNOWN_KINDS.contains(&k) {
+                return Ok(false);
+            }
         }
         let event: Event = serde_json::from_value(v).map_err(|_| FrameError::Malformed)?;
         match (&mut self.snapshot, self.seq) {
@@ -131,13 +141,37 @@ mod tests {
             "not json",
             "[]",
             r#"{"kind":"agent","data":{}}"#,
-            r#"{"seq":2,"kind":"nope","data":null}"#,
             r#"{"seq":2,"kind":"agent","data":{"id":1}}"#,
             r#"{"seq":-1,"kind":"snapshot","data":{}}"#,
         ] {
             assert_eq!(s.apply_text(bad), Err(FrameError::Malformed), "{bad}");
         }
         assert_eq!(s.apply_text(&agent(2, "ok")), Ok(true));
+    }
+
+    #[test]
+    fn an_unknown_kind_is_ignored_so_a_newer_server_does_not_break_the_page() {
+        let mut s = Session::default();
+        s.apply_text(&snap(1)).unwrap();
+        assert_eq!(
+            s.apply_text(r#"{"seq":2,"kind":"nope","data":null}"#),
+            Ok(false)
+        );
+        // Ignored, not consumed: the next known delta still applies.
+        assert_eq!(s.apply_text(&agent(3, "dev")), Ok(true));
+        assert_eq!(
+            s.apply_text(r#"{"kind":"nope","data":null}"#),
+            Err(FrameError::Malformed)
+        );
+    }
+
+    #[test]
+    fn a_lane_delta_replaces_the_lane() {
+        let mut s = Session::default();
+        s.apply_text(&snap(1)).unwrap();
+        let f = r#"{"seq":2,"kind":"lane","data":[{"name":"S1","tasks":[{"name":"A","id":"T1","state":"Done","state_text":"done"}]}]}"#;
+        assert_eq!(s.apply_text(f), Ok(true));
+        assert_eq!(s.snapshot().unwrap().lane[0].tasks[0].id, "T1");
     }
 
     #[test]
