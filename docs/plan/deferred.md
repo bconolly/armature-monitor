@@ -106,3 +106,11 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T15-sec-2 | T15 | crates/monitor-server/tests/common/rig.rs the reader thread drops the server stdout after the first line so a later server write could fail with EPIPE; keep draining | security-reviewer | open |
 | T15-sec-3 | T15 | crates/monitor-server/tests/common/browser.rs add --disable-background-networking, --disable-component-update and --no-pings to keep Chrome offline | security-reviewer | open |
 | T15-sec-4 | T15 | crates/monitor-server/tests/common/browser.rs Child::kill is SIGKILL on the main Chrome process only; add a process-group kill if helpers are orphaned in CI | security-reviewer | open |
+| T16-code-1 | T16 | crates/monitor-core/src/lane.rs:172 the lane property uses any::<String>() so it rarely has real tasks; build the plan from structured rows and assert ids appear once | code-reviewer | open |
+| T16-code-2 | T16 | crates/monitor-core/src/plan.rs:235 the table-shaped fuzz rarely matches a header; prefix a fixed header and try an id column last | code-reviewer | open |
+| T16-code-3 | T16 | crates/monitor-core/src/lane.rs:138 real-file tests return silently if docs/plan moves; expect the file instead | code-reviewer | open |
+| T16-code-4 | T16 | crates/monitor-core/src/plan.rs:39 any earlier table row with a cell named id can be taken as the header so the real task table is skipped; accept a header only when it opens a table | code-reviewer | open |
+| T16-sec-1 | T16 | crates/monitor-core/src/plan.rs:127 bidi and invisible format characters (Cf) pass through names; drop them (same as T9-sec-4) or isolate fields in the UI | security-reviewer | open |
+| T16-sec-2 | T16 | crates/monitor-core/src/plan.rs the id charset keeps dots so a bare dot-dot id is valid; any consumer that builds paths from ids must reject it | security-reviewer | open |
+| T16-sec-3 | T16 | crates/monitor-core/src/plan.rs parse_plan has no total input size cap; the plan.md reader adapter must cap bytes and refuse symlinks (T17) | security-reviewer | planned in T17 |
+| T16-sec-4 | T16 | crates/monitor-core/src/plan.rs the first table with an id column wins so an earlier table can shadow the task table; display only | security-reviewer | open |
