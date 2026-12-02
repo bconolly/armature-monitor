@@ -96,3 +96,13 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T2-sec-2 | T2 | crates/monitor-core/src/progress.rs owner_accepted is set by any msg quote substring in an agent-writable file; label it as claimed in the UI | security-reviewer | open |
 | T2-sec-3 | T2 | crates/monitor-server/src/adapters/progress.rs symlink_metadata then open race; open with O_NOFOLLOW and fstat | security-reviewer | open |
 | T2-sec-4 | T2 | crates/monitor-core/src/progress.rs the slice skip is case and whitespace sensitive; cosmetic | security-reviewer | open |
+| T15-code-1 | T15 | crates/monitor-server/tests/common/rig.rs:64 a failed wait on the server launch line leaks the server child; build the Rig guard before waiting | code-reviewer | open |
+| T15-code-2 | T15 | crates/monitor-server/tests/common/browser.rs:247 console_errors misses errors that arrive after the last command; drain before returning | code-reviewer | planned in T21 |
+| T15-code-3 | T15 | crates/monitor-server/tests/common/browser.rs:64 a bad CHROME path prints skip and passes, and an instantly exiting Chrome waits 15 s with no cause; panic on a bad explicit path and check try_wait | code-reviewer | open |
+| T15-code-4 | T15 | crates/monitor-server/tests/common/rig.rs:80 Rig lacks a project path accessor, a write_progress helper and a multi-agent setup that T17 and T21 need | code-reviewer | planned in T21 |
+| T15-code-5 | T15 | crates/monitor-server/tests/browser_smoke.rs:41 the comment says End but the test presses Home | code-reviewer | open |
+| T15-code-6 | T15 | web/index.html the S1 page 404s on favicon.ico so Chrome logs a console error and the smoke test filters it; add a data icon link | code-reviewer | open |
+| T15-sec-1 | T15 | crates/monitor-server/tests/common/rig.rs:64 server child is not killed if the launch line wait panics before Rig is built | security-reviewer | open |
+| T15-sec-2 | T15 | crates/monitor-server/tests/common/rig.rs the reader thread drops the server stdout after the first line so a later server write could fail with EPIPE; keep draining | security-reviewer | open |
+| T15-sec-3 | T15 | crates/monitor-server/tests/common/browser.rs add --disable-background-networking, --disable-component-update and --no-pings to keep Chrome offline | security-reviewer | open |
+| T15-sec-4 | T15 | crates/monitor-server/tests/common/browser.rs Child::kill is SIGKILL on the main Chrome process only; add a process-group kill if helpers are orphaned in CI | security-reviewer | open |
