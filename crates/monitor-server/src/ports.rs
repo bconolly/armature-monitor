@@ -155,8 +155,6 @@ pub mod fake {
     }
 }
 
-// Not wired until the docs and approve routes use the store; the allows go then.
-#[allow(dead_code)]
 /// The only documents the monitor lists, reads or writes.
 pub const DOC_NAMES: [&str; 5] = [
     "plan.md",
@@ -168,12 +166,10 @@ pub const DOC_NAMES: [&str; 5] = [
 
 /// Exact match against the five names, so no path separator, dot segment or
 /// case variant can pass.
-#[allow(dead_code)]
 pub fn is_allowed_doc_name(name: &str) -> bool {
     DOC_NAMES.contains(&name)
 }
 
-#[allow(dead_code)]
 /// One document's exact bytes and their git blob hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Doc {
@@ -181,7 +177,6 @@ pub struct Doc {
     pub hash: monitor_core::gate::BlobHash,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreError {
     /// Not one of the five names.
@@ -199,16 +194,15 @@ pub enum StoreError {
     Io(io::ErrorKind),
 }
 
-#[allow(dead_code)]
 /// A record of one write. Names and short hashes only, never content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditLine(pub String);
 
-#[allow(dead_code)]
 pub trait AuditLog: Send + Sync {
     fn record(&self, line: AuditLine);
 }
 
+// `present` and the marker methods are for the approve route, which is not built yet.
 #[allow(dead_code)]
 /// Storage for the plan documents and the approval marker. The methods block
 /// on disk IO, so async callers run them on a blocking thread.

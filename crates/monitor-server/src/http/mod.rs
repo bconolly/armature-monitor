@@ -1,3 +1,4 @@
+pub mod docs;
 pub mod guard;
 pub mod headers;
 pub mod static_files;
@@ -17,6 +18,7 @@ use crate::app::state::StateHandle;
 use crate::http::guard::Guard;
 use crate::http::headers::SECURITY_HEADERS;
 use crate::http::static_files::Diag;
+use crate::ports::PlanStore;
 
 /// Listens on 127.0.0.1 only; port 0 picks a free one. Never a wildcard address,
 /// so other machines cannot reach the server.
@@ -26,9 +28,16 @@ pub async fn bind_loopback(port: u16) -> io::Result<TcpListener> {
 
 /// Every route: the page, its assets and the socket, with the security
 /// headers on every response.
-pub fn app(launch: Arc<Launch>, port: u16, state: StateHandle, diag: Diag) -> Router {
+pub fn app(
+    launch: Arc<Launch>,
+    port: u16,
+    state: StateHandle,
+    diag: Diag,
+    plan: Option<Arc<dyn PlanStore>>,
+) -> Router {
     let guard = Guard::new(port, launch.token());
     ws::router(guard, state)
+        .merge(docs::router(Guard::new(port, launch.token()), plan))
         .merge(static_files::router(launch, port, diag))
         .layer(axum::middleware::map_response(security_headers))
 }
@@ -60,6 +69,38 @@ pub mod testing {
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
+    }
+
+    /// One request with chosen headers and body. `Host` and `Content-Length`
+    /// are added; `headers` carry the rest.
+    pub async fn request(
+        addr: SocketAddr,
+        method: &str,
+        path: &str,
+        host: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Res {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        req.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
+        let mut raw = req.into_bytes();
+        raw.extend_from_slice(body);
+        // The server may answer and close before reading an oversize body.
+        let _ = s.write_all(&raw).await;
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out).await;
+        let text = String::from_utf8_lossy(&out).into_owned();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+        let status = head.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap();
+        Res {
+            status,
+            head: head.to_string(),
+            body: body.to_string(),
+        }
     }
 
     pub async fn get_raw(addr: SocketAddr, host: &str, path: &str) -> Res {
@@ -100,7 +141,7 @@ mod tests {
         let addr = l.local_addr().unwrap();
         let diag: Diag = Arc::new(std::sync::Mutex::new(Vec::new()));
         let state = crate::app::state::spawn_state(30_000);
-        serve(l, app(launch, addr.port(), state, diag));
+        serve(l, app(launch, addr.port(), state, diag, None));
         let host = format!("127.0.0.1:{}", addr.port());
         for (path, status) in [
             ("/", 200),
