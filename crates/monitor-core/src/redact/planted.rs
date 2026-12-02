@@ -128,6 +128,56 @@ fn url_password_with_a_path_delimiter_is_redacted() {
 }
 
 #[test]
+fn url_password_that_is_digits_or_a_short_path_is_not_taken_for_a_port() {
+    let out = redact("a https://user:123456@host.invalid/x b");
+    assert_eq!(out, "a https://user:[REDACTED]@host.invalid/x b");
+    let out = redact("a https://user:123/x@host.invalid b");
+    assert_eq!(out, "a https://user:[REDACTED]@host.invalid b");
+    let out = redact("a https://user:/x@host.invalid b");
+    assert_eq!(out, "a https://user:[REDACTED]@host.invalid b");
+    assert_eq!(redact("https://user:@host"), "https://user:@host");
+}
+
+#[test]
+fn url_password_longer_than_the_scan_window_is_redacted_to_its_end() {
+    let long = "Q".repeat(400);
+    let t = format!("https://user:ab/{long}@host.invalid/x");
+    let out = redact(&t);
+    assert!(!out.contains("QQQQ"), "{out}");
+    assert_eq!(redact(&out), out);
+    // A delimiter inside the window ends it: no credential, nothing to hide.
+    let t = format!("https://user:ab/c d {long}");
+    assert_eq!(redact(&t), t);
+}
+
+#[test]
+fn yaml_block_scalar_ignores_the_indent_digit_and_takes_a_comment() {
+    // The digit never narrows the run: a line less indented than the first
+    // content line, but deeper than the key, is still part of the value.
+    let t = format!("token: |2\n    {RUN}\n  second\nnext: 1");
+    assert_eq!(redact(&t), "token: [REDACTED]\nnext: 1");
+    let t = format!("token: | # note\n  {RUN}\nnext: 1");
+    assert_eq!(redact(&t), "token: [REDACTED]\nnext: 1");
+    let t = format!("token: >- #x\r\n  {RUN}\r\nnext: 1");
+    assert_eq!(redact(&t), "token: [REDACTED]\r\nnext: 1");
+}
+
+#[test]
+fn yaml_continuation_is_measured_from_the_key_not_the_first_value_line() {
+    let t = format!("token: |\n      {RUN}\n  shallower\nnext: 1");
+    assert_eq!(redact(&t), "token: [REDACTED]\nnext: 1");
+    let t = format!("token:\n      {RUN}\n  shallower\nnext: 1");
+    assert_eq!(redact(&t), "token:\n      [REDACTED]\nnext: 1");
+    // A nested key: its sibling at the same indent is not part of the value.
+    let t = format!("a:\n  token: |\n    {RUN}\n    more\n  sib: 1");
+    assert_eq!(redact(&t), "a:\n  token: [REDACTED]\n  sib: 1");
+    let t = format!("a:\n  token:\n    {RUN}\n  sib: 1");
+    assert_eq!(redact(&t), "a:\n  token:\n    [REDACTED]\n  sib: 1");
+    let once = redact(&t);
+    assert_eq!(redact(&once), once);
+}
+
+#[test]
 fn yaml_value_on_the_next_line_is_redacted() {
     assert_eq!(redact(&yaml()), "token:\n  [REDACTED]");
     assert_eq!(
