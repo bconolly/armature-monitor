@@ -176,15 +176,24 @@ mod tests {
         assert_eq!(rows[2].turn, 0);
     }
 
+    /// A task row in the repo's file: `| T<n> ...`, or a judge fix row `| S<n>-fix<n> |`.
+    /// Header and `slice ` rows are neither.
+    fn is_task_line(line: &str) -> bool {
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let fix_row = line
+            .strip_prefix("| S")
+            .and_then(|rest| rest.split_once(" |"))
+            .and_then(|(id, _)| id.split_once("-fix"))
+            .is_some_and(|(slice, n)| digits(slice) && digits(n));
+        fix_row || (line.starts_with("| T") && !line.starts_with("| Task"))
+    }
+
     #[test]
     fn parses_the_current_repo_progress_file() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/plan/progress.md");
         let md = std::fs::read_to_string(path).expect("docs/plan/progress.md exists");
         let rows = parse_progress(&md);
-        let task_lines = md
-            .lines()
-            .filter(|l| l.starts_with("| T") && !l.starts_with("| Task"))
-            .count();
+        let task_lines = md.lines().filter(|l| is_task_line(l)).count();
         assert!(task_lines > 0);
         assert_eq!(rows.len(), task_lines);
         assert!(rows.iter().all(|r| r.turn <= 4));
