@@ -3,7 +3,7 @@
 //! in front must not hide a secret. Each scan that fails reads a bounded
 //! stretch and each that succeeds is consumed, so the work stays linear.
 
-use super::scan::{run_len, starts_with, starts_with_ci};
+use super::scan::{removed_at, run_len, starts_with, starts_with_ci};
 
 fn is_alnum(ch: char) -> bool {
     ch.is_ascii_alphanumeric()
@@ -108,7 +108,8 @@ fn is_blank(ch: char) -> bool {
 /// `Authorization: Basic <credentials>` (also `Proxy-Authorization`, quoted
 /// forms and `=`): keeps the header and scheme, redacts the credentials. Bare
 /// `Basic xyz` without the header is ordinary English, so it is left alone.
-pub(super) fn basic_auth(c: &[char], i: usize) -> Option<(usize, usize)> {
+/// The blank after the scheme may be one of the characters that were removed.
+pub(super) fn basic_auth(c: &[char], i: usize, breaks: &[bool]) -> Option<(usize, usize)> {
     if !starts_with_ci(c, i, "authorization") {
         return None;
     }
@@ -126,7 +127,7 @@ pub(super) fn basic_auth(c: &[char], i: usize) -> Option<(usize, usize)> {
     }
     j += 5;
     let ws = run_len(c, j, is_blank);
-    if ws == 0 {
+    if ws == 0 && !removed_at(breaks, j) {
         return None;
     }
     j += ws;

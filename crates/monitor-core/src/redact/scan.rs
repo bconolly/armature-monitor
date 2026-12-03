@@ -62,14 +62,20 @@ pub(super) fn token_shape(c: &[char], i: usize) -> Option<usize> {
     None
 }
 
-/// `Bearer <20+ token chars>` (case-insensitive scheme).
-pub(super) fn bearer(c: &[char], i: usize) -> Option<usize> {
+/// Whether something was removed just before position `j`.
+pub(super) fn removed_at(breaks: &[bool], j: usize) -> bool {
+    breaks.get(j) == Some(&true)
+}
+
+/// `Bearer <20+ token chars>` (case-insensitive scheme). The blank may be one
+/// of the characters that were removed.
+pub(super) fn bearer(c: &[char], i: usize, breaks: &[bool]) -> Option<usize> {
     if !starts_with_ci(c, i, "bearer") {
         return None;
     }
     let mut j = i + 6;
     let ws = run_len(c, j, |ch| ch == ' ' || ch == '\t');
-    if ws == 0 {
+    if ws == 0 && !removed_at(breaks, j) {
         return None;
     }
     j += ws;
@@ -120,7 +126,14 @@ pub(super) fn bare_run(c: &[char], from: usize) -> usize {
 /// Returns `(keep_end, end)`: `c[i..keep_end]` is kept verbatim and
 /// `c[keep_end..end]` is replaced. `end > i` always. `end == keep_end` means
 /// the value was already our marker: the whole match is kept as is.
-pub(super) fn match_at(c: &[char], i: usize, prev: Option<char>) -> Option<(usize, usize)> {
+///
+/// `breaks[k]` says something was removed just before `c[k]`; it may be empty.
+pub(super) fn match_at(
+    c: &[char],
+    i: usize,
+    prev: Option<char>,
+    breaks: &[bool],
+) -> Option<(usize, usize)> {
     // Block and URL shapes have no word boundary: gluing a letter in front of
     // `-----BEGIN` or `://` must not hide the secret.
     if let Some(end) = pem_block(c, i) {
@@ -130,7 +143,7 @@ pub(super) fn match_at(c: &[char], i: usize, prev: Option<char>) -> Option<(usiz
         return Some(m);
     }
     // Token shapes with a long distinctive prefix need no boundary either.
-    if let Some(m) = tokens::basic_auth(c, i) {
+    if let Some(m) = tokens::basic_auth(c, i, breaks) {
         return Some(m);
     }
     if let Some(end) = tokens::jwt(c, i)
@@ -142,7 +155,7 @@ pub(super) fn match_at(c: &[char], i: usize, prev: Option<char>) -> Option<(usiz
     let boundary = !prev.is_some_and(char::is_alphanumeric);
     if boundary {
         if let Some(end) = token_shape(c, i)
-            .or_else(|| bearer(c, i))
+            .or_else(|| bearer(c, i, breaks))
             .or_else(|| medicare_like(c, i))
         {
             return Some((i, end));

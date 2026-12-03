@@ -30,13 +30,17 @@
 mod planted;
 mod scan;
 mod tokens;
+pub(crate) mod visible;
 
 use scan::match_at;
+pub use visible::{redact_body, redact_line};
 
 const MAX_BYTES: usize = 16 * 1024;
 /// Extra input beyond the cap that the scan may see, so a secret starting
 /// before the cap is matched whole. `redact` bounds its input to the sum.
 const SCAN_MARGIN: usize = 4 * 1024;
+/// The most input any redaction reads.
+pub const MAX_SCANNED_BYTES: usize = MAX_BYTES + SCAN_MARGIN;
 const MARK: &str = "[REDACTED]";
 const TRUNC: &str = "…[truncated]";
 /// Cap on identifier-tail scanning so pathological input stays linear-ish.
@@ -45,9 +49,8 @@ const IDENT_SCAN_CAP: usize = 64;
 /// Characters that show nothing but reorder or split text: controls, line
 /// separators, annotation marks and Unicode's default-ignorable code points
 /// (soft hyphen, joiners, bidi marks, fillers, variation selectors, tags).
-/// Drop them before [`redact`], or one inside a secret hides part of it from
-/// the scan. Tab, newline and CR are controls too; keep tab, newline and CRLF
-/// where layout matters.
+/// One inside a secret hides part of it from [`redact`]; text that may hold
+/// them goes through [`redact_body`] or [`redact_line`], which drop them.
 pub fn invisible(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}'
@@ -60,7 +63,7 @@ pub fn invisible(c: char) -> bool {
 
 /// Cuts `text` to the scan bound on a char boundary; the flag says it was cut.
 fn bound_input(text: &str) -> (&str, bool) {
-    let limit = MAX_BYTES + SCAN_MARGIN;
+    let limit = MAX_SCANNED_BYTES;
     if text.len() <= limit {
         return (text, false);
     }
@@ -108,7 +111,7 @@ fn pass(text: &str) -> String {
         // Boundaries are judged on what was emitted, so a second pass sees the
         // same boundaries as the first.
         let prev = out.chars().next_back();
-        if let Some((keep_end, end)) = match_at(&chars, i, prev) {
+        if let Some((keep_end, end)) = match_at(&chars, i, prev, &[]) {
             out.extend(&chars[i..keep_end]);
             if end > keep_end {
                 out.push_str(MARK);
