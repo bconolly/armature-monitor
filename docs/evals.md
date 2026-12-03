@@ -22,3 +22,4 @@ Add a row when a defect is found after both reviewers passed. A second row for t
 |---|---|---|---|---|---|
 | 03/12/2026 | armature-monitor | S4 | Acceptance criteria | fail | SCORE: 3 of 7 met |
 | 03/12/2026 | armature-monitor | S4 | Acceptance criteria | fail | SCORE: 6 of 7 met |
+| 03/12/2026 | armature-monitor | S4 | Acceptance criteria | pass | SCORE: 7 of 7 met |
