@@ -37,6 +37,7 @@ fn parse_row(line: &str) -> Option<TaskRow> {
     let state = match norm(cells[1]).as_str() {
         "building" => TaskState::Building,
         "built" => TaskState::Built,
+        "reviewing" => TaskState::Reviewing,
         "reviewed" => TaskState::Reviewed,
         "done" => TaskState::Done,
         _ => return None,
@@ -80,6 +81,16 @@ mod tests {
         assert_eq!(rows[1].state, TaskState::Done);
         assert_eq!(rows[2].state, TaskState::Reviewed);
         assert_eq!(rows[3].state, TaskState::Built);
+    }
+
+    #[test]
+    fn parses_a_row_under_review_with_its_turn() {
+        let md = format!("| T1 | reviewing | 2 | base: {SHA} |\n| T2 | **Reviewing** | 0 | x |");
+        let rows = parse_progress(&md);
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["T1", "T2"]);
+        assert_eq!((rows[0].turn, rows[1].turn), (2, 0));
+        assert!(rows.iter().all(|r| r.state != TaskState::Done));
     }
 
     #[test]
@@ -207,6 +218,7 @@ mod tests {
             prop_oneof![
                 Just(TaskState::Building),
                 Just(TaskState::Built),
+                Just(TaskState::Reviewing),
                 Just(TaskState::Reviewed),
                 Just(TaskState::Done)
             ]
@@ -216,6 +228,7 @@ mod tests {
             match s {
                 TaskState::Building => "building",
                 TaskState::Built => "built",
+                TaskState::Reviewing => "reviewing",
                 TaskState::Reviewed => "reviewed",
                 TaskState::Done => "done",
             }

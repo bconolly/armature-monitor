@@ -28,6 +28,8 @@ pub struct AgentState {
 pub enum TaskState {
     Building,
     Built,
+    /// Both reviewers are running: there is no verdict yet.
+    Reviewing,
     Reviewed,
     Done,
 }
@@ -567,6 +569,7 @@ mod tests {
                 prop_oneof![
                     Just(TaskState::Building),
                     Just(TaskState::Built),
+                    Just(TaskState::Reviewing),
                     Just(TaskState::Reviewed),
                     Just(TaskState::Done)
                 ],

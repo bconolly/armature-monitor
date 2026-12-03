@@ -61,7 +61,9 @@ pub fn build_lane(plan: &[PlanTask], progress: &[TaskRow]) -> Vec<LaneSlice> {
             .get(t.id.as_str())
             .map_or(LaneState::NotStarted, |r| match r.state {
                 TaskState::Building => LaneState::Building,
-                TaskState::Built | TaskState::Reviewed => LaneState::InReview(r.turn),
+                TaskState::Built | TaskState::Reviewing | TaskState::Reviewed => {
+                    LaneState::InReview(r.turn)
+                }
                 TaskState::Done => LaneState::Done,
             });
         lane[index[&t.slice]].tasks.push(LaneTask {
@@ -115,6 +117,13 @@ mod tests {
     }
 
     #[test]
+    fn a_row_under_review_is_in_review_with_its_turn_and_never_done() {
+        let p = parse_progress("| T1 | reviewing | 2 | code: PASS, sec: PASS |\n");
+        let l = build_lane(&parse_plan(PLAN), &p);
+        assert_eq!(l[0].tasks[0].state_text, "in review, turn 2");
+    }
+
+    #[test]
     fn last_progress_row_wins() {
         let p = parse_progress("| T1 | building | 1 | a |\n| T1 | done | 1 | b |\n");
         let l = build_lane(&parse_plan(PLAN), &p);
@@ -150,6 +159,7 @@ mod tests {
         prop_oneof![
             Just(TaskState::Building),
             Just(TaskState::Built),
+            Just(TaskState::Reviewing),
             Just(TaskState::Reviewed),
             Just(TaskState::Done)
         ]
@@ -167,6 +177,19 @@ mod tests {
     }
 
     proptest! {
+        /// Whatever the detail cell claims, a running review is not a finished task.
+        #[test]
+        fn a_reviewing_row_shows_its_turn_and_never_done(
+            turn in 0u8..=4,
+            detail in "[ -{}~]{0,40}",
+        ) {
+            let md = format!("| T1 | reviewing | {turn} | {detail} |");
+            let l = build_lane(&parse_plan(PLAN), &parse_progress(&md));
+            let t = &l[0].tasks[0];
+            prop_assert_eq!(t.state, LaneState::InReview(turn));
+            prop_assert_eq!(&t.state_text, &format!("in review, turn {turn}"));
+        }
+
         #[test]
         fn never_panics_and_every_plan_task_appears_once(
             plan in any::<String>(),

@@ -23,6 +23,11 @@ const PROGRESS_B: &str = "# Progress\n\n| id | state | turn | detail |\n|---|---
 | T1 | done | 1 | ok |\n| T2 | done | 2 | ok |\n| T3 | built | 2 | base: abc, head: def |\n\
 | T4 | building | 0 | base: def |\n";
 
+const PROGRESS_REVIEWING: &str =
+    "# Progress\n\n| id | state | turn | detail |\n|---|---|---|---|\n\
+| T1 | done | 1 | ok |\n| T2 | done | 2 | ok |\n| T3 | reviewing | 2 | base: abc |\n\
+| T4 | building | 0 | base: def |\n";
+
 const RUST_OLD: &str = "let total = 1;";
 const RUST_NEW: &str = "let total = 42; // answer\nlet name = \"crab\";\nfn main() { loop {} }";
 
@@ -104,6 +109,35 @@ async fn lane_lists_slices_in_plan_order_with_state_text_and_follows_progress_md
     rig.write_plan(&PLAN.replace("Approval dialog", "Approve the plan"));
     page.wait_for_text("Approve the plan").await;
     assert_eq!(page.eval("window.__noReload").await, json!(1));
+    assert_no_console_errors(&mut page).await;
+}
+
+/// AC-12 and AC-13: a task whose reviewers are running stays in the lane as text.
+#[tokio::test]
+async fn lane_shows_a_task_under_review_as_in_review_with_its_turn_and_not_done() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start();
+    rig.write_plan(PLAN);
+    rig.write_progress(PROGRESS_A);
+    let mut page = browser.open(&rig.launch_url()).await;
+    page.wait_for_text("Parse the transcript").await;
+
+    page.eval("window.__noReload = 1").await;
+    rig.write_progress(PROGRESS_REVIEWING);
+    page.wait_for_text("in review, turn 2").await;
+    let rows = lane_rows(&mut page).await;
+    assert_eq!(
+        rows[1][1][0],
+        json!(["Task lane view", "T3", "in review, turn 2"])
+    );
+    assert_eq!(page.eval("window.__noReload").await, json!(1));
+    if let Some(out) = std::env::var_os("ARMATURE_PROOF_DIR").map(std::path::PathBuf::from) {
+        std::fs::create_dir_all(&out).unwrap();
+        page.eval("document.getElementById('lane').scrollIntoView()")
+            .await;
+        page.screenshot(&out.join("s4-fix2-lane-reviewing.png"))
+            .await;
+    }
     assert_no_console_errors(&mut page).await;
 }
 
