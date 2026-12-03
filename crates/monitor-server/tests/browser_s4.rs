@@ -1,5 +1,5 @@
 //! Slice S4 in a real headless Chrome against the real server: the crab scene on WebGPU
-//! (AC-1, AC-2, AC-3, AC-5, AC-28, AC-29). `browser_s4_fallback.rs` has AC-38. Skips with a
+//! (AC-1, AC-2, AC-3, AC-5, AC-28, AC-29, including the code panel's typing-in). `browser_s4_fallback.rs` has AC-38. Skips with a
 //! message when no Chrome is installed or Chrome has no GPU adapter. Chrome cannot start
 //! inside a macOS sandbox.
 //!
@@ -11,10 +11,10 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::browser::{Browser, Page, PageSetup};
-use common::rig::Rig;
+use common::rig::{Rig, DEV_ID};
 use common::scene::*;
 use monitor_core::persona::NAMED;
-use serde_json::json;
+use serde_json::{json, Value};
 
 macro_rules! chrome_or_skip {
     () => {
@@ -330,4 +330,65 @@ async fn without_reduced_motion_the_same_session_does_run_a_frame_loop() {
         frames_requested(&mut page).await > before,
         "no frames were asked for without reduced motion"
     );
+}
+
+/// Notes how each typing row stands the moment it enters the page. The observer runs before
+/// the next frame, so a 0.4 s animation cannot finish unseen.
+const WATCH_TYPING: &str = r#"(() => {
+  window.__typed = [];
+  new MutationObserver(records => {
+    for (const node of records.flatMap(r => [...r.addedNodes])) {
+      if (!node.querySelectorAll || !node.isConnected) continue;
+      const rows = node.matches('.ln.typing') ? [node] : node.querySelectorAll('.ln.typing');
+      for (const row of rows) {
+        const running = row.getAnimations().map(a => [a.animationName, a.playState]);
+        const s = getComputedStyle(row), box = row.getBoundingClientRect();
+        const shown = s.display !== 'none' && s.visibility === 'visible' && s.opacity === '1'
+          && s.clipPath === 'none' && box.width > 0 && box.height > 0;
+        window.__typed.push({running, shown});
+      }
+    }
+  }).observe(document, {childList: true, subtree: true});
+})()"#;
+
+/// Sends one edit of two added lines to an open page and returns what `WATCH_TYPING` saw.
+async fn new_code_rows(browser: &Browser, reduced: bool) -> Vec<Value> {
+    let rig = Rig::start_with(30, &[]);
+    let setup = PageSetup {
+        init_scripts: vec![WATCH_TYPING.to_string()],
+        reduced_motion: reduced,
+    };
+    let mut page = browser.open_with(&rig.launch_url(), &setup).await;
+    page.wait_for_text("Connected").await;
+    assert_eq!(
+        page.eval("matchMedia('(prefers-reduced-motion: reduce)').matches")
+            .await,
+        json!(reduced),
+        "the page has the motion preference this case asks for"
+    );
+    rig.append_edit_by(DEV_ID, "src/lib.rs", "x", "fn fresh() {}\nfn also() {}");
+    page.wait_for_js("window.__typed.length >= 2").await;
+    let typed = page.eval("window.__typed").await;
+    assert_console_errors(&mut page).await;
+    typed.as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn reduced_motion_shows_new_code_rows_at_once_with_no_typing_animation() {
+    let browser = chrome_or_skip!();
+    for row in new_code_rows(&browser, true).await {
+        assert_eq!(row, json!({"running": [], "shown": true}));
+    }
+}
+
+#[tokio::test]
+async fn without_reduced_motion_new_code_rows_do_type_in() {
+    // The control for the test above: the same watcher sees the animation when it is on.
+    let browser = chrome_or_skip!();
+    for row in new_code_rows(&browser, false).await {
+        assert_eq!(
+            row,
+            json!({"running": [["typing-in", "running"]], "shown": false})
+        );
+    }
 }
