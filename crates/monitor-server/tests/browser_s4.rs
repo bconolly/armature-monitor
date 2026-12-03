@@ -177,6 +177,14 @@ async fn scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_
         role.starts_with("using "),
         "a working crab shows its role line: {dev}"
     );
+    // These two have only ever sent text, so their role line is the persona's static one.
+    for (name, role) in [
+        ("code-reviewer", "reading the diff"),
+        ("security-reviewer", "checking trust edges"),
+    ] {
+        let l = labels.iter().find(|l| l[0] == json!(name)).unwrap();
+        assert_eq!(l, &json!([name, "reviewing", role]), "{labels:?}");
+    }
     let canvas = page
         .eval("(() => { const c = document.querySelectorAll('#stage canvas'); const c0 = c[0]; return [c.length, c0.getAttribute('aria-hidden'), c0.tabIndex, c0.hasAttribute('tabindex')]; })()")
         .await;
@@ -197,6 +205,9 @@ async fn scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_
         "{announced:?}"
     );
 
+    // The stage goes to the top so every roster row under it is in the proof shot.
+    page.eval("document.querySelector('#stage').scrollIntoView({block: 'start'})")
+        .await;
     let png = proof_dir(&rig).join("s4-scene.png");
     keep_busy(&rig, &WORKERS);
     page.screenshot(&png).await;

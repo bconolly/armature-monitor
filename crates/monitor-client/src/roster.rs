@@ -2,6 +2,7 @@
 
 use crate::Dom;
 use monitor_core::announce::{editing, Announcer, Entry, State};
+use monitor_core::persona::persona_for;
 use monitor_core::{Activity, AgentStatus, Snapshot};
 
 pub const LIST_ID: &str = "roster";
@@ -13,7 +14,7 @@ pub const LIVE_ID: &str = "announcer";
 pub struct Row {
     pub name: String,
     pub state: &'static str,
-    /// What an awake agent is doing; asleep and done agents have none.
+    /// Role line: what an awake agent is doing. Asleep and done agents have none.
     pub detail: Option<String>,
     /// The file being edited, for the announcement; the list does not show it.
     pub file: Option<String>,
@@ -28,6 +29,11 @@ fn state_text(status: Option<AgentStatus>, activity: Activity) -> &'static str {
     }
 }
 
+/// The tool in use if known, else the persona's fixed line.
+fn role_line(name: &str, tool: Option<&str>) -> String {
+    tool.map_or_else(|| persona_for(name).role.into(), |t| format!("using {t}"))
+}
+
 /// Agents with a record come first, then agents known only from transcript
 /// activity, which is all a transcript line gives.
 pub fn rows(snap: &Snapshot) -> Vec<Row> {
@@ -39,11 +45,7 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
             .map_or(Activity::Asleep, |x| x.state);
         let state = state_text(Some(a.status), activity);
         let awake = matches!(state, "working" | "reviewing");
-        let detail = a
-            .last_tool
-            .as_ref()
-            .filter(|_| awake)
-            .map(|t| format!("using {t}"));
+        let detail = awake.then(|| role_line(&a.name, a.last_tool.as_deref()));
         Row {
             name: a.name.clone(),
             state,
@@ -58,11 +60,8 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
         .map(|x| Row {
             name: x.name.clone(),
             state: state_text(None, x.state),
-            detail: x
-                .last_tool
-                .as_ref()
-                .filter(|_| x.state != Activity::Asleep)
-                .map(|t| format!("using {t}")),
+            detail: (x.state != Activity::Asleep)
+                .then(|| role_line(&x.name, x.last_tool.as_deref())),
             file: editing(snap, &x.name).map(Into::into),
         });
     known.chain(seen).collect()
@@ -194,12 +193,12 @@ mod tests {
             ]
         );
         assert_eq!(r[0].detail.as_deref(), Some("using Edit"));
-        assert_eq!(r[1].detail, None);
+        assert_eq!(r[1].detail.as_deref(), Some("on the job"));
         assert!(r[2..].iter().all(|x| x.detail.is_none()));
     }
 
     #[test]
-    fn an_agent_seen_only_in_activity_still_gets_a_row_without_a_role_line() {
+    fn an_awake_agent_with_no_tool_shows_its_persona_role_line_and_a_sleeper_none() {
         // The server learns agents from transcript lines, which carry activity
         // and no agent record, so the roster must not depend on the latter.
         let s = snap_with(
@@ -222,7 +221,25 @@ mod tests {
                 ("tester", "asleep"),
             ]
         );
-        assert!(r.iter().all(|x| x.detail.is_none()));
+        let lines: Vec<_> = r.iter().map(|x| x.detail.as_deref()).collect();
+        assert_eq!(
+            lines,
+            [
+                Some("on the job"),
+                Some("writing code"),
+                Some("reading the diff"),
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn an_agent_with_a_record_and_no_tool_shows_its_persona_role_line() {
+        let s = snap_with(
+            vec![agent("security-reviewer", AgentStatus::Active, None)],
+            vec![("security-reviewer", Activity::Reviewing)],
+        );
+        assert_eq!(rows(&s)[0].detail.as_deref(), Some("checking trust edges"));
     }
 
     fn row(name: &str, state: &'static str) -> Row {

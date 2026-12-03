@@ -315,7 +315,11 @@ async fn agents_wake_on_activity_edits_arrive_live_and_silence_puts_them_to_slee
     );
     assert!(v.until_state("developer", "working").await);
     let dev = v.row("developer").unwrap();
-    assert_eq!(dev.detail, None, "no role line without a tool in the state");
+    assert_eq!(
+        dev.detail.as_deref(),
+        Some("writing code"),
+        "with no tool yet, the persona's role line"
+    );
     assert!(v.row("code-reviewer").is_none());
 
     // A new edit shows up on the same socket, without a reload (AC-9), and the
