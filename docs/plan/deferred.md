@@ -225,3 +225,4 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | S4-fix1-code-1 | S4-fix1 | crates/monitor-core/src/progress.rs:40 parser drops rows in the reviewing state so a task vanishes from the lane during review | code-reviewer | fixed in S4-fix2 |
 | S4-fix1-code-2 | S4-fix1 | crates/monitor-server/tests/common/scene.rs:215 shelf area threshold is in canvas pixels while the probe counts screenshot pixels; compare in sampled units | code-reviewer | open |
 | S4-fix1-sec-1 | S4-fix1 | web/dist/monitor_client_bg.wasm integrity rests on the developer rebuild; keep a rebuild-and-diff check in CI or the T44 release step | security-reviewer | open |
+| S4-fix3-code-1 | S4-fix3 | crates/monitor-server/tests/browser_s4.rs:342 the typing watcher selects rows by the typing class so a different valid reduced-motion fix would time out; select added rows instead | code-reviewer | open |
