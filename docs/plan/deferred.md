@@ -222,6 +222,6 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T35-sec-1 | T35 | crates/monitor-core/src/ingest/extract.rs tool_name forwards any charset-valid name up to 64 chars that the redactor passes; accept only known tool names plus mcp__*__* to close a residual unrecognised-secret path | security-reviewer | open |
 | T35-code-4 | T35 | crates/monitor-core/src/event.rs wire_kind_of_every_variant omits Event::Tool so the server-side serde round-trip for the tool kind has no test | code-reviewer | open |
 | T35-code-5 | T35 | docs/plan/architecture.md not updated for the tool wire kind and AgentActivity.last_tool; needs owner confirmation to edit | code-reviewer | open |
-| S4-fix1-code-1 | S4-fix1 | crates/monitor-core/src/progress.rs:40 parser drops rows in the reviewing state so a task vanishes from the lane during review | code-reviewer | planned in S4-fix2 |
+| S4-fix1-code-1 | S4-fix1 | crates/monitor-core/src/progress.rs:40 parser drops rows in the reviewing state so a task vanishes from the lane during review | code-reviewer | fixed in S4-fix2 |
 | S4-fix1-code-2 | S4-fix1 | crates/monitor-server/tests/common/scene.rs:215 shelf area threshold is in canvas pixels while the probe counts screenshot pixels; compare in sampled units | code-reviewer | open |
 | S4-fix1-sec-1 | S4-fix1 | web/dist/monitor_client_bg.wasm integrity rests on the developer rebuild; keep a rebuild-and-diff check in CI or the T44 release step | security-reviewer | open |

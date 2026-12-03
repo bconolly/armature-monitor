@@ -44,3 +44,4 @@
 | T35 | done | 2 | base: b1648d0d1bdf15531e68282eef2b22552e7b43de, head: ebd4144dbe4a7ac0e133c64b637dbe2f124c6d2a, code: PASS, sec: PASS, 3 deferred, closed: code-1@2f, code-2@2f, code-3@2f, sec-1@2d, code-4@2d, code-5@2d, msg: "Approve naga and screenshots (Recommended)", msg: "Fix it in T35 (Recommended)", msg: "Approve screenshots (Recommended)", msg: "Accept harness-only drift (Recommended)" |
 | slice S4 | judged-fail | 03/12/2026 |
 | S4-fix1 | done | 1 | base: 855df0f8b74b168466f48c1613fecc7cbba63a54, head: 8dd7b97e037dc9c97ac2336279bf0d1453585923, code: PASS, sec: PASS, 3 deferred, closed: code-1@1d, code-2@1d, sec-1@1d, msg: "Approve plank (Recommended)" |
+| S4-fix2 | done | 1 | base: 7618fdb1947f738398935518f8440b7d8c72a0a1, head: ca98133fd39bc93cad9dcc11834ee933a76cdb57, code: PASS, sec: PASS, 0 deferred, closed: none |
