@@ -1,7 +1,7 @@
 //! The agent roster: one row per agent with its state as real text.
 
 use crate::Dom;
-use monitor_core::announce::{Announcer, Entry, State};
+use monitor_core::announce::{editing, Announcer, Entry, State};
 use monitor_core::{Activity, AgentStatus, Snapshot};
 
 pub const LIST_ID: &str = "roster";
@@ -15,6 +15,8 @@ pub struct Row {
     pub state: &'static str,
     /// What an awake agent is doing; asleep and done agents have none.
     pub detail: Option<String>,
+    /// The file being edited, for the announcement; the list does not show it.
+    pub file: Option<String>,
 }
 
 fn state_text(status: Option<AgentStatus>, activity: Activity) -> &'static str {
@@ -46,6 +48,7 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
             name: a.name.clone(),
             state,
             detail,
+            file: editing(snap, &a.name).map(Into::into),
         }
     });
     let seen = snap
@@ -60,6 +63,7 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
                 .as_ref()
                 .filter(|_| x.state != Activity::Asleep)
                 .map(|t| format!("using {t}")),
+            file: editing(snap, &x.name).map(Into::into),
         });
     known.chain(seen).collect()
 }
@@ -73,14 +77,16 @@ fn announce_state(text: &str) -> State {
     }
 }
 
-/// Announces state changes in `region`, one child per line. The region is
-/// left untouched when nothing changed, so an unchanged snapshot is silent.
+/// Announces state changes, and the file an agent starts editing, in `region`,
+/// one child per line. The region is left untouched
+/// when nothing changed, so an unchanged snapshot is silent.
 pub fn announce<D: Dom>(dom: &D, region: &D::Node, announcer: &mut Announcer, rows: &[Row]) {
     let entries: Vec<Entry> = rows
         .iter()
         .map(|r| Entry {
             name: r.name.clone(),
             state: announce_state(r.state),
+            file: r.file.clone(),
         })
         .collect();
     let lines = announcer.observe(&entries);
@@ -224,7 +230,54 @@ mod tests {
             name: name.into(),
             state,
             detail: None,
+            file: None,
         }
+    }
+
+    #[test]
+    fn a_row_carries_the_file_its_working_agent_is_editing_and_it_is_announced_as_text() {
+        use monitor_core::Edit;
+        let mut s = Snapshot::default();
+        s.apply(&Event::Tick { now_ms: 1_000 });
+        for name in ["dev", "known"] {
+            s.apply(&Event::Activity {
+                agent: name.into(),
+                ts_ms: 1_000,
+            });
+        }
+        s.apply(&Event::Agent(agent("known", AgentStatus::Active, None)));
+        let dom = FakeDom::with_containers();
+        let region = dom.by_id(LIVE_ID).unwrap();
+        let mut a = Announcer::default();
+        announce(&dom, &region, &mut a, &rows(&s));
+        for (id, name) in [("1", "dev"), ("2", "known")] {
+            s.apply(&Event::Edit(Edit {
+                id: id.into(),
+                path: "/work/src/<b>.rs".into(),
+                agent: Some(name.into()),
+                old: String::new(),
+                new: String::new(),
+                ts_ms: 1_000,
+            }));
+        }
+        let r = rows(&s);
+        assert!(r
+            .iter()
+            .all(|x| x.file.as_deref() == Some("/work/src/<b>.rs")));
+        announce(&dom, &region, &mut a, &r);
+        let said: Vec<_> = dom
+            .children_of(region)
+            .iter()
+            .map(|c| dom.texts()[*c].clone())
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "known started editing src/<b>.rs",
+                "dev started editing src/<b>.rs"
+            ]
+        );
+        assert!(dom.tags().iter().all(|t| t != "b"));
     }
 
     #[test]
@@ -253,6 +306,7 @@ mod tests {
             name: "dev".into(),
             state: "working",
             detail: Some("using Edit".into()),
+            file: None,
         }];
         render(&dom, &list, &rs);
         render(&dom, &list, &rs);

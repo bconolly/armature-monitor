@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 18d65afc468eeb8428a966f247dd756208b4da48b09c1183a3787b97e73664b8 # shrinks to name = "a", from = Asleep, to = Asleep
+cc f29f54256241766fdd219c0320a5c6e64df342d00c10ac9dc0bab26b2c91e27e # shrinks to dir = "", file = "a", at = 0, split = 18, hidden = "\u{200b}"
