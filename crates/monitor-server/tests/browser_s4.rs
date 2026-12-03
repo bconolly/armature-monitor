@@ -70,7 +70,7 @@ async fn scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_
     keep_busy(&rig, &WORKERS);
     rig.append_text("developer is working");
     // The live region holds only the latest change, so read it as the workers wake.
-    page.wait_for_js("[...document.querySelectorAll('#announcer p')].some(p => / started (working|reviewing)$/.test(p.innerText))")
+    page.wait_for_js("[...document.querySelectorAll('#announcer p')].some(p => / started (working|reviewing|editing src\\/scene\\.rs)$/.test(p.innerText))")
         .await;
     let announced = page
         .eval("[...document.querySelectorAll('#announcer p')].map(p => p.innerText)")
@@ -186,10 +186,10 @@ async fn scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_
         .await;
     assert_eq!(live, json!("polite"));
     let line = |l: &String| {
-        // An optional trailing file path is allowed (T34-code-1).
         [" started working", " started reviewing", " went to sleep"]
             .iter()
-            .any(|tail| l.contains(tail))
+            .any(|tail| l.ends_with(tail))
+            || l == "developer started editing src/scene.rs"
     };
     assert!(announced.iter().all(line), "{announced:?}");
     assert!(
@@ -330,6 +330,54 @@ async fn without_reduced_motion_the_same_session_does_run_a_frame_loop() {
         frames_requested(&mut page).await > before,
         "no frames were asked for without reduced motion"
     );
+}
+
+/// Keeps every line the live region is given; a later change replaces the lines on screen.
+const WATCH_ANNOUNCER: &str = r#"(() => {
+  window.__said = [];
+  new MutationObserver(records => {
+    for (const r of records) {
+      if (r.target.id !== 'announcer') continue;
+      for (const n of r.addedNodes) window.__said.push([n.textContent, n.children.length]);
+    }
+  }).observe(document, {childList: true, subtree: true});
+})()"#;
+
+#[tokio::test]
+async fn the_live_region_names_the_edited_file_redacted_and_once_per_stint() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with(30, &[(DESIGNER_ID, "designer")]);
+    let setup = PageSetup {
+        init_scripts: vec![WATCH_ANNOUNCER.to_string()],
+        reduced_motion: false,
+    };
+    let mut page = browser.open_with(&rig.launch_url(), &setup).await;
+    page.wait_for_text("Connected").await;
+    rig.append_edit_by(DEV_ID, "src/parser.rs", "x", "y");
+    page.wait_for_js(
+        "window.__said.some(([t]) => t === 'developer started editing src/parser.rs')",
+    )
+    .await;
+    // A second file in the same stint says nothing; the designer's line below marks that the
+    // page has taken it in. Its path has a bidi override, markup, and a secret split by a
+    // zero-width space. The secret is built from pieces so none sits in the source.
+    rig.append_edit_by(DEV_ID, "src/other.rs", "x", "y");
+    let secret = ["sk", "_live_", &"X".repeat(10), "\u{200b}", &"X".repeat(14)].concat();
+    rig.append_edit_by(DESIGNER_ID, &format!("{secret}/\u{202e}<b>.rs"), "x", "y");
+    page.wait_for_js("window.__said.some(([t]) => t.startsWith('designer started editing'))")
+        .await;
+    assert_eq!(
+        page.eval("window.__said").await,
+        json!([
+            ["developer started working", 0],
+            ["developer started editing src/parser.rs", 0],
+            ["designer started working", 0],
+            ["designer started editing [REDACTED]/<b>.rs", 0],
+        ])
+    );
+    let shown = page.text().await;
+    assert!(!shown.contains(&"X".repeat(12)), "{shown}");
+    assert_console_errors(&mut page).await;
 }
 
 /// Notes how each typing row stands the moment it enters the page. The observer runs before
