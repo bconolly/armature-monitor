@@ -343,6 +343,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn exactly_the_secret_is_replaced_and_nothing_more() {
+        let g = ["gh", "p_", &"Q".repeat(24)].concat();
+        // Found only in the text as it came: the replaced range must line up.
+        assert_eq!(
+            redact_line(&format!("a\u{200b}bc\u{200b}{g} z")),
+            "abc[REDACTED] z"
+        );
+        // A value that is only a removed character leaves no marker behind.
+        assert_eq!(redact_line("password=\u{200b}"), "password=");
+        // A removal elsewhere changes neither word starts nor what follows a match.
+        let plain = "risk-assessment-of-the-whole-estate";
+        assert_eq!(redact_line(&format!("{plain}\u{200b}")), plain);
+        let two = format!("{}{g}", "7".repeat(10));
+        assert_eq!(redact_line(&format!("{two}\u{200b}")), "[REDACTED]");
+        // Without a removed line break, text after a key's value stays.
+        assert_eq!(
+            redact_line("token=abc /tail\u{200b}"),
+            "token=[REDACTED] /tail"
+        );
+    }
+
+    #[test]
+    fn the_margin_cut_falls_back_to_a_character_boundary() {
+        let text = format!("\u{1}{}{}", "é".repeat(9_000), "a".repeat(10_000));
+        assert_eq!(
+            redact_body(&text),
+            ["é".repeat(8_191).as_str(), TRUNC].concat()
+        );
+    }
+
+    #[test]
     fn many_removals_stay_fast() {
         let start = std::time::Instant::now();
         for unit in [
