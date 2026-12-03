@@ -46,8 +46,8 @@ const IDENT_SCAN_CAP: usize = 64;
 /// separators, annotation marks and Unicode's default-ignorable code points
 /// (soft hyphen, joiners, bidi marks, fillers, variation selectors, tags).
 /// Drop them before [`redact`], or one inside a secret hides part of it from
-/// the scan. Tab, newline and CR are controls too; keep them where layout
-/// matters.
+/// the scan. Tab, newline and CR are controls too; keep tab, newline and CRLF
+/// where layout matters.
 pub fn invisible(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}'

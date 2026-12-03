@@ -3,7 +3,7 @@
 //! Contract: every string that leaves here is cleaned on its raw text (control
 //! and invisible characters dropped, then redacted, then capped) before any
 //! JSON serialisation, so neither a hidden character nor escaping can hide a
-//! secret from the redactor. Edit bodies alone keep tab, newline and CR.
+//! secret from the redactor. Edit bodies alone keep tab, newline and CRLF.
 //! Only `user` and `assistant` lines are read. Edit events come from the
 //! assistant `tool_use` input alone, never from `toolUseResult`.
 
@@ -159,12 +159,22 @@ fn cleaned(s: &str, max: usize) -> Option<String> {
 }
 
 /// An edit's old or new text: cleaned like [`cleaned`], but tab, newline and
-/// CR stay so the code keeps its layout. The redactor applies the cap.
+/// CRLF stay so the code keeps its layout. A CR with no LF right after it goes:
+/// the page gives it no width, so a secret split by one would look whole.
+/// The redactor applies the cap.
 fn cleaned_body(t: &str) -> String {
-    let all: String = t
-        .chars()
-        .filter(|&c| matches!(c, '\t' | '\n' | '\r') || !invisible(c))
-        .collect();
+    let mut chars = t.chars().peekable();
+    let mut all = String::with_capacity(t.len());
+    while let Some(c) = chars.next() {
+        let keep = match c {
+            '\t' | '\n' => true,
+            '\r' => chars.peek() == Some(&'\n'),
+            _ => !invisible(c),
+        };
+        if keep {
+            all.push(c);
+        }
+    }
     redact(&all)
 }
 
@@ -660,7 +670,8 @@ mod tests {
     const HIDDEN: &[std::ops::RangeInclusive<char>] = &[
         '\0'..='\u{8}',
         '\u{b}'..='\u{c}',
-        '\u{e}'..='\u{1f}',
+        // CR counts as hidden: alone it takes no width on the page.
+        '\r'..='\u{1f}',
         '\u{7f}'..='\u{9f}',
         '\u{ad}'..='\u{ad}',
         '\u{34f}'..='\u{34f}',
@@ -712,6 +723,22 @@ mod tests {
             assert_eq!(e[0].old, "a\n\tk [REDACTED]\r\n", "old {hidden:?}");
             assert_eq!(e[0].new, "a\n\tk [REDACTED]\r\n", "new {hidden:?}");
         }
+    }
+
+    /// No CR is left that is not part of a CRLF line ending.
+    fn has_lone_cr(t: &str) -> bool {
+        t.replace("\r\n", "").contains('\r')
+    }
+
+    #[test]
+    fn a_lone_cr_is_dropped_and_crlf_is_kept() {
+        let s = fake_secret();
+        let (head, tail) = s.split_at(18);
+        let text = format!("a\r\nk {head}\r{tail}\r\r\nb\r");
+        let v = tool_line(None, Some(T), edit_block("/p/a.rs", &text, &text));
+        let e = edits(&run(&mut Extractor::new(), &v));
+        assert_eq!(e[0].old, "a\r\nk [REDACTED]\r\nb");
+        assert_eq!(e[0].new, "a\r\nk [REDACTED]\r\nb");
     }
 
     /// Code made of pieces that hold no secret shape.
@@ -959,13 +986,32 @@ mod tests {
 
         #[test]
         fn a_split_secret_never_survives_in_a_path_or_a_name(split in splits()) {
-            // Tab, newline and CR are dropped from names and paths too.
+            // Names and paths lose CR (and tab and newline) wherever it is.
             let mut ex = Extractor::new();
             ex.name_agent(AID, &format!("dev {split}"));
             let v = tool_line(Some(AID), Some(T), edit_block(&format!("/p/{split}/a.rs"), "a", "b"));
             let e = edits(&run(&mut ex, &v));
             prop_assert_eq!(e[0].path.as_str(), "/p/[REDACTED]/a.rs");
             prop_assert_eq!(e[0].agent.as_deref(), Some("dev [REDACTED]"));
+        }
+
+        #[test]
+        fn a_run_of_crs_never_joins_a_secret_invisibly(
+            at in 1usize..32, crs in 1usize..5, lf in any::<bool>(), in_old in any::<bool>(),
+        ) {
+            let s = fake_secret();
+            let (head, tail) = s.split_at(at);
+            let run_of = format!("{}{}", "\r".repeat(crs), if lf { "\n" } else { "" });
+            let text = format!("pre {head}{run_of}{tail} post");
+            let (old, new) = if in_old { (text.as_str(), "n") } else { ("o", text.as_str()) };
+            let v = tool_line(None, Some(T), edit_block("/p/a.rs", old, new));
+            let e = edits(&run(&mut Extractor::new(), &v));
+            let body = if in_old { &e[0].old } else { &e[0].new };
+            // A run ending in LF stays a visible break; any other run vanishes.
+            let shown = redact(&format!("pre {head}{}{tail} post", if lf { "\r\n" } else { "" }));
+            prop_assert_eq!(body, &shown);
+            prop_assert!(!has_lone_cr(body), "{:?}", body);
+            prop_assert!(lf || body == "pre [REDACTED] post", "{:?}", body);
         }
 
         #[test]

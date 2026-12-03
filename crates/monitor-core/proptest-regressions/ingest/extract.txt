@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 68d02f31d9fc06d99f229eee2335d001458d58afd436d18c7d136f154f897ce1 # shrinks to split = "s\u{e0080}k_live_XXXXXXXXXXXXXXXXXXXXXXXX"
+cc 6f6bed9a2c0aba8a1ba1ec0237361c5c87ac49dfee5142002de70a2f013ae47e # shrinks to split = "s\rk_live_XXXXXXXXXXXXXXXXXXXXXXXX", tool = 0, in_old = false
