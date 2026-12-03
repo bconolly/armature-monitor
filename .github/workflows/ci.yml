@@ -100,39 +100,3 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash .github/scripts/check-commit-size.sh "$BASE_SHA" "$HEAD_SHA"
-  # TEMPORARY (T66): prints the runner's client wasm hashes. Remove once recorded.
-  # A separate job, so it neither depends on nor blocks the gating steps.
-  wasm-hash:
-    if: github.event_name == 'push' # the branch commit itself, not a merge commit
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch (no release tags; SHA verified)
-        with:
-          toolchain: "1.97.0"
-          targets: wasm32-unknown-unknown
-      - run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
-      - name: T66 wasm hashes
-        run: |
-          home="${CARGO_HOME:-$HOME/.cargo}"
-          RUSTFLAGS="--remap-path-prefix=$home=/cargo" \
-            cargo build --locked -p monitor-client --target wasm32-unknown-unknown --release --target-dir "$RUNNER_TEMP/wasm"
-          wasm-bindgen --target web --no-typescript --out-dir "$RUNNER_TEMP/dist" \
-            "$RUNNER_TEMP/wasm/wasm32-unknown-unknown/release/monitor_client.wasm"
-          echo "T66 tools:"
-          rustc -vV
-          wasm-bindgen --version
-          rustup component list --installed
-          ls "$home/registry/src"
-          echo "T66 runner hashes (lock file, compiler wasm, bindgen wasm, bindgen js):"
-          sha256sum Cargo.lock "$RUNNER_TEMP/wasm/wasm32-unknown-unknown/release/monitor_client.wasm" \
-            "$RUNNER_TEMP/dist/monitor_client_bg.wasm" "$RUNNER_TEMP/dist/monitor_client.js"
-          echo "T66 local macOS arm64 hashes, same order:"
-          echo "6b6c148617508f375691f03aa9c07a721526c36a0f3d44e414629a6089aab902  Cargo.lock"
-          echo "5cfa87af9d85910c20fc5c5d2f459c708cd48f1fc514d607da2f6003b0016d8f  monitor_client.wasm"
-          echo "ee700fd764d1c0b9c3b24f774062cb39a03e48524a68f52fbe4d3bb27f5c8da1  monitor_client_bg.wasm"
-          echo "e9f16477adf89cc949f8133bf161b3702f138086545d256d76b5e3d90d0e8ffb  monitor_client.js"
