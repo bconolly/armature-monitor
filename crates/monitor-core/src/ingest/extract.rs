@@ -1,9 +1,9 @@
 //! Turns one transcript line into events. Pure, no IO.
 //!
 //! Contract: every string that leaves here is cleaned on its raw text (control
-//! characters dropped, then redacted, then capped) before any JSON
-//! serialisation (names, ids and paths also lose bidi and zero-width
-//! characters), so escaping can never hide a secret from the redactor.
+//! and invisible characters dropped, then redacted, then capped) before any
+//! JSON serialisation, so neither a hidden character nor escaping can hide a
+//! secret from the redactor. Edit bodies alone keep tab, newline and CR.
 //! Only `user` and `assistant` lines are read. Edit events come from the
 //! assistant `tool_use` input alone, never from `toolUseResult`.
 
@@ -156,6 +156,16 @@ fn cleaned(s: &str, max: usize) -> Option<String> {
         return None;
     }
     Some(redact(&all).chars().take(max).collect())
+}
+
+/// An edit's old or new text: cleaned like [`cleaned`], but tab, newline and
+/// CR stay so the code keeps its layout. The redactor applies the cap.
+fn cleaned_body(t: &str) -> String {
+    let all: String = t
+        .chars()
+        .filter(|&c| matches!(c, '\t' | '\n' | '\r') || !invisible(c))
+        .collect();
+    redact(&all)
 }
 
 /// The tool's name when it is a short plain identifier that the redactor leaves alone. Anything
@@ -340,7 +350,13 @@ impl Extractor {
             if denied {
                 self.stats.denied_edits += 1;
             }
-            let body = |t: &str| if denied { String::new() } else { redact(t) };
+            let body = |t: &str| {
+                if denied {
+                    String::new()
+                } else {
+                    cleaned_body(t)
+                }
+            };
             out.push(Event::Edit(Edit {
                 id,
                 path: shown.clone(),
@@ -638,6 +654,83 @@ mod tests {
         assert!(!json.contains(&"X".repeat(12)), "{json}");
     }
 
+    /// Unicode's default-ignorable code points, plus the other characters that
+    /// show nothing between two letters (line separators, annotation marks) and
+    /// the controls. Written out here, apart from the code under test.
+    const HIDDEN: &[std::ops::RangeInclusive<char>] = &[
+        '\0'..='\u{8}',
+        '\u{b}'..='\u{c}',
+        '\u{e}'..='\u{1f}',
+        '\u{7f}'..='\u{9f}',
+        '\u{ad}'..='\u{ad}',
+        '\u{34f}'..='\u{34f}',
+        '\u{61c}'..='\u{61c}',
+        '\u{115f}'..='\u{1160}',
+        '\u{17b4}'..='\u{17b5}',
+        '\u{180b}'..='\u{180f}',
+        '\u{200b}'..='\u{200f}',
+        '\u{2028}'..='\u{202e}',
+        '\u{2060}'..='\u{206f}',
+        '\u{3164}'..='\u{3164}',
+        '\u{fe00}'..='\u{fe0f}',
+        '\u{feff}'..='\u{feff}',
+        '\u{ffa0}'..='\u{ffa0}',
+        '\u{fff0}'..='\u{fffb}',
+        '\u{1bca0}'..='\u{1bca3}',
+        '\u{1d173}'..='\u{1d17a}',
+        '\u{e0000}'..='\u{e0fff}',
+    ];
+
+    /// The fixture secret with `hidden` put inside it at each of `cuts`.
+    fn split_secret(cuts: &[(usize, char)]) -> String {
+        let mut chars: Vec<char> = fake_secret().chars().collect();
+        let len = chars.len();
+        let mut cuts: Vec<(usize, char)> = cuts
+            .iter()
+            .map(|&(at, c)| (1 + at % (len - 1), c))
+            .collect();
+        cuts.sort_unstable_by_key(|&(at, _)| std::cmp::Reverse(at));
+        for (at, c) in cuts {
+            chars.insert(at, c);
+        }
+        chars.into_iter().collect()
+    }
+
+    fn splits() -> impl Strategy<Value = String> {
+        let hidden = prop::char::ranges(std::borrow::Cow::Borrowed(HIDDEN));
+        prop::collection::vec((any::<usize>(), hidden), 1..5).prop_map(|c| split_secret(&c))
+    }
+
+    #[test]
+    fn a_split_secret_in_an_edit_body_is_redacted() {
+        for hidden in [
+            '\u{1}', '\u{200b}', '\u{202e}', '\u{ad}', '\u{34f}', '\u{fe0f}',
+        ] {
+            let text = format!("a\n\tk {}\r\n", split_secret(&[(17, hidden)]));
+            let v = tool_line(None, Some(T), edit_block("/p/a.rs", &text, &text));
+            let e = edits(&run(&mut Extractor::new(), &v));
+            assert_eq!(e[0].old, "a\n\tk [REDACTED]\r\n", "old {hidden:?}");
+            assert_eq!(e[0].new, "a\n\tk [REDACTED]\r\n", "new {hidden:?}");
+        }
+    }
+
+    /// Code made of pieces that hold no secret shape.
+    fn ordinary_code() -> impl Strategy<Value = String> {
+        let pieces = vec![
+            "fn main() {",
+            "}",
+            " ",
+            "\n",
+            "\t",
+            "\r\n",
+            "let x = 1;",
+            "a::b(c, 42)",
+            "// café naïve 日本語 ✓ 😀",
+            "e\u{301}",
+        ];
+        prop::collection::vec(prop::sample::select(pieces), 0..40).prop_map(|p| p.concat())
+    }
+
     #[test]
     fn invisible_characters_cannot_split_a_secret_past_the_redactor() {
         let s = fake_secret();
@@ -845,6 +938,44 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn a_split_secret_never_survives_in_old_or_new(
+            split in splits(), tool in 0usize..3, in_old in any::<bool>(),
+        ) {
+            let text = format!("pre {split} post");
+            let (old, new) = if in_old { (text.as_str(), "n") } else { ("o", text.as_str()) };
+            let pair = json!({"old_string":old,"new_string":new});
+            let (name, input, want_old) = match tool {
+                0 => ("Edit", json!({"file_path":"/p/a.rs","old_string":old,"new_string":new}), old),
+                1 => ("MultiEdit", json!({"file_path":"/p/a.rs","edits":[pair]}), old),
+                _ => ("Write", json!({"file_path":"/p/a.rs","content":new}), ""),
+            };
+            let block = json!({"type":"tool_use","id":"t","name":name,"input":input});
+            let e = edits(&run(&mut Extractor::new(), &tool_line(None, Some(T), block)));
+            let shown = |t: &str| if t == text { "pre [REDACTED] post".to_string() } else { t.to_string() };
+            prop_assert_eq!(&e[0].old, &shown(want_old));
+            prop_assert_eq!(&e[0].new, &shown(new));
+        }
+
+        #[test]
+        fn a_split_secret_never_survives_in_a_path_or_a_name(split in splits()) {
+            // Tab, newline and CR are dropped from names and paths too.
+            let mut ex = Extractor::new();
+            ex.name_agent(AID, &format!("dev {split}"));
+            let v = tool_line(Some(AID), Some(T), edit_block(&format!("/p/{split}/a.rs"), "a", "b"));
+            let e = edits(&run(&mut ex, &v));
+            prop_assert_eq!(e[0].path.as_str(), "/p/[REDACTED]/a.rs");
+            prop_assert_eq!(e[0].agent.as_deref(), Some("dev [REDACTED]"));
+        }
+
+        #[test]
+        fn ordinary_code_reaches_the_panel_unchanged(old in ordinary_code(), new in ordinary_code()) {
+            let v = tool_line(None, Some(T), edit_block("/p/a.rs", &old, &new));
+            let e = edits(&run(&mut Extractor::new(), &v));
+            prop_assert_eq!(&e[0].old, &old);
+            prop_assert_eq!(&e[0].new, &new);
+        }
+
         #[test]
         fn tool_events_are_total_capped_and_plain(name in "\\PC{0,80}") {
             let mut ex = Extractor::new();

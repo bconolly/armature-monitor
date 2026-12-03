@@ -42,14 +42,20 @@ const TRUNC: &str = "…[truncated]";
 /// Cap on identifier-tail scanning so pathological input stays linear-ish.
 const IDENT_SCAN_CAP: usize = 64;
 
-/// Characters that show nothing but reorder or split text: controls, bidi
-/// marks and overrides, zero-width characters and tags. Drop them before
-/// [`redact`], or one inside a secret hides part of it from the scan.
+/// Characters that show nothing but reorder or split text: controls, line
+/// separators, annotation marks and Unicode's default-ignorable code points
+/// (soft hyphen, joiners, bidi marks, fillers, variation selectors, tags).
+/// Drop them before [`redact`], or one inside a secret hides part of it from
+/// the scan. Tab, newline and CR are controls too; keep them where layout
+/// matters.
 pub fn invisible(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+        || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+            | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// Cuts `text` to the scan bound on a char boundary; the flag says it was cut.
