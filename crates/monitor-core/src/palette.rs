@@ -1,4 +1,4 @@
-//! Colour tokens for the code panel. Pure; no IO.
+//! Colour tokens for the code panel and the crab scene. Pure; no IO.
 
 /// An sRGB colour, 8 bits per channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +13,12 @@ impl Rgb {
 
 /// Background of the code panel; every syntax colour is checked against it.
 pub const CODE_BG: Rgb = Rgb(0x16, 0x24, 0x31);
+
+/// Background of the crab scene.
+pub const STAGE_BG: Rgb = Rgb(0x0f, 0x1a, 0x24);
+
+/// The bench shelf drawn on [`STAGE_BG`].
+pub const SHELF: Rgb = Rgb(0x8a, 0x63, 0x38);
 
 /// Syntax classes the highlighter emits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -64,6 +70,12 @@ mod tests {
             let r = contrast_ratio(k.colour(), CODE_BG);
             assert!(r >= 4.5, "{k:?} is {r:.2}:1");
         }
+    }
+
+    #[test]
+    fn the_bench_shelf_meets_3_to_1_on_the_stage() {
+        let r = contrast_ratio(SHELF, STAGE_BG);
+        assert!(r >= 3.0, "shelf is {r:.2}:1");
     }
 
     #[test]

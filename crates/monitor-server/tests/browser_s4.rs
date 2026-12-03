@@ -204,6 +204,44 @@ async fn scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_
     assert_console_errors(&mut page).await;
 }
 
+#[tokio::test]
+async fn a_bench_shelf_is_drawn_directly_under_each_sleeper_with_no_gap() {
+    let browser = chrome_or_skip!();
+    let (_rig, mut page) = persona_session(&browser).await;
+    if page.eval("!!navigator.gpu").await != json!(true) || !has_adapter(&mut page).await {
+        return;
+    }
+    page.eval("document.querySelector('#stage').scrollIntoView({block: 'center'})")
+        .await;
+    let rows = roster(&mut page).await;
+    assert!(rows.iter().all(|(_, state)| state == "asleep"), "{rows:?}");
+    let view = expected_view(&rows, "developer");
+    let top = view.scene.shelf_top;
+    let shelf = [shelf_rgb()];
+
+    // For each sleeper: its own box, then a 3px strip starting 1px under it. Last, two strips
+    // clear of any crab, just above and just below the shelf's top edge.
+    let mut boxes = Vec::new();
+    for instance in &view.instances {
+        let b = canvas_box(instance.rect);
+        boxes.push(b);
+        boxes.push([b[0], top + 1.0, b[2], top + 4.0]);
+    }
+    boxes.push([20.0, top - 4.0, 40.0, top - 1.0]);
+    boxes.push([20.0, top + 1.0, 40.0, top + 4.0]);
+
+    let start = Instant::now();
+    loop {
+        let found = probe(&mut page, &boxes, &shelf).await;
+        match judge_shelf(&boxes, &found) {
+            Ok(()) => break,
+            Err(why) => assert!(start.elapsed() < WAIT, "no bench shelf: {why}"),
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_console_errors(&mut page).await;
+}
+
 /// A developer writing, a designer working, the scene scrolled into view; the page counts
 /// the frames it asks for.
 async fn writing_session(browser: &Browser, reduced: bool) -> Option<(Rig, Page)> {

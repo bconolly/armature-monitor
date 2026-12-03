@@ -3,16 +3,19 @@
 //! Nothing here logs or sends adapter information, and no error text is surfaced: a failure
 //! becomes an [`Unavailable`] and the page shows its banner.
 
-use super::{acquire, beam, crab, shaders, FrameView, Renderer, Stage, Unavailable, MAX_AGENTS};
+use super::{
+    acquire, beam, crab, shaders, shelf, FrameView, Renderer, Stage, Unavailable, MAX_AGENTS,
+};
+use monitor_core::palette::STAGE_BG;
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{prelude::Closure, JsCast};
 use web_sys::HtmlCanvasElement;
 
 /// The page background the crabs are drawn over.
 const CLEAR: wgpu::Color = wgpu::Color {
-    r: 0.059,
-    g: 0.102,
-    b: 0.141,
+    r: STAGE_BG.0 as f64 / 255.0,
+    g: STAGE_BG.1 as f64 / 255.0,
+    b: STAGE_BG.2 as f64 / 255.0,
     a: 1.0,
 };
 
@@ -27,6 +30,8 @@ pub struct WgpuRenderer {
     instances: wgpu::Buffer,
     beam_pipeline: wgpu::RenderPipeline,
     beams: wgpu::Buffer,
+    shelf_pipeline: wgpu::RenderPipeline,
+    shelf: wgpu::Buffer,
 }
 
 pub fn navigator_gpu_present() -> bool {
@@ -82,17 +87,26 @@ impl WgpuRenderer {
             beam::STRIDE,
             &beam_attrs,
         );
-        let buffer = |label, stride: usize| {
+        let shelf_pipeline = pipeline_for(
+            &device,
+            config.format,
+            "shelf",
+            shaders::SHELF,
+            shelf::STRIDE,
+            &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4],
+        );
+        let buffer = |label, count: usize, stride: usize| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
-                size: (MAX_AGENTS * stride) as u64,
+                size: (count * stride) as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
         };
-        let (instances, beams) = (
-            buffer("crab instances", crab::STRIDE),
-            buffer("beams", beam::STRIDE),
+        let (instances, beams, shelf) = (
+            buffer("crab instances", MAX_AGENTS, crab::STRIDE),
+            buffer("beams", MAX_AGENTS, beam::STRIDE),
+            buffer("shelf", 1, shelf::STRIDE),
         );
         Ok(Self {
             surface,
@@ -102,6 +116,8 @@ impl WgpuRenderer {
             instances,
             beam_pipeline,
             beams,
+            shelf_pipeline,
+            shelf,
         })
     }
 }
@@ -166,6 +182,8 @@ impl Renderer for WgpuRenderer {
         if !beam_bytes.is_empty() {
             self.queue.write_buffer(&self.beams, 0, &beam_bytes);
         }
+        self.queue
+            .write_buffer(&self.shelf, 0, &view.shelf.to_bytes());
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -192,8 +210,11 @@ impl Renderer for WgpuRenderer {
                 })],
                 ..Default::default()
             });
+            pass.set_pipeline(&self.shelf_pipeline);
+            pass.set_vertex_buffer(0, self.shelf.slice(..));
+            pass.draw(0..4, 0..1);
             // A zero-length vertex slice is a wgpu panic, and a panic leaves the wasm module
-            // unusable, so an empty list is never bound. Beams go first, under the crabs.
+            // unusable, so an empty list is never bound. Beams go before the crabs, under them.
             if beam_count > 0 {
                 pass.set_pipeline(&self.beam_pipeline);
                 pass.set_vertex_buffer(0, self.beams.slice(..beam_bytes.len() as u64));

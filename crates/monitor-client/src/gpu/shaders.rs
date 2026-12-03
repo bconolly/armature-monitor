@@ -10,6 +10,8 @@ pub const CRAB: &str = concat!(
 
 pub const BEAM: &str = include_str!("../../shaders/beam.wgsl");
 
+pub const SHELF: &str = include_str!("../../shaders/shelf.wgsl");
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -44,5 +46,10 @@ mod tests {
     #[test]
     fn the_beam_shader_parses_and_validates() {
         validate("beam", BEAM);
+    }
+
+    #[test]
+    fn the_shelf_shader_parses_and_validates() {
+        validate("shelf", SHELF);
     }
 }

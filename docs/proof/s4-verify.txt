@@ -13,6 +13,10 @@ AC-2  scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_bea
       crab. Layout facts (from the client's own scene layout, not drawn pixels): sleepers are
       under 0.75 of a worker's width, their box ends exactly on the shelf, and workers' boxes
       are off the bench.
+      a_bench_shelf_is_drawn_directly_under_each_sleeper_with_no_gap
+      Pixels: solid shelf colour directly under each sleeper's box, the sleeper reaches down to
+      it, and the shelf's top edge is at the core layout's shelf coordinate. Contrast of at least
+      3:1 against the stage is a monitor-core test (palette).
 AC-3  scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_beam
       Roster labels are DOM text: sleeper is exactly [name, "asleep"]; working crab is
       [name, "working", "using <tool>"].

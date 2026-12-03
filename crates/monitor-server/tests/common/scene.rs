@@ -7,6 +7,7 @@ use std::time::Duration;
 use super::browser::Page;
 use super::rig::Rig;
 use monitor_client::gpu::{CrabSpec, FrameView, CANVAS_H, CANVAS_W};
+use monitor_core::palette::SHELF;
 use monitor_core::persona::persona_for;
 use monitor_core::scene::AgentState;
 use serde_json::{json, Value};
@@ -53,8 +54,8 @@ pub fn proof_dir(rig: &Rig) -> PathBuf {
 }
 
 /// Counts, per box (canvas pixels), the screenshot pixels near each colour, and the lowest
-/// non-background row inside each box. The screenshot is decoded in the page.
-pub const PROBE: &str = r#"(async (b64, boxes, colours, bg, tol) => {
+/// row inside each box that is neither background nor shelf. The screenshot is decoded in the page.
+pub const PROBE: &str = r#"(async (b64, boxes, colours, bg, shelf, tol) => {
   const u8 = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
   const bmp = await createImageBitmap(new Blob([u8], {type: 'image/png'}));
   const cv = new OffscreenCanvas(bmp.width, bmp.height);
@@ -71,7 +72,7 @@ pub const PROBE: &str = r#"(async (b64, boxes, colours, bg, tol) => {
     let lowest = -1;
     for (let i = 0; i < d.length; i += 4) {
       colours.forEach((c, j) => { if (near(d, i, c)) counts[j]++; });
-      if (!near(d, i, bg)) lowest = Math.max(lowest, Math.floor(i / 4 / w));
+      if (!near(d, i, bg) && !near(d, i, shelf)) lowest = Math.max(lowest, Math.floor(i / 4 / w));
     }
     return {counts, lowest, height: h};
   });
@@ -99,15 +100,20 @@ pub fn body(name: &str) -> [u8; 3] {
     [b.0, b.1, b.2]
 }
 
+pub fn shelf_rgb() -> [u8; 3] {
+    [SHELF.0, SHELF.1, SHELF.2]
+}
+
 /// Screenshots the viewport and probes the canvas.
 pub async fn probe(page: &mut Page, boxes: &[[f32; 4]], colours: &[[u8; 3]]) -> Vec<Value> {
     let shot = page.screenshot_base64().await;
     let js = format!(
-        "{PROBE}({}, {}, {}, {}, {TOLERANCE})",
+        "{PROBE}({}, {}, {}, {}, {}, {TOLERANCE})",
         json!(shot),
         json!(boxes),
         json!(colours),
-        json!(BACKGROUND)
+        json!(BACKGROUND),
+        json!(shelf_rgb())
     );
     page.eval(&js).await.as_array().unwrap().clone()
 }
@@ -197,6 +203,40 @@ pub fn judge_scene(
                 return Err(format!("{name} looks like another persona: {f}"));
             }
         }
+    }
+    Ok(())
+}
+
+/// `boxes` and `found` pair up: (sleeper box, strip under it) per sleeper, then a strip above
+/// and a strip below the shelf's top edge away from any crab. The strips under must be solid
+/// shelf, each sleeper must reach down to its box's bottom, and nothing sits above the edge.
+pub fn judge_shelf(boxes: &[[f32; 4]], found: &[Value]) -> Result<(), String> {
+    // Nine tenths of the strip, to forgive the compositor's rounding at its two ends.
+    let solid = |i: usize| {
+        let area = (boxes[i][2] - boxes[i][0]).round() * (boxes[i][3] - boxes[i][1]).round();
+        count(&found[i], 0) as f32 >= area * 0.9
+    };
+    let last = found.len() - 1;
+    for n in (0..last - 1).step_by(2) {
+        if !solid(n + 1) {
+            return Err(format!(
+                "no shelf under sleeper {}: {}",
+                n / 2,
+                found[n + 1]
+            ));
+        }
+        let f = &found[n];
+        let drop = f["height"].as_f64().unwrap() - f["lowest"].as_f64().unwrap();
+        if drop > 4.0 {
+            return Err(format!("sleeper {} floats {drop}px above the shelf", n / 2));
+        }
+    }
+    if count(&found[last - 1], 0) != 0 || !solid(last) {
+        return Err(format!(
+            "the shelf's top edge is off: above {}, below {}",
+            found[last - 1],
+            found[last]
+        ));
     }
     Ok(())
 }

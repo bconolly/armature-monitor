@@ -19,6 +19,8 @@ pub const ASLEEP_SCALE: f32 = 0.5;
 
 const STAGE_BOTTOM: f32 = 0.6;
 const SHELF_TOP: f32 = 0.8;
+/// Plank thickness as a share of the viewport height.
+const SHELF_THICKNESS: f32 = 0.04;
 /// Keeps crabs off their cell edges so neighbours never touch.
 const MARGIN: f32 = 0.9;
 
@@ -49,6 +51,15 @@ impl Placement {
     }
 }
 
+/// The bench plank sleepers rest on, in viewport pixels (y down).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shelf {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
 /// A line from a writing crab to the code panel.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Beam {
@@ -60,6 +71,8 @@ pub struct Beam {
 pub struct Scene {
     /// Y of the shelf top, in viewport pixels.
     pub shelf_top: f32,
+    /// Drawn whether or not anyone is asleep: the bench is part of the room.
+    pub shelf: Shelf,
     pub crabs: Vec<Placement>,
     pub beams: Vec<Beam>,
 }
@@ -133,6 +146,12 @@ pub fn layout(width: f32, height: f32, code_anchor: (f32, f32), agents: &[AgentS
         .collect();
     Scene {
         shelf_top,
+        shelf: Shelf {
+            left: 0.0,
+            top: shelf_top,
+            right: w,
+            bottom: shelf_top + h * SHELF_THICKNESS,
+        },
         crabs,
         beams,
     }
@@ -175,6 +194,14 @@ mod tests {
         assert!(sl.scale < wk.scale);
         assert!(sl.size < wk.size);
         assert!(wk.bottom <= 0.6 * 600.0);
+    }
+
+    #[test]
+    fn the_shelf_spans_the_viewport_with_its_top_where_sleepers_rest() {
+        let s = layout(800.0, 600.0, (700.0, 100.0), &[Asleep, Working]);
+        assert_eq!((s.shelf.left, s.shelf.right), (0.0, 800.0));
+        assert_eq!(s.shelf.top, s.shelf_top);
+        assert_eq!(s.shelf.bottom, 504.0);
     }
 
     #[test]
@@ -243,6 +270,21 @@ mod tests {
             let worker = s.crabs.iter().find(|c| c.state != Asleep);
             if let (Some(a), Some(b)) = (sleeper, worker) {
                 prop_assert!(a.size < b.size);
+            }
+        }
+
+        #[test]
+        fn the_shelf_is_under_every_sleeper_and_inside_the_viewport(
+            w in 1.0f32..4000.0, h in 1.0f32..4000.0,
+            agents in prop::collection::vec(state(), 0..=32),
+        ) {
+            let s = layout(w, h, (0.0, 0.0), &agents);
+            let shelf = s.shelf;
+            prop_assert!(shelf.top < shelf.bottom && shelf.bottom <= h);
+            prop_assert!(shelf.left >= 0.0 && shelf.right <= w);
+            for c in s.crabs.iter().filter(|c| c.state == Asleep) {
+                prop_assert_eq!(shelf.top, c.bottom);
+                prop_assert!(shelf.left <= c.left && c.right() <= shelf.right);
             }
         }
 
