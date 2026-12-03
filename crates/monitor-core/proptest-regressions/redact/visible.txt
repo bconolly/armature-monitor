@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1105852b7c74dab40315dc4263fe8b7a9e281ebcaa9b18b41913c5cd754d1898 # shrinks to text = "pre abc\u{200b}AGE-SECRET-KEY-QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ post"
+cc d0cb2b2a728c82423a42b7a1bf2f1b2ba01a7eacd673b6fcf070f9ee609ee690 # shrinks to text = "pre b\u{1}earer\tQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ post"
+cc 50738dcd578262b99041344f47a40d6482bbc8dbe5d120c1869acae3369755b5 # shrinks to text = "pre s\u{1}ecret: |\n  QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ post"
+cc e98887a43e312ebfc20740fb0c3c7fa3159b5b8c1f91280e7f3c328da2430843 # shrinks to which = 25, cuts = [(Index(1808504320951916826), '\n'), (Index(2128470470043409802), '\t')], before = "", after = ""

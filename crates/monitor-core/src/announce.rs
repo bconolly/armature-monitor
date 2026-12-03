@@ -7,7 +7,7 @@
 //! that skipped ingest cannot put either into the live region. Names and paths
 //! are cut to [`NAME_CAP`] and [`PATH_CAP`] so one long value cannot flood it.
 
-use crate::redact::{invisible, redact};
+use crate::redact::redact_line;
 use crate::{Activity, Snapshot, MAX_AGENTS};
 
 /// Longest name spoken, in characters.
@@ -76,19 +76,14 @@ pub struct Announcer {
     last: Option<Vec<Seen>>,
 }
 
-/// `text` without invisible characters, redacted again before any cut.
-fn speakable(text: &str) -> String {
-    let visible: String = text.chars().filter(|c| !invisible(*c)).collect();
-    redact(&visible)
-}
-
 fn clip(name: &str) -> String {
-    speakable(name).chars().take(NAME_CAP).collect()
+    redact_line(name).chars().take(NAME_CAP).collect()
 }
 
 /// The parent folder and file name of `path`, keeping the end when too long.
 fn spoken_path(path: &str) -> Option<String> {
-    let clean = speakable(path);
+    // Redacted again, without invisible characters, before any cut.
+    let clean = redact_line(path);
     let from = clean.rmatch_indices('/').nth(1).map_or(0, |(i, _)| i);
     let tail = clean[from..].trim_start_matches('/');
     let len = tail.chars().count();
@@ -169,6 +164,7 @@ impl Announcer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::redact::visible::tests::{leaks, noisy};
     use proptest::prelude::*;
 
     fn e(name: &str, state: State) -> Entry {
@@ -445,6 +441,19 @@ mod tests {
             prop_assert_eq!(got.len(), 1);
             prop_assert!(!got[0].contains(&"X".repeat(12)), "{:?}", got);
             prop_assert!(got[0].contains("[REDACTED]"), "{:?}", got);
+        }
+
+        #[test]
+        fn no_shape_beside_a_removed_character_is_announced(text in noisy()) {
+            let mut a = Announcer::default();
+            a.observe(&[]);
+            // Straight in, and as ingest would forward it.
+            for path in [text.clone(), ingested(&text)] {
+                for line in a.observe(&[editing_file(&text, &path)]) {
+                    prop_assert!(!leaks(&line), "{:?}", line);
+                }
+                a.observe(&[]);
+            }
         }
 
         #[test]

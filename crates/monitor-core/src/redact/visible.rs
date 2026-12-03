@@ -170,11 +170,108 @@ fn replace(c: &[char], mut found: Vec<(usize, usize)>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::redact::{MAX_BYTES, TRUNC};
+    use proptest::prelude::*;
 
-    fn leaks(out: &str) -> bool {
+    /// One fixture per shape the redactor knows, built from pieces at run time.
+    /// The secret part is all `Q` or all `7`.
+    pub(crate) fn shapes() -> Vec<String> {
+        let q = "Q".repeat(40);
+        let mut out: Vec<String> = [
+            "AGE-SECRET-KEY-",
+            "sk-",
+            "ghp_",
+            "gho_",
+            "ghs_",
+            "ghu_",
+            "ghr_",
+            "github_pat_",
+            "AKIA",
+            "ASIA",
+            "sk_live_",
+            "sk_test_",
+            "rk_live_",
+            "rk_test_",
+            "whsec_",
+            "xoxb-",
+            "xapp-",
+            "xoxe.xoxp-",
+            "hooks.slack.com/services/",
+            "Bearer ",
+            "bearer\t",
+            "Authorization: Basic ",
+            "x-api-key: ",
+            "password=",
+            "token:\n  ",
+            "secret: |\n  ",
+            "-----BEGIN PRIVATE KEY-----\n",
+            "eyJabcd.",
+        ]
+        .iter()
+        .map(|prefix| [prefix, q.as_str()].concat())
+        .collect();
+        out.push(["https://u:", &q[..12], "@example.invalid/p"].concat());
+        for groups in [&[10][..], &[11], &[16], &[4, 5, 1], &[4, 4, 4, 4]] {
+            let g: Vec<String> = groups.iter().map(|&n| "7".repeat(n)).collect();
+            out.push(g.join(" "));
+            out.push(g.join("-"));
+        }
+        out
+    }
+
+    /// Removed from names, paths and bodies alike (a CR only when alone).
+    pub(crate) fn hidden() -> impl Strategy<Value = char> {
+        prop::sample::select(vec![
+            '\u{1}',
+            '\u{b}',
+            '\u{c}',
+            '\r',
+            '\u{85}',
+            '\u{ad}',
+            '\u{34f}',
+            '\u{115f}',
+            '\u{200b}',
+            '\u{2028}',
+            '\u{202e}',
+            '\u{3164}',
+            '\u{fe0f}',
+            '\u{ffa0}',
+            '\u{e0041}',
+        ])
+    }
+
+    /// A shape with hidden characters before it, inside it and after it, each
+    /// side optionally with an ordinary word beyond them.
+    pub(crate) fn noisy() -> impl Strategy<Value = String> {
+        let run = || prop::collection::vec(hidden(), 0..3).prop_map(String::from_iter);
+        let word = || prop::sample::select(vec!["", "abc", "9", "5"]);
+        let cuts = prop::collection::vec((any::<prop::sample::Index>(), hidden()), 0..4);
+        (0..shapes().len(), cuts, word(), run(), run(), word()).prop_map(
+            |(which, cuts, before, lead, trail, after)| {
+                let mut secret: Vec<char> = shapes()[which].chars().collect();
+                for (at, c) in cuts {
+                    secret.insert(1 + at.index(secret.len() - 1), c);
+                }
+                let secret = String::from_iter(secret);
+                // A word touches the secret only across a removed character.
+                let lead = if before.is_empty() || !lead.is_empty() {
+                    lead
+                } else {
+                    "\u{200b}".into()
+                };
+                let trail = if after.is_empty() || !trail.is_empty() {
+                    trail
+                } else {
+                    "\u{200b}".into()
+                };
+                format!("pre {before}{lead}{secret}{trail}{after} post")
+            },
+        )
+    }
+
+    pub(crate) fn leaks(out: &str) -> bool {
         out.contains("QQQ") || out.contains("777")
     }
 
@@ -258,5 +355,78 @@ mod tests {
             let _ = redact_body(&unit.repeat(20_000 / unit.len()));
         }
         assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    }
+
+    proptest! {
+        #[test]
+        fn ordinary_text_only_loses_its_removed_characters(
+            parts in prop::collection::vec(prop_oneof![
+                prop::sample::select(vec!["fn f() {", "}", " ", "\n", "\r\n", "é 😀", "a(42)"])
+                    .prop_map(String::from),
+                hidden().prop_filter("a CR is covered apart", |&c| c != '\r').prop_map(String::from),
+            ], 0..30),
+        ) {
+            let text = parts.concat();
+            let kept: String = text
+                .replace("\r\n", "\u{0}")
+                .chars()
+                .filter_map(|c| match c {
+                    '\u{0}' => Some("\r\n".to_string()),
+                    '\n' => Some("\n".to_string()),
+                    c => (!invisible(c)).then(|| c.to_string()),
+                })
+                .collect();
+            prop_assert_eq!(redact_body(&text), kept);
+        }
+
+        #[test]
+        fn every_shape_is_hidden_with_removals_before_inside_and_after(text in noisy()) {
+            let body = redact_body(&text);
+            let line = redact_line(&text);
+            prop_assert!(!leaks(&body), "body {:?}", body);
+            prop_assert!(!leaks(&line), "line {:?}", line);
+            prop_assert_eq!(redact_body(&body), body);
+            prop_assert_eq!(redact_line(&line), line);
+        }
+
+        #[test]
+        fn a_line_hides_every_shape_split_or_flanked_by_tabs_and_newlines(
+            which in 0..shapes().len(),
+            cuts in prop::collection::vec(
+                (any::<prop::sample::Index>(), prop::sample::select(vec!['\t', '\n'])), 1..4),
+            before in prop::sample::select(vec!["", "abc\t", "9\n"]),
+            after in prop::sample::select(vec!["", "\tabc", "\n5"]),
+        ) {
+            let mut secret: Vec<char> = shapes()[which].chars().collect();
+            for (at, c) in cuts {
+                secret.insert(1 + at.index(secret.len() - 1), c);
+            }
+            let text = format!("pre {before}{}{after} post", String::from_iter(secret));
+            let out = redact_line(&text);
+            prop_assert!(!leaks(&out), "{:?}", out);
+            prop_assert_eq!(redact_line(&out), out);
+        }
+
+        #[test]
+        fn visible_redaction_never_panics_and_is_idempotent(
+            parts in prop::collection::vec(prop_oneof![
+                prop::sample::select(shapes()),
+                hidden().prop_map(String::from),
+                prop::sample::select(vec![
+                    "\n", "\r\n", " ", ":", "\"", "[REDACTED]", TRUNC, "token", "7777", "ghp_", "|",
+                ]).prop_map(String::from),
+                ".{0,6}",
+            ], 0..30),
+            pad in prop::option::of(16_300usize..20_600),
+        ) {
+            let pad = pad.map_or(String::new(), |n| "a ".repeat(n / 2));
+            let text = format!("{pad}{}", parts.concat());
+            for f in [redact_body, redact_line] {
+                let once = f(&text);
+                prop_assert!(once.len() <= MAX_BYTES + TRUNC.len());
+                prop_assert!(!once.replace("\r\n", "").contains('\r'), "{:?}", once);
+                prop_assert_eq!(f(&once), once);
+            }
+        }
     }
 }

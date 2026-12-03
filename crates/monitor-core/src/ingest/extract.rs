@@ -7,7 +7,7 @@
 //! Only `user` and `assistant` lines are read. Edit events come from the
 //! assistant `tool_use` input alone, never from `toolUseResult`.
 
-use crate::redact::{invisible, path_denied, redact};
+use crate::redact::{invisible, path_denied, redact, redact_body, redact_line, MAX_SCANNED_BYTES};
 use crate::{Edit, Event};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -145,37 +145,20 @@ pub fn parse_ts(s: &str) -> Option<u64> {
     Some(((days * 24 + h) * 60 + mi) * 60_000 + sec * 1000 + ms)
 }
 
-/// Control and other invisible characters dropped first (so removing them
-/// later cannot join a secret),
-/// then redacted over the whole text, then cut to `max` characters. The cut
-/// comes last so it can never leave a partial secret. Text longer than the
-/// redactor can see is refused (`None`) rather than shown in part.
+/// Invisible characters dropped and the whole text redacted
+/// ([`redact_line`]), then cut to `max` characters. The cut comes last so it
+/// can never leave a partial secret. Text longer than the redactor can see is
+/// refused (`None`) rather than shown in part.
 fn cleaned(s: &str, max: usize) -> Option<String> {
-    let all: String = s.chars().filter(|c| !invisible(*c)).collect();
-    if all.len() > MAX_FIELD_BYTES {
+    let visible: usize = s
+        .chars()
+        .filter(|c| !invisible(*c))
+        .map(char::len_utf8)
+        .sum();
+    if visible > MAX_FIELD_BYTES || s.len() > MAX_SCANNED_BYTES {
         return None;
     }
-    Some(redact(&all).chars().take(max).collect())
-}
-
-/// An edit's old or new text: cleaned like [`cleaned`], but tab, newline and
-/// CRLF stay so the code keeps its layout. A CR with no LF right after it goes:
-/// the page gives it no width, so a secret split by one would look whole.
-/// The redactor applies the cap.
-fn cleaned_body(t: &str) -> String {
-    let mut chars = t.chars().peekable();
-    let mut all = String::with_capacity(t.len());
-    while let Some(c) = chars.next() {
-        let keep = match c {
-            '\t' | '\n' => true,
-            '\r' => chars.peek() == Some(&'\n'),
-            _ => !invisible(c),
-        };
-        if keep {
-            all.push(c);
-        }
-    }
-    redact(&all)
+    Some(redact_line(s).chars().take(max).collect())
 }
 
 /// The tool's name when it is a short plain identifier that the redactor leaves alone. Anything
@@ -364,7 +347,7 @@ impl Extractor {
                 if denied {
                     String::new()
                 } else {
-                    cleaned_body(t)
+                    redact_body(t)
                 }
             };
             out.push(Event::Edit(Edit {
@@ -387,6 +370,7 @@ fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
 mod tests {
     use super::*;
     use crate::ingest::fake_secret;
+    use crate::redact::visible::tests::{leaks, noisy};
     use crate::{Edit, Event};
     use proptest::prelude::*;
     use serde_json::{json, Value};
@@ -965,6 +949,17 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn no_shape_beside_a_removed_character_leaves_ingest(text in noisy()) {
+            let mut ex = Extractor::new();
+            ex.name_agent(AID, &text);
+            let v = tool_line(Some(AID), Some(T), edit_block(&text, &text, &text));
+            let e = edits(&run(&mut ex, &v)).remove(0);
+            for field in [&e.old, &e.new, &e.path, e.agent.as_ref().unwrap()] {
+                prop_assert!(!leaks(field), "{:?}", field);
+            }
+        }
+
         #[test]
         fn a_split_secret_never_survives_in_old_or_new(
             split in splits(), tool in 0usize..3, in_old in any::<bool>(),
