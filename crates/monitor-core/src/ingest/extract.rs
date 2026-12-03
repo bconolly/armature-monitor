@@ -2,11 +2,12 @@
 //!
 //! Contract: every string that leaves here is cleaned on its raw text (control
 //! characters dropped, then redacted, then capped) before any JSON
-//! serialisation, so escaping can never hide a secret from the redactor.
+//! serialisation (names, ids and paths also lose bidi and zero-width
+//! characters), so escaping can never hide a secret from the redactor.
 //! Only `user` and `assistant` lines are read. Edit events come from the
 //! assistant `tool_use` input alone, never from `toolUseResult`.
 
-use crate::redact::{path_denied, redact};
+use crate::redact::{invisible, path_denied, redact};
 use crate::{Edit, Event};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -144,12 +145,13 @@ pub fn parse_ts(s: &str) -> Option<u64> {
     Some(((days * 24 + h) * 60 + mi) * 60_000 + sec * 1000 + ms)
 }
 
-/// Control characters dropped first (so removing them cannot join a secret),
+/// Control and other invisible characters dropped first (so removing them
+/// later cannot join a secret),
 /// then redacted over the whole text, then cut to `max` characters. The cut
 /// comes last so it can never leave a partial secret. Text longer than the
 /// redactor can see is refused (`None`) rather than shown in part.
 fn cleaned(s: &str, max: usize) -> Option<String> {
-    let all: String = s.chars().filter(|c| !c.is_control()).collect();
+    let all: String = s.chars().filter(|c| !invisible(*c)).collect();
     if all.len() > MAX_FIELD_BYTES {
         return None;
     }
@@ -634,6 +636,18 @@ mod tests {
         let v = tool_line(Some("a2"), Some(T), edit_block("/p/a.rs", "a", "b"));
         let json = serde_json::to_string(&run(&mut ex, &v)).unwrap();
         assert!(!json.contains(&"X".repeat(12)), "{json}");
+    }
+
+    #[test]
+    fn invisible_characters_cannot_split_a_secret_past_the_redactor() {
+        let s = fake_secret();
+        let (head, tail) = s.split_at(18);
+        for hidden in ["\u{200b}", "\u{202e}", "\u{2066}", "\u{feff}"] {
+            let path = format!("/p/{head}{hidden}{tail}/a.rs");
+            let v = tool_line(None, Some(T), edit_block(&path, "a", "b"));
+            let e = edits(&run(&mut Extractor::new(), &v));
+            assert_eq!(e[0].path, "/p/[REDACTED]/a.rs", "{hidden:?}");
+        }
     }
 
     #[test]

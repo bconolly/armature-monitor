@@ -42,6 +42,16 @@ const TRUNC: &str = "…[truncated]";
 /// Cap on identifier-tail scanning so pathological input stays linear-ish.
 const IDENT_SCAN_CAP: usize = 64;
 
+/// Characters that show nothing but reorder or split text: controls, bidi
+/// marks and overrides, zero-width characters and tags. Drop them before
+/// [`redact`], or one inside a secret hides part of it from the scan.
+pub fn invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+}
+
 /// Cuts `text` to the scan bound on a char boundary; the flag says it was cut.
 fn bound_input(text: &str) -> (&str, bool) {
     let limit = MAX_BYTES + SCAN_MARGIN;
