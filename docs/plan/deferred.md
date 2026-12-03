@@ -226,8 +226,14 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | S4-fix1-code-2 | S4-fix1 | crates/monitor-server/tests/common/scene.rs:215 shelf area threshold is in canvas pixels while the probe counts screenshot pixels; compare in sampled units | code-reviewer | open |
 | S4-fix1-sec-1 | S4-fix1 | web/dist/monitor_client_bg.wasm integrity rests on the developer rebuild; keep a rebuild-and-diff check in CI or the T44 release step | security-reviewer | open |
 | S4-fix3-code-1 | S4-fix3 | crates/monitor-server/tests/browser_s4.rs:342 the typing watcher selects rows by the typing class so a different valid reduced-motion fix would time out; select added rows instead | code-reviewer | open |
-| S4-fix4-sec-1 | S4-fix4 | crates/monitor-core/src/ingest/extract.rs:343 edit bodies reach redact() with zero-width characters in place so a deliberately split secret can show whole in the code panel; drop them but keep newline, tab and CR | security-reviewer | open |
-| S4-fix4-sec-2 | S4-fix4 | crates/monitor-core/src/ingest/extract.rs edit bodies skip the control-character drop that the module contract states | security-reviewer | open |
+| S4-fix4-sec-1 | S4-fix4 | crates/monitor-core/src/ingest/extract.rs:343 edit bodies reach redact() with zero-width characters in place so a deliberately split secret can show whole in the code panel; drop them but keep newline, tab and CR | security-reviewer | fixed in S4-fix5 |
+| S4-fix4-sec-2 | S4-fix4 | crates/monitor-core/src/ingest/extract.rs edit bodies skip the control-character drop that the module contract states | security-reviewer | fixed in S4-fix5 |
 | S4-fix4-sec-3 | S4-fix4 | docs/plan/security.md names a test planted_secret_never_in_dom that does not exist; update the evidence name | security-reviewer | open |
 | S4-fix4-sec-4 | S4-fix4 | crates/monitor-core/src/ingest/extract.rs names differing only by invisible characters merge into one roster row | security-reviewer | open |
 | S4-fix4-sec-5 | S4-fix4 | web/dist/monitor_client_bg.wasm link to source unchecked; confirm with a rebuild in CI | security-reviewer | open |
+| S4-fix5-flaky-1 | S4-fix5 | crates/monitor-server/tests/browser_s3.rs::a_concurrent_write_keeps_the_owners_text_disables_save_and_reload_recovers failed 1 of 12 full runs, passed 5 of 5 alone and 11 of 11 later full runs | developer | open |
+| S4-fix5-code-1 | S4-fix5 | crates/monitor-core/src/redact/visible.rs:388 the speed test bound is loose and rescans at every removal point can stall ingest about a second per crafted field | code-reviewer | open |
+| S4-fix5-sec-1 | S4-fix5 | crates/monitor-core/src/redact/visible.rs removal-point rescan is quadratic and could be made linear | security-reviewer | open |
+| S4-fix5-sec-2 | S4-fix5 | crates/monitor-core/src/ingest/extract.rs:158 a raw path over 20 KiB skips the path deny check on its visible form | security-reviewer | open |
+| S4-fix5-sec-3 | S4-fix5 | crates/monitor-core/src/redact/mod.rs some format characters such as U+0600 to U+0605 and U+13430 to U+1343F are not treated as invisible | security-reviewer | open |
+| S4-fix5-sec-4 | S4-fix5 | web/dist/monitor_client_bg.wasm rebuilt binary still not checked against source (same as S4-fix4-sec-5) | security-reviewer | open |

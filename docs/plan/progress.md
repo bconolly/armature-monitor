@@ -47,3 +47,4 @@
 | S4-fix2 | done | 1 | base: 7618fdb1947f738398935518f8440b7d8c72a0a1, head: ca98133fd39bc93cad9dcc11834ee933a76cdb57, code: PASS, sec: PASS, 0 deferred, closed: none |
 | S4-fix3 | done | 1 | base: 3fe9581995a01f24395255c588bf0cd5a41701eb, head: 705e09c4158e55a5572bef481298826acd412371, code: PASS, sec: PASS, 1 deferred, closed: code-1@1d |
 | S4-fix4 | done | 1 | base: 7c22655b9550294336e321ab77ea93a55bddb620, head: 11d092caa5811e390c0b78d04cadd227afce9654, code: PASS, sec: PASS, 5 deferred, closed: sec-1@1d, sec-2@1d, sec-3@1d, sec-4@1d, sec-5@1d |
+| S4-fix5 | done | 1 | base: febf5811ed205b86bc75957832bb0dd1de0e456f, head: 5f499bd13f5e1206e7f1e7ede55d98d5e54574ff, code: PASS, sec: PASS, 5 deferred, closed: code-1@1d, sec-1@1d, sec-2@1d, sec-3@1d, sec-4@1d, msg: "Fix now (Recommended)" |
