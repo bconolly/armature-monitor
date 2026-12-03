@@ -237,3 +237,6 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | S4-fix5-sec-2 | S4-fix5 | crates/monitor-core/src/ingest/extract.rs:158 a raw path over 20 KiB skips the path deny check on its visible form | security-reviewer | open |
 | S4-fix5-sec-3 | S4-fix5 | crates/monitor-core/src/redact/mod.rs some format characters such as U+0600 to U+0605 and U+13430 to U+1343F are not treated as invisible | security-reviewer | open |
 | S4-fix5-sec-4 | S4-fix5 | web/dist/monitor_client_bg.wasm rebuilt binary still not checked against source (same as S4-fix4-sec-5) | security-reviewer | open |
+| S4-fix6-code-1 | S4-fix6 | crates/monitor-client/src/roster.rs:48 a row with a record and no tool ignores the tool held on its activity entry | code-reviewer | open |
+| S4-fix6-sec-1 | S4-fix6 | web/dist/monitor_client_bg.wasm binary not checked against source (same as S4-fix4-sec-5) | security-reviewer | open |
+| S4-fix6-sec-2 | S4-fix6 | docs/proof/s4-verify.txt prose mentions the open flaky row, no security effect | security-reviewer | open |
