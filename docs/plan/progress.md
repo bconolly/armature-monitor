@@ -42,3 +42,5 @@
 | T45 | done | 1 | base: 6341ce47e5eb8143dcf46c40fe226f8187fffe0b, head: a9309daa54545456352b7a716ea7b5a94fba34fb, code: PASS, sec: PASS, 2 deferred, closed: code-1@1d, code-2@1d |
 | T34 | done | 1 | base: 7b9a98663563a099d32836c751dd2597bc7514af, head: 35a599d18019310ecb139971774dc420b1ed0c47, code: PASS, sec: PASS, 4 deferred, closed: code-1@1d, code-2@1d, sec-1@1d, sec-2@1d |
 | T35 | done | 2 | base: b1648d0d1bdf15531e68282eef2b22552e7b43de, head: ebd4144dbe4a7ac0e133c64b637dbe2f124c6d2a, code: PASS, sec: PASS, 3 deferred, closed: code-1@2f, code-2@2f, code-3@2f, sec-1@2d, code-4@2d, code-5@2d, msg: "Approve naga and screenshots (Recommended)", msg: "Fix it in T35 (Recommended)", msg: "Approve screenshots (Recommended)", msg: "Accept harness-only drift (Recommended)" |
+| slice S4 | judged-fail | 03/12/2026 |
+| S4-fix1 | done | 1 | base: 855df0f8b74b168466f48c1613fecc7cbba63a54, head: 8dd7b97e037dc9c97ac2336279bf0d1453585923, code: PASS, sec: PASS, 3 deferred, closed: code-1@1d, code-2@1d, sec-1@1d, msg: "Approve plank (Recommended)" |
