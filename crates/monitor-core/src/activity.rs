@@ -28,6 +28,7 @@ pub enum ActivityInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentActivity {
     pub name: String,
     pub state: Activity,

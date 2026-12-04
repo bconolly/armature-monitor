@@ -17,6 +17,7 @@ pub enum AgentStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentState {
     pub id: String,
     pub name: String,
@@ -36,6 +37,7 @@ pub enum TaskState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TaskRow {
     pub id: String,
     pub state: TaskState,
@@ -52,6 +54,7 @@ pub enum EditSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Edit {
     #[serde(default)]
     pub source: EditSource,
@@ -65,7 +68,14 @@ pub struct Edit {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "data", rename_all = "lowercase")]
+// Unknown fields are refused here and on each payload struct, so a misspelt or
+// smuggled field is an error rather than silently dropped.
+#[serde(
+    tag = "kind",
+    content = "data",
+    rename_all = "lowercase",
+    deny_unknown_fields
+)]
 pub enum Event {
     Agent(AgentState),
     Tasks(Vec<TaskRow>),
@@ -100,6 +110,7 @@ pub enum Event {
 /// [`MAX_EDITS`] edits, so a repeat of an already evicted edit is re-added.
 /// Merge ordering across sources is tested in the hook-ingest task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Snapshot {
     /// One entry per agent name, at most [`MAX_AGENTS`].
     pub agents: Vec<AgentState>,
@@ -459,6 +470,25 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_and_its_entries_refuse_unknown_fields() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Agent(agent("a", AgentStatus::Idle)));
+        s.apply(&Event::Activity {
+            agent: "dev".into(),
+            ts_ms: 1,
+        });
+        s.apply(&Event::Edit(edit("e")));
+        let good = serde_json::to_value(&s).unwrap();
+        assert_eq!(serde_json::from_value::<Snapshot>(good.clone()).unwrap(), s);
+        assert_eq!(good["recent_edits"][0]["source"], "Transcript");
+        for at in ["", "/agents/0", "/activity/0", "/recent_edits/0"] {
+            let mut bad = good.clone();
+            bad.pointer_mut(at).unwrap()["extra"] = 1.into();
+            assert!(serde_json::from_value::<Snapshot>(bad).is_err(), "{at}");
+        }
+    }
+
+    #[test]
     fn cap_reached_and_oldest_dropped_with_many_distinct_edits() {
         let mut s = Snapshot::default();
         for i in 0..(MAX_EDITS * 3) {
@@ -662,7 +692,46 @@ mod tests {
                 arb_edit().prop_map(Event::Edit),
                 any::<bool>().prop_map(|approved| Event::Gate { approved }),
                 arb_activity_event(),
+                arb_gate_state().prop_map(Event::GateState),
+                (name(), "[A-Za-z]{1,8}").prop_map(|(agent, name)| Event::Tool { agent, name }),
+                arb_lane().prop_map(Event::Lane),
             ]
+        }
+
+        fn arb_gate_state() -> impl Strategy<Value = GateState> {
+            use crate::gate::ApprovalDate;
+            let date = ApprovalDate::new(2, 12, 2026).unwrap();
+            prop_oneof![
+                Just(GateState::Hidden),
+                Just(GateState::ReviewAndApprove),
+                Just(GateState::Approved { date }),
+                Just(GateState::PlanChanged),
+            ]
+        }
+
+        fn arb_lane() -> impl Strategy<Value = Vec<LaneSlice>> {
+            let slice = "[A-Z][0-9]".prop_map(|name| LaneSlice {
+                name,
+                tasks: vec![],
+            });
+            proptest::collection::vec(slice, 0..3)
+        }
+
+        /// Exhaustive on purpose: a new variant does not compile until its
+        /// wire kind is pinned here.
+        fn pinned_kind(e: &Event) -> &'static str {
+            match e {
+                Event::Agent(_) => "agent",
+                Event::Tasks(_) => "tasks",
+                Event::PlanPresent(_) => "plan",
+                Event::Edit(_) => "edit",
+                Event::Gate { .. } => "gate",
+                Event::GateState(_) => "gate_state",
+                Event::Activity { .. } => "activity",
+                Event::Tool { .. } => "tool",
+                Event::Tick { .. } => "tick",
+                Event::Lane(_) => "lane",
+            }
         }
 
         fn arb_snapshot() -> impl Strategy<Value = Snapshot> {
@@ -689,6 +758,31 @@ mod tests {
                     s.apply(&Event::Edit(second.clone()));
                     let held: Vec<_> = s.recent_edits.iter().filter(|e| e.id == a.id).collect();
                     prop_assert_eq!(held, vec![first, second]);
+                }
+            }
+
+            #[test]
+            fn every_event_has_its_pinned_kind_and_round_trips(e in arb_any_event()) {
+                let j = serde_json::to_value(&e).unwrap();
+                prop_assert_eq!(&j["kind"], pinned_kind(&e));
+                prop_assert_eq!(serde_json::from_value::<Event>(j).unwrap(), e);
+            }
+
+            // Lane and gate-date internals belong to their own modules.
+            #[test]
+            fn an_unknown_field_is_refused(e in arb_any_event(), key in "x_[a-z]{1,8}") {
+                let j = serde_json::to_value(&e).unwrap();
+                let mut top = j.clone();
+                top[key.as_str()] = true.into();
+                prop_assert!(serde_json::from_value::<Event>(top).is_err());
+                let mut inner = j.clone();
+                let data = match &mut inner["data"] {
+                    serde_json::Value::Array(a) if !matches!(e, Event::Lane(_)) => a.first_mut(),
+                    d => Some(d),
+                };
+                if let Some(o) = data.and_then(|d| d.as_object_mut()) {
+                    o.insert(key.clone(), true.into());
+                    prop_assert!(serde_json::from_value::<Event>(inner).is_err(), "{:?}", e);
                 }
             }
 
