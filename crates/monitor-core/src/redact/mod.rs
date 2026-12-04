@@ -10,11 +10,16 @@
 //! - Known limits, NOT covered by `redact`: PuTTY `.ppk` key files, a bare
 //!   `auth` key (it would also take `author:`), a bare `Basic <b64>` without
 //!   its `Authorization` header, other `Authorization` schemes, and Stripe
-//!   `pk_` keys (public by design). An unquoted value shows every word after
-//!   its first (`password: two words`), and ends early at `;` or `)`. A typed
-//!   binding (`const API_KEY: &str = "x"`) takes the type as the value and
-//!   leaves the literal. A YAML continuation at the key's own indent is a
-//!   sibling, not part of the value.
+//!   `pk_` keys (public by design). An unquoted value (a spaced passphrase
+//!   such as `password: two words`) shows every word after its first, and ends
+//!   early at `;` or `)`. A value built by a call shows its argument unless a
+//!   type annotation comes before it (`token = String::from("x")`); a typed
+//!   binding without `:` (`var token string = "x"`) or with a type over 128
+//!   chars is not read. A multi-line string literal is cut at its first line.
+//!   curl's `-U`, a `-u` passed as separate array items, a user with an empty
+//!   password (unless the user is itself a token shape) and a comma-setter
+//!   `Authorization` value with no scheme are not covered. A YAML continuation
+//!   at the key's own indent is a sibling, not part of the value.
 //!   Accepted over-redaction (fail closed): a JWT segment longer than 1 KiB
 //!   is taken whole; token prefixes need no word boundary (`task_live_` plus
 //!   ten letters reads as a Stripe key); a URL tail of digits followed by
@@ -25,7 +30,8 @@
 //!   a YAML value that starts on the key line and reaches its line end takes
 //!   every deeper line after it (so a terminated quote does too, on the
 //!   second pass); YAML tags and anchors over 256 chars in all take the rest
-//!   of their line.
+//!   of their line; any `-u name:value` is read as curl's, unless both parts
+//!   are numbers; input past the scan bound loses its last 4 KiB.
 
 #[cfg(test)]
 mod planted;

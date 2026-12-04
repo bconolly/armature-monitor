@@ -310,10 +310,12 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
         j += 1; // closing quote of a JSON-style key
     }
     j += run_len(c, j, is_inline_space);
-    match c.get(j) {
-        Some(':') | Some('=') => j += 1,
+    let colon = match c.get(j) {
+        Some(&ch @ (':' | '=')) => ch == ':',
         _ => return None,
-    }
+    };
+    j += 1;
+    let annotated = colon && !matches!(c.get(j), Some(':' | '=' | '>'));
     if matches!(c.get(j), Some('=') | Some('>')) {
         j += 1; // `==`, `:=`, `=>`
     }
@@ -322,6 +324,9 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
         return next_line_value(c, j, key_indent(c, i));
     }
     let ki = key_indent(c, i);
+    if let Some(end) = annotated.then(|| typed_value(c, j, ki)).flatten() {
+        return Some((j, end));
+    }
     let Some(v) = skip_tags(c, j) else {
         return Some(take_line(c, j, ki));
     };
@@ -348,6 +353,64 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     }
     let m = value_end(c, j, false)?;
     Some(continue_value(c, j, m, ki))
+}
+
+/// A type annotation, and the calls around its value, are looked through this
+/// far.
+const TYPE_CAP: usize = 128;
+
+/// The `=` that ends a type annotation starting at `j`. A comma, semicolon or
+/// closing bracket outside the type's own brackets ends the binding first.
+fn type_end(c: &[char], j: usize) -> Option<usize> {
+    // Not a quote (that is the value itself), and not our marker, or a chain
+    // of `=` would lose one link on every pass.
+    let first = *c.get(j)?;
+    if !(first.is_alphabetic() || "&([*_".contains(first)) || starts_with(c, j, MARK) {
+        return None;
+    }
+    let mut depth = 0usize;
+    for k in j..(j + TYPE_CAP).min(c.len()) {
+        match c[k] {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth = depth.checked_sub(1)?,
+            '=' if depth == 0 => {
+                return (!matches!(c.get(k + 1), Some('=' | '>'))).then_some(k);
+            }
+            '=' => {}
+            ',' | ';' if depth > 0 => {}
+            ch if ch.is_alphanumeric() || "_&':.?|* \t".contains(ch) => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Skips what may wrap a typed value (`&`, `*`, `Some(`, `String::from(`).
+fn skip_wrappers(c: &[char], from: usize) -> usize {
+    let window = &c[..(from + TYPE_CAP).min(c.len())];
+    let mut j = from + run_len(window, from, |ch| ch == '&' || ch == '*');
+    loop {
+        let name = run_len(window, j, |ch| {
+            ch.is_ascii_alphanumeric() || "_:.".contains(ch)
+        });
+        if window.get(j + name) != Some(&'(') {
+            return j;
+        }
+        j += name + 1;
+    }
+}
+
+/// The end of a typed binding's value (`KEY: &str = "x"`), where `j` starts
+/// the type. The type goes with the value: in text that is not code, what
+/// looks like a type may be the secret.
+fn typed_value(c: &[char], j: usize, key_indent: usize) -> Option<usize> {
+    let mut v = type_end(c, j)? + 1;
+    v += run_len(c, v, is_inline_space);
+    if matches!(c.get(v)?, '\n' | '\r') {
+        return next_line_value(c, v, key_indent).map(|(_, end)| end);
+    }
+    let v = skip_wrappers(c, v);
+    value_end(c, v, false).map(|m| continue_value(c, v, m, key_indent).1)
 }
 
 /// Tags and anchors longer than this in all are not walked.
@@ -584,6 +647,25 @@ pub(super) fn quoted_end(c: &[char], j: usize) -> Option<(usize, bool)> {
     }
 }
 
+/// End of a prefixed string literal at `j` (`r"x"`, `b'x'`, `br#"x"#`, `f"x"`),
+/// cut at the end of its line like any quoted value.
+fn prefixed_end(c: &[char], j: usize) -> Option<usize> {
+    let prefix = run_len(&c[..(j + 2).min(c.len())], j, |ch| "rbfuRBFU".contains(ch));
+    let hashes = run_len(c, j + prefix, |ch| ch == '#');
+    let open = j + prefix + hashes;
+    if prefix == 0 || !matches!(c.get(open), Some('"' | '\'')) {
+        return None;
+    }
+    if hashes == 0 {
+        return quoted_end(c, open).map(|(end, _)| end);
+    }
+    let closes = |k: usize| {
+        c[k] == '"' && run_len(&c[..(k + 1 + hashes).min(c.len())], k + 1, |ch| ch == '#') == hashes
+    };
+    let end = (open + 1..c.len()).find(|&k| c[k] == '\n' || closes(k));
+    Some(end.map_or(c.len(), |k| if c[k] == '\n' { k } else { k + 1 + hashes }))
+}
+
 /// The value starting at `j`. `to_eol` takes a bare value to the end of its
 /// line (a next-line value may hold spaces); otherwise it ends at whitespace
 /// or a closing delimiter.
@@ -592,7 +674,10 @@ fn value_end(c: &[char], j: usize, to_eol: bool) -> Option<(usize, usize)> {
         return Some((j, end));
     }
     c.get(j)?;
-    let quoted_end = if let Some((end, _)) = quoted_end(c, j) {
+    let literal = quoted_end(c, j)
+        .map(|(end, _)| end)
+        .or_else(|| prefixed_end(c, j));
+    let quoted_end = if let Some(end) = literal {
         end
     } else {
         // Skip our own marker whole (its `]` would otherwise end the value),
@@ -691,6 +776,124 @@ pub(super) mod tests {
             assert!(!out.contains("QQQ"), "{out:?}");
             assert!(out.ends_with("\nnext: 1"), "{out:?}");
             assert_eq!(redact(&out), out);
+        }
+    }
+
+    /// Typed bindings and prefixed literals, with `Q` for the secret.
+    fn bindings() -> Vec<String> {
+        let q = "Q".repeat(12);
+        let key = ["API_", "KEY"].concat();
+        vec![
+            format!("const {key}: &str = \"{q}\";"),
+            format!("static {key}: &'static str = \"two {q}\";"),
+            format!("let token: String = \"{q}\".into();"),
+            format!("let password: String = String::from(\"two {q}\");"),
+            format!("let secret: Option<&str> = Some(\"{q}\");"),
+            format!("const {key}: [u8; 32] = *b\"two {q}\";"),
+            format!("let token: HashMap<u8, String> = \"{q}\";"),
+            format!("const apiKey: string | null = '{q}'"),
+            format!("password: str = f\"two {q}\""),
+            format!("const {key}: &str =\n    \"{q}\";"),
+            format!("const {key}: &str = \\\"two {q}\\\";"),
+            format!("const {key}: &str = r#\"a \"{q}\" b\"#;"),
+            format!("password = r\"two {q}\""),
+            format!("secret = br##\"two \"# {q}\"##"),
+            format!("token: b'two {q}'"),
+            format!("password:\n  rb\"two {q}\""),
+            format!("password = \"two {q}\""),
+            format!("{{\"password\": \"two {q}\"}}"),
+        ]
+    }
+
+    #[test]
+    fn typed_bindings_and_spaced_literals_are_redacted() {
+        for s in bindings() {
+            let out = redact(&format!("{s}\nnext = 1"));
+            assert!(!out.contains("QQQ"), "{s:?} -> {out:?}");
+            assert!(out.ends_with("\nnext = 1"), "{s:?} -> {out:?}");
+            assert_eq!(redact(&out), out, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_typed_binding_loses_its_type_with_its_value() {
+        // In text that is not code the "type" may itself be the secret.
+        let key = ["API_", "KEY"].concat();
+        let out = redact(&format!("const {key}: &str = \"x y\";"));
+        assert_eq!(out, format!("const {key}: [REDACTED];"));
+        assert_eq!(redact("password: abc = def"), "password: [REDACTED]");
+    }
+
+    #[test]
+    fn an_equals_that_does_not_bind_the_key_is_left_alone() {
+        for (s, want) in [
+            ("token: abc, x = 1", "token: [REDACTED], x = 1"),
+            (
+                "f(token: Token) { y = 2 }",
+                "f(token: [REDACTED]) { y = 2 }",
+            ),
+            ("token: a == b", "token: [REDACTED] == b"),
+            ("token: a >= b", "token: [REDACTED] >= b"),
+            ("token: 'a = b', c", "token: [REDACTED], c"),
+            ("token: Kind =", "token: [REDACTED] ="),
+        ] {
+            assert_eq!(redact(s), want);
+        }
+    }
+
+    #[test]
+    fn chained_bindings_settle() {
+        let s = format!("token: A{}", " = B".repeat(9));
+        let out = redact(&s);
+        assert_eq!(redact(&out), out);
+    }
+
+    #[test]
+    fn adversarial_binding_input_is_fast() {
+        let start = std::time::Instant::now();
+        let hashes = format!("token=r{}{}", "#".repeat(10_000), "\"#".repeat(5_000));
+        let _ = redact(&hashes);
+        for unit in [
+            "token: A",
+            "token: A = ",
+            "token:a(",
+            "token: A = f(",
+            "token=br#\"",
+        ] {
+            let _ = redact(&unit.repeat(20_000 / unit.len()));
+        }
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
+
+    proptest! {
+        #[test]
+        fn a_binding_in_arbitrary_text_is_redacted_and_idempotent(
+            pre in "[^Q]{0,60}",
+            post in "[^Q]{0,60}",
+            which in 0..bindings().len(),
+            pad in prop::option::of(16_300usize..16_420),
+        ) {
+            let pre = pad.map_or(pre.clone(), |n| format!("{}{pre}", "a".repeat(n)));
+            let s = bindings()[which].clone();
+            // The key line's indent bounds a wrapped value, so start the line.
+            let out = redact(&format!("{pre}\n{s}\n{post}"));
+            prop_assert!(!out.contains("QQQ"), "{}", out);
+            prop_assert_eq!(redact(&out), out);
+        }
+
+        #[test]
+        fn binding_fragments_never_panic_and_stay_idempotent(
+            parts in prop::collection::vec(prop_oneof![
+                prop::sample::select(vec![
+                    "token", ":", "=", " ", "&", "'", "\"", "\\", "<", ">", "(", ")", "[", "]",
+                    ";", ",", "#", "r", "b", "String::from(", "\n  ", "[REDACTED]",
+                ]).prop_map(String::from),
+                ".{0,6}",
+            ], 0..60)
+        ) {
+            let once = redact(&parts.concat());
+            prop_assert!(once.len() <= crate::redact::MAX_BYTES + crate::redact::TRUNC.len());
+            prop_assert_eq!(redact(&once), once);
         }
     }
 
