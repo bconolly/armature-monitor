@@ -4,9 +4,15 @@ on:
   push:
 permissions:
   contents: read
+# A newer run replaces an older one for the same event and ref. The event is part
+# of the group so a push run never cancels a pull request run, which alone checks
+# commit size. Runs on main get their own group, so none of them is dropped.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
 jobs:
   rust:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,7 +42,8 @@ jobs:
             **/*.proptest-regressions
           if-no-files-found: ignore
           retention-days: 7
-      - run: cargo audit
+      # The advisory database is fetched at run time on purpose, so new advisories are seen.
+      - run: cargo audit --deny warnings
       # SBOM: one CycloneDX file per workspace crate, each named sbom.cdx.json.
       - run: cargo cyclonedx --format json --override-filename sbom.cdx
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -88,7 +95,7 @@ jobs:
           cat "$out" >> "$GITHUB_STEP_SUMMARY"
   commit-size:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
