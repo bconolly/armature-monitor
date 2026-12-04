@@ -202,11 +202,17 @@ impl Snapshot {
         }
     }
 
-    /// At the cap, the oldest Done agent makes room; with none, the newcomer is
+    /// A Done from another spawn of the same name never replaces an Active
+    /// entry. At the cap, the oldest Done agent makes room; with none, the newcomer is
     /// dropped so unbounded names cannot exhaust memory.
     fn upsert_agent(&mut self, a: &AgentState) {
         if let Some(existing) = self.agents.iter_mut().find(|x| x.name == a.name) {
-            *existing = a.clone();
+            let late_done = a.status == AgentStatus::Done
+                && existing.status == AgentStatus::Active
+                && existing.id != a.id;
+            if !late_done {
+                *existing = a.clone();
+            }
             return;
         }
         if self.agents.len() >= MAX_AGENTS {
@@ -224,7 +230,7 @@ impl Snapshot {
         self.agents.push(a.clone());
     }
 
-    /// Same cap rule as agents, evicting the oldest Asleep entry.
+    /// Same cap rule as agents, evicting the longest idle Asleep entry.
     fn observe(&mut self, agent: &str, ts_ms: u64) {
         let i = match self.activity.iter().position(|x| x.name == agent) {
             Some(i) => i,
@@ -233,7 +239,10 @@ impl Snapshot {
                     match self
                         .activity
                         .iter()
-                        .position(|x| x.state == Activity::Asleep)
+                        .enumerate()
+                        .filter(|(_, x)| x.state == Activity::Asleep)
+                        .min_by_key(|(_, x)| x.last_ms)
+                        .map(|(i, _)| i)
                     {
                         Some(i) => {
                             self.activity.remove(i);
@@ -540,11 +549,43 @@ mod tests {
     fn agent_events_upsert_by_name() {
         let mut s = Snapshot::default();
         s.apply(&Event::Agent(agent("a", AgentStatus::Active)));
-        let mut again = agent("b", AgentStatus::Done);
+        let mut again = agent("b", AgentStatus::Idle);
         again.name = "name-a".into();
         s.apply(&Event::Agent(again));
         assert_eq!(s.agents.len(), 1);
         assert_eq!(s.agents[0].id, "b");
+    }
+
+    #[test]
+    fn a_done_from_an_older_spawn_does_not_replace_the_active_one() {
+        let spawn = |id: &str, status| {
+            let mut a = agent(id, status);
+            a.name = "developer".into();
+            Event::Agent(a)
+        };
+        let mut s = Snapshot::default();
+        s.apply(&spawn("old", AgentStatus::Active));
+        s.apply(&spawn("new", AgentStatus::Active));
+        s.apply(&spawn("old", AgentStatus::Done));
+        assert_eq!(
+            (s.agents[0].id.as_str(), s.agents[0].status),
+            ("new", AgentStatus::Active)
+        );
+        s.apply(&spawn("new", AgentStatus::Done));
+        assert_eq!(s.agents[0].status, AgentStatus::Done);
+    }
+
+    #[test]
+    fn at_the_cap_the_longest_idle_sleeper_makes_room_not_the_first_inserted() {
+        let mut s = Snapshot::default();
+        for i in 0..MAX_AGENTS {
+            let ts = if i == 7 { 1 } else { 100 + i as u64 };
+            s.apply(&seen(&format!("n{i}"), ts));
+        }
+        s.apply(&seen("new", 500));
+        assert!(s.activity.iter().all(|a| a.name != "n7"));
+        assert!(s.activity.iter().any(|a| a.name == "n0"));
+        assert_eq!(s.activity.len(), MAX_AGENTS);
     }
 
     #[test]
@@ -783,6 +824,67 @@ mod tests {
                 if let Some(o) = data.and_then(|d| d.as_object_mut()) {
                     o.insert(key.clone(), true.into());
                     prop_assert!(serde_json::from_value::<Event>(inner).is_err(), "{:?}", e);
+                }
+            }
+
+            #[test]
+            fn a_done_with_another_id_never_replaces_an_active_entry(
+                base in arb_snapshot(), mut done in arb_agent(), pick in any::<prop::sample::Index>(),
+            ) {
+                let mut s = base;
+                let mut active = done.clone();
+                active.status = AgentStatus::Active;
+                // One free slot, so there is always an Active entry to attack.
+                s.agents.truncate(MAX_AGENTS - 1);
+                s.apply(&Event::Agent(active));
+                let held: Vec<_> = s
+                    .agents
+                    .iter()
+                    .filter(|a| a.status == AgentStatus::Active)
+                    .cloned()
+                    .collect();
+                let target = pick.get(&held);
+                done.name = target.name.clone();
+                done.id = format!("{}-older", target.id);
+                done.status = AgentStatus::Done;
+                let before = s.agents.clone();
+                s.apply(&Event::Agent(done));
+                prop_assert_eq!(s.agents, before);
+            }
+
+            #[test]
+            fn the_evicted_entry_is_the_longest_idle_sleeper(
+                entries in proptest::collection::vec((any::<bool>(), 0u64..50), MAX_AGENTS),
+                ts in 0u64..50,
+            ) {
+                let activity = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (asleep, last))| AgentActivity {
+                        state: if *asleep { Activity::Asleep } else { Activity::Working },
+                        last_ms: Some(*last),
+                        ..AgentActivity::new(&format!("n{i}"))
+                    })
+                    .collect::<Vec<_>>();
+                let mut s = Snapshot { activity, ..Snapshot::default() };
+                let before = s.activity.clone();
+                s.apply(&seen("new", ts));
+                let gone: Vec<_> = before
+                    .iter()
+                    .filter(|b| s.activity.iter().all(|a| a.name != b.name))
+                    .collect();
+                let idlest = before
+                    .iter()
+                    .filter(|b| b.state == Activity::Asleep)
+                    .filter_map(|b| b.last_ms)
+                    .min();
+                match idlest {
+                    None => prop_assert_eq!(s.activity, before),
+                    Some(min) => {
+                        prop_assert_eq!(gone.len(), 1);
+                        prop_assert_eq!(gone[0].state, Activity::Asleep);
+                        prop_assert_eq!(gone[0].last_ms, Some(min));
+                    }
                 }
             }
 

@@ -5,11 +5,11 @@ use serde::{Deserialize, Serialize};
 /// Default time after the last activity during which an agent counts as awake.
 pub const DEFAULT_ACTIVE_WINDOW_MS: u64 = 30_000;
 
-/// Maximum agents (and activity entries) a snapshot tracks.
 /// How far a record's timestamp may lead the tick clock and still count, so a
 /// live record that lands between ticks is seen as activity.
 pub const MAX_SKEW_MS: u64 = 10_000;
 
+/// Maximum agents (and activity entries) a snapshot tracks.
 pub const MAX_AGENTS: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
