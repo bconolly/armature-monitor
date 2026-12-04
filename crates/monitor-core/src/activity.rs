@@ -12,6 +12,43 @@ pub const MAX_SKEW_MS: u64 = 10_000;
 /// Maximum agents (and activity entries) a snapshot tracks.
 pub const MAX_AGENTS: usize = 32;
 
+/// Most new agent names admitted within any [`NEW_NAME_WINDOW_MS`]. Well above
+/// the roles one session uses, and under [`MAX_AGENTS`] so one burst of made-up
+/// names cannot fill the roster.
+pub const MAX_NEW_NAMES: usize = 16;
+pub const NEW_NAME_WINDOW_MS: u64 = 60_000;
+
+/// Sliding-window limit on how fast new agent names are admitted.
+#[derive(Debug, Default)]
+pub struct NameLimiter {
+    /// Admission times still inside the window; `None` until a clock is seen.
+    admitted: Vec<Option<u64>>,
+}
+
+impl NameLimiter {
+    /// The clock reads `now_ms`, which never moves back. Names admitted before
+    /// there was a clock count from this reading.
+    pub fn clock(&mut self, now_ms: u64) {
+        for t in &mut self.admitted {
+            t.get_or_insert(now_ms);
+        }
+        self.admitted
+            .retain(|t| t.is_some_and(|t| now_ms.saturating_sub(t) < NEW_NAME_WINDOW_MS));
+    }
+
+    /// Takes one slot for a new name, or refuses when the window is full.
+    pub fn admit(&mut self, now_ms: Option<u64>) -> bool {
+        if let Some(now) = now_ms {
+            self.clock(now);
+        }
+        let free = self.admitted.len() < MAX_NEW_NAMES;
+        if free {
+            self.admitted.push(now_ms);
+        }
+        free
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Activity {
     Asleep,
@@ -207,6 +244,16 @@ mod tests {
         assert!(!is_reviewer("developer") && !is_reviewer("main"));
     }
 
+    #[test]
+    fn names_admitted_before_the_clock_count_from_its_first_reading() {
+        let mut l = NameLimiter::default();
+        assert!((0..MAX_NEW_NAMES).all(|_| l.admit(None)));
+        assert!(!l.admit(None));
+        l.clock(1_000);
+        assert!(!l.admit(Some(1_000 + NEW_NAME_WINDOW_MS - 1)));
+        assert!(l.admit(Some(1_000 + NEW_NAME_WINDOW_MS)));
+    }
+
     mod props {
         use super::*;
         use proptest::prelude::*;
@@ -227,6 +274,24 @@ mod tests {
         }
 
         proptest! {
+            #[test]
+            fn admissions_in_any_window_never_exceed_the_limit(
+                gaps in proptest::collection::vec(prop_oneof![4 => 0u64..2_000, 1 => 0u64..200_000], 0..200),
+            ) {
+                let mut l = NameLimiter::default();
+                let (mut now, mut taken) = (0u64, Vec::new());
+                for gap in gaps {
+                    now += gap;
+                    let admitted = l.admit(Some(now));
+                    let recent = taken.iter().filter(|t| now - **t < NEW_NAME_WINDOW_MS).count();
+                    // Never over the limit, and never refused while there is room.
+                    prop_assert_eq!(admitted, recent < MAX_NEW_NAMES);
+                    if admitted {
+                        taken.push(now);
+                    }
+                }
+            }
+
             #[test]
             fn yields_only_asleep_or_the_role_state(
                 s in arb_state(), rev in any::<bool>(), last in proptest::option::of(any::<u64>()),

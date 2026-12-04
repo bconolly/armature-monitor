@@ -1,5 +1,6 @@
 use crate::activity::{
-    Activity, ActivityInput, AgentActivity, DEFAULT_ACTIVE_WINDOW_MS, MAX_AGENTS,
+    Activity, ActivityInput, AgentActivity, NameLimiter, DEFAULT_ACTIVE_WINDOW_MS, MAX_AGENTS,
+    MAX_SKEW_MS,
 };
 use crate::gate::GateState;
 use crate::lane::LaneSlice;
@@ -106,6 +107,32 @@ pub enum Event {
     Lane(Vec<LaneSlice>),
 }
 
+/// The latest record time accepted when the clock reads `now_ms`.
+fn latest_time(now_ms: u64) -> u64 {
+    now_ms.saturating_add(MAX_SKEW_MS)
+}
+
+impl Event {
+    /// The event with a record or edit time held to at most [`MAX_SKEW_MS`]
+    /// past the clock, so a far-future time cannot pin an agent or an edit.
+    pub fn clamped(self, now_ms: Option<u64>) -> Self {
+        let Some(limit) = now_ms.map(latest_time) else {
+            return self;
+        };
+        match self {
+            Self::Activity { agent, ts_ms } => Self::Activity {
+                agent,
+                ts_ms: ts_ms.min(limit),
+            },
+            Self::Edit(mut e) => {
+                e.ts_ms = e.ts_ms.min(limit);
+                Self::Edit(e)
+            }
+            other => other,
+        }
+    }
+}
+
 /// Live view state. Edit de-dup, by source and id, only sees the retained window of
 /// [`MAX_EDITS`] edits, so a repeat of an already evicted edit is re-added.
 /// Merge ordering across sources is tested in the hook-ingest task.
@@ -176,7 +203,13 @@ impl Snapshot {
             Event::Tick { now_ms } => {
                 let now = self.now_ms.map_or(*now_ms, |n| n.max(*now_ms));
                 self.now_ms = Some(now);
+                // Times that arrived before there was a clock are held here.
+                let limit = latest_time(now);
+                for ed in &mut self.recent_edits {
+                    ed.ts_ms = ed.ts_ms.min(limit);
+                }
                 for a in &mut self.activity {
+                    a.last_ms = a.last_ms.map(|l| l.min(limit));
                     a.step(ActivityInput::Tick, self.now_ms, self.active_window_ms);
                 }
             }
@@ -200,6 +233,21 @@ impl Snapshot {
             }
             Event::Lane(l) => self.lane.clone_from(l),
         }
+    }
+
+    /// Whether to keep `e`: a record naming an agent not yet tracked needs room
+    /// under the cap and a slot from `names`. Everything else is kept.
+    pub fn admits(&self, e: &Event, names: &mut NameLimiter) -> bool {
+        let Event::Activity { agent, .. } = e else {
+            return true;
+        };
+        if self.activity.iter().any(|a| a.name == *agent) {
+            return true;
+        }
+        // A name `observe` would drop for lack of room must not use up a slot.
+        let room = self.activity.len() < MAX_AGENTS
+            || self.activity.iter().any(|a| a.state == Activity::Asleep);
+        room && names.admit(self.now_ms)
     }
 
     /// A Done from another spawn of the same name never replaces an Active
@@ -265,7 +313,6 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::activity::MAX_SKEW_MS;
 
     fn agent(id: &str, status: AgentStatus) -> AgentState {
         AgentState {

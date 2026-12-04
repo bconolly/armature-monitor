@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use monitor_core::gate::GateState;
 use monitor_core::lane::LaneSlice;
-use monitor_core::{Event, Snapshot, TaskRow};
+use monitor_core::{Event, NameLimiter, Snapshot, TaskRow};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::ports::Clock;
@@ -38,6 +38,7 @@ pub struct State {
     snapshot: Snapshot,
     seq: u64,
     tx: broadcast::Sender<Delta>,
+    names: NameLimiter,
 }
 
 impl State {
@@ -55,6 +56,7 @@ impl State {
             snapshot,
             seq: 0,
             tx: broadcast::channel(backlog).0,
+            names: NameLimiter::default(),
         }
     }
 
@@ -65,14 +67,19 @@ impl State {
 
     /// Events read from a transcript. Only activity, tool names and edits are accepted: a
     /// `Tick` here would let file content move the clock, and the gate, plan
-    /// and tasks are derived elsewhere, never from transcript input.
+    /// and tasks are derived elsewhere, never from transcript input. Times are
+    /// held near the clock and new agent names are rate limited before anything
+    /// is applied or sent.
     pub fn observed(&mut self, events: Vec<Event>) {
         for e in events {
             if matches!(
                 e,
                 Event::Activity { .. } | Event::Tool { .. } | Event::Edit(_)
             ) {
-                self.push(e);
+                let e = e.clamped(self.snapshot.now_ms);
+                if self.snapshot.admits(&e, &mut self.names) {
+                    self.push(e);
+                }
             }
         }
     }
@@ -100,6 +107,9 @@ impl State {
     /// The clock moved. Called only with a reading from the `Clock` port.
     pub fn tick(&mut self, now_ms: u64) {
         self.push(Event::Tick { now_ms });
+        if let Some(now) = self.snapshot.now_ms {
+            self.names.clock(now);
+        }
     }
 
     pub fn subscribe(&self) -> Subscription {
@@ -202,7 +212,7 @@ pub fn spawn_ticker(state: StateHandle, clock: Arc<dyn Clock>, period: Duration)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use monitor_core::{Activity, Edit};
+    use monitor_core::{Activity, Edit, MAX_NEW_NAMES, NEW_NAME_WINDOW_MS};
     use proptest::prelude::*;
 
     fn seen(agent: &str, ts_ms: u64) -> Event {
@@ -307,6 +317,111 @@ mod tests {
         assert_eq!(st.subscribe().snapshot.activity[0].state, Activity::Asleep);
         st.tick(40_001);
         assert_eq!(st.subscribe().snapshot.activity[0].state, Activity::Asleep);
+    }
+
+    const SKEW: u64 = monitor_core::MAX_SKEW_MS;
+
+    #[test]
+    fn a_far_future_time_is_held_to_the_skew_so_the_agent_can_sleep_and_wake() {
+        let mut st = State::new(30_000);
+        st.tick(1_000);
+        let Event::Edit(mut far) = edit("e1") else {
+            unreachable!()
+        };
+        far.ts_ms = u64::MAX;
+        st.observed(vec![seen("developer", u64::MAX), Event::Edit(far)]);
+        let snap = st.subscribe().snapshot;
+        assert_eq!(snap.activity[0].last_ms, Some(1_000 + SKEW));
+        assert_eq!(snap.recent_edits[0].ts_ms, 1_000 + SKEW);
+        let later = 1_000 + SKEW + 30_001;
+        st.tick(later);
+        assert_eq!(st.subscribe().snapshot.activity[0].state, Activity::Asleep);
+        st.observed(vec![seen("developer", later)]);
+        assert_eq!(st.subscribe().snapshot.activity[0].state, Activity::Working);
+    }
+
+    #[test]
+    fn a_far_future_time_read_before_the_clock_is_held_at_the_first_tick() {
+        let mut st = State::new(30_000);
+        st.observed(vec![seen("developer", u64::MAX)]);
+        st.tick(1_000);
+        let snap = st.subscribe().snapshot;
+        assert_eq!(snap.activity[0].last_ms, Some(1_000 + SKEW));
+        assert_eq!(snap.activity[0].state, Activity::Asleep);
+    }
+
+    #[test]
+    fn a_flood_of_new_names_is_held_to_the_limit_and_known_names_still_count() {
+        let mut st = State::new(30_000);
+        st.tick(1_000);
+        st.observed(vec![seen("main", 1_000)]);
+        st.observed((0..40).map(|i| seen(&format!("n{i}"), 1_000)).collect());
+        assert_eq!(st.subscribe().snapshot.activity.len(), MAX_NEW_NAMES);
+        let before = st.seq();
+        st.observed(vec![seen("late", 1_000)]);
+        assert_eq!(st.seq(), before, "a refused name is not sent on");
+        st.observed(vec![seen("main", 1_500)]);
+        assert_eq!(st.subscribe().snapshot.activity[0].last_ms, Some(1_500));
+        st.tick(1_000 + NEW_NAME_WINDOW_MS);
+        st.observed(vec![seen("late", 1_000 + NEW_NAME_WINDOW_MS)]);
+        assert_eq!(st.subscribe().snapshot.activity.len(), MAX_NEW_NAMES + 1);
+    }
+
+    proptest! {
+        #[test]
+        fn times_stay_within_the_skew_and_new_names_within_the_limit(
+            steps in prop::collection::vec(
+                prop_oneof![
+                    4 => (0u8..120, prop_oneof![0u64..400_000, any::<u64>()])
+                        .prop_map(|(n, ts)| (Some((n, ts)), 0)),
+                    1 => prop_oneof![0u64..5_000, 0u64..120_000].prop_map(|gap| (None, gap)),
+                ],
+                0..150,
+            ),
+        ) {
+            let mut st = State::new(30_000);
+            let mut sub = st.subscribe();
+            let mut mirror = sub.snapshot.clone();
+            let (mut now, mut added, mut first_tick) = (0u64, Vec::new(), None);
+            for (record, gap) in steps {
+                let names = |s: &Snapshot| -> Vec<String> {
+                    s.activity.iter().map(|a| a.name.clone()).collect()
+                };
+                let before = names(&st.snapshot);
+                match record {
+                    Some((n, ts)) => {
+                        let Event::Edit(mut e) = edit(&format!("e{n}")) else { unreachable!() };
+                        e.ts_ms = ts;
+                        st.observed(vec![seen(&format!("n{n}"), ts), Event::Edit(e)]);
+                    }
+                    None => {
+                        now += gap;
+                        st.tick(now);
+                        first_tick.get_or_insert(now);
+                    }
+                }
+                for _ in names(&st.snapshot).iter().filter(|n| !before.contains(n)) {
+                    added.push(st.snapshot.now_ms);
+                }
+                if let Some(clock) = st.snapshot.now_ms {
+                    let limit = clock.saturating_add(SKEW);
+                    prop_assert!(st.snapshot.activity.iter().all(|a| a.last_ms <= Some(limit)));
+                    prop_assert!(st.snapshot.recent_edits.iter().all(|e| e.ts_ms <= limit));
+                }
+                while let Ok(d) = sub.rx.try_recv() {
+                    mirror.apply(&d.event);
+                }
+                prop_assert_eq!(&mirror, &st.snapshot);
+            }
+            // Names seen before any tick belong to the window of the first one.
+            // With no tick at all, every admission shares the one window.
+            let start = Some(first_tick.unwrap_or(0));
+            let times: Vec<u64> = added.iter().filter_map(|t| t.or(start)).collect();
+            for t in &times {
+                let inside = times.iter().filter(|u| (*t..t + NEW_NAME_WINDOW_MS).contains(u)).count();
+                prop_assert!(inside <= MAX_NEW_NAMES, "{inside} at {t}");
+            }
+        }
     }
 
     #[test]
