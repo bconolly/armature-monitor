@@ -322,7 +322,9 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
         return next_line_value(c, j, key_indent(c, i));
     }
     let ki = key_indent(c, i);
-    let v = skip_tags(c, j);
+    let Some(v) = skip_tags(c, j) else {
+        return Some(take_line(c, j, ki));
+    };
     if matches!(c.get(v), Some('|' | '>')) {
         if let Some((_, end)) = block_scalar(c, v, ki) {
             return Some((j, end));
@@ -348,15 +350,31 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     Some(continue_value(c, j, m, ki))
 }
 
+/// Tags and anchors longer than this in all are not walked.
+const TAG_SCAN_CAP: usize = 256;
+
 /// Skips YAML tags (`!!str`) and anchors (`&a`), and the blanks after them;
-/// returns the index of what follows. Each step eats a whole word, and a word
-/// that starts with `!` or `&` never holds a key, so the work is linear.
-fn skip_tags(c: &[char], mut j: usize) -> usize {
-    while matches!(c.get(j), Some('!' | '&')) {
-        j += run_len(c, j, |ch| !ch.is_whitespace());
-        j += run_len(c, j, is_blank_char);
+/// returns the index of what follows, or `None` when they run past
+/// `TAG_SCAN_CAP`. A key inside a tag word is matched again from there, so the
+/// walk is bounded to keep repeated tag words linear.
+fn skip_tags(c: &[char], from: usize) -> Option<usize> {
+    let window = &c[..(from + TAG_SCAN_CAP).min(c.len())];
+    let mut j = from;
+    while matches!(window.get(j), Some('!' | '&')) {
+        j += run_len(window, j, |ch| !ch.is_whitespace());
+        j += run_len(window, j, is_inline_space);
     }
-    j
+    #[cfg(test)]
+    tests::TAG_STEPS.with(|s| s.set(s.get() + (j - from)));
+    (j < window.len() || window.len() == c.len()).then_some(j)
+}
+
+/// Fail closed on a value that cannot be read: the rest of its line, any PEM
+/// block starting there and the deeper lines after it. The match consumes
+/// them, so the scan stays linear.
+fn take_line(c: &[char], j: usize, key_indent: usize) -> (usize, usize) {
+    let eol = j + run_len(c, j, |ch| ch != '\n' && ch != '\r');
+    continue_value(c, j, (j, extend_over_pem(c, j, eol)), key_indent)
 }
 
 /// A value that starts on the key line may go on over deeper lines: a plain
@@ -600,4 +618,105 @@ fn value_end(c: &[char], j: usize, to_eol: bool) -> Option<(usize, usize)> {
     // over the marker sees nothing new.
     let end = quoted_end + bare_run(c, quoted_end);
     (end > j).then_some((j, end))
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use crate::redact::redact;
+    use proptest::prelude::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Characters the tag-word scan has walked on this thread.
+        pub(crate) static TAG_STEPS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Tag-word steps one `redact` of `text` takes.
+    fn tag_steps(text: &str) -> usize {
+        TAG_STEPS.with(|s| s.set(0));
+        let _ = redact(text);
+        TAG_STEPS.with(Cell::get)
+    }
+
+    /// At most this many tag steps per input char over every pass.
+    const STEPS_PER_CHAR: usize = 64;
+
+    #[test]
+    fn unicode_space_after_a_yaml_tag_does_not_leave_the_value() {
+        let q = "Q".repeat(20);
+        for sp in ["\u{a0}", "\u{3000}", "\u{2003}", "\u{85}", " \u{a0}"] {
+            for s in [
+                format!("token: !!str{sp}{q}"),
+                format!("secret: &a{sp}!!str{sp}\"{q}\""),
+                format!("password = !x{sp}{q}"),
+            ] {
+                let out = redact(&s);
+                assert!(!out.contains("QQQ"), "{s:?} -> {out:?}");
+                assert_eq!(redact(&out), out);
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_tag_words_are_walked_a_linear_number_of_times() {
+        for unit in ["!token: ", "&token: ", "token:!", "token: !a "] {
+            let s = unit.repeat(20_000 / unit.len());
+            let steps = tag_steps(&s);
+            assert!(steps <= STEPS_PER_CHAR * s.len(), "{unit:?}: {steps}");
+        }
+    }
+
+    #[test]
+    fn a_value_behind_more_tags_than_are_walked_is_still_redacted() {
+        let q = "Q".repeat(20);
+        let tags = "!t ".repeat(200);
+        let long = format!("!<{}>", "t".repeat(400));
+        let pem = [
+            "-----BEGIN PRIVATE",
+            " KEY-----\n",
+            &q,
+            "\n-----END PRIVATE",
+            " KEY-----",
+        ]
+        .concat();
+        for s in [
+            format!("token: {tags}{q}"),
+            format!("token: {long} \"two {q}\""),
+            format!("token: {tags}|\n  {q}"),
+            format!("token: {long}\n  {q}"),
+            format!("token: {long} # c\n  {q}"),
+            format!("token: {tags}{pem}"),
+        ] {
+            let out = redact(&format!("{s}\nnext: 1"));
+            assert!(!out.contains("QQQ"), "{out:?}");
+            assert!(out.ends_with("\nnext: 1"), "{out:?}");
+            assert_eq!(redact(&out), out);
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn tag_word_steps_are_linear_in_input_length(
+            units in prop::collection::vec(prop::sample::select(vec![
+                "!", "&", "token:", "secret=", "!token: ", " ", "\u{a0}", "\n", "x", "|", "#",
+            ]), 1..12),
+            times in 1usize..2_000,
+        ) {
+            let s: String = units.concat().repeat(times).chars().take(20_000).collect();
+            let steps = tag_steps(&s);
+            prop_assert!(steps <= STEPS_PER_CHAR * s.len(), "{} {}", steps, s.len());
+        }
+
+        #[test]
+        fn a_tagged_secret_is_hidden_whatever_space_follows_the_tags(
+            tags in prop::collection::vec(("[!&][a-z!]{0,8}", "[ \t\u{a0}\u{2003}\u{3000}]{1,3}"), 1..60),
+            pre in "[^Q]{0,40}",
+        ) {
+            let tags: String = tags.into_iter().map(|(t, sp)| t + &sp).collect();
+            let s = format!("{pre}\ntoken: {tags}{}", "Q".repeat(20));
+            let out = redact(&s);
+            prop_assert!(!out.contains("QQQ"), "{:?}", out);
+            prop_assert_eq!(redact(&out), out);
+        }
+    }
 }

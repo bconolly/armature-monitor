@@ -24,7 +24,8 @@
 //!   and a path takes the last `@` (`https://u:p@host/@me` loses the host);
 //!   a YAML value that starts on the key line and reaches its line end takes
 //!   every deeper line after it (so a terminated quote does too, on the
-//!   second pass).
+//!   second pass); YAML tags and anchors over 256 chars in all take the rest
+//!   of their line.
 
 #[cfg(test)]
 mod planted;
