@@ -51,3 +51,4 @@
 | slice S4 | judged-fail | 03/12/2026 |
 | S4-fix6 | done | 1 | base: d4a3c36a05ce97ef3bbf4735854c062ca488ad83, head: 3737aae2382678dae79c1794f53f0b12904abb11, code: PASS, sec: PASS, 3 deferred, closed: code-1@1d, sec-1@1d, sec-2@1d, msg: "Approve both (Recommended)" |
 | T66 | done | 1 | base: 6114cce973ceae6372f5139dccc94fcc9b10999a, head: be34787644ec3ea6df87697c305b66a367ac3ef4, code: PASS, sec: CHANGES, owner accepted sec-1, 04/12/2026, 2 deferred, closed: sec-1@1a, sec-2@1d, sec-3@1d, msg: "Accept SR-1 (Recommended)" |
+| T67 | done | 1 | base: 514921d84963b4956eb436fe190d51eda8b9c396, head: 723860f71b12d77a4b96cbd4b439033b1b864883, code: PASS, sec: CHANGES, owner accepted sec-1, 04/12/2026, 7 deferred, closed: code-1@1d, code-2@1d, sec-1@1a, sec-2@1d, sec-3@1d, sec-4@1d, sec-5@1d, sec-6@1d, msg: "Approve CI changes (Recommended)" msg: "Take 0.2.19 (Recommended)" msg: "Install it (Recommended)" msg: "Accept SR-1 (Recommended)" |

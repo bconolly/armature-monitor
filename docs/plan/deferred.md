@@ -18,15 +18,15 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T1-sec-3 | T1 | crates/monitor-core/src/event.rs derive(Debug) on Edit prints file content; consider a manual Debug that omits old and new | security-reviewer | planned in T53 |
 | T1-sec-4 | T1 | crates/monitor-core/src/event.rs de-dup by Edit.id lets a forged hook edit reusing a real tool-use id hide the genuine edit from the panel; depends on how the hook task assigns ids | security-reviewer | planned in T48 |
 | T1-sec-5 | T1 | crates/monitor-core/src/event.rs TaskRow.turn is u8 and accepts any value; the progress parser must reject turns above 4 | security-reviewer | planned in T54 |
-| T1-sec-6 | T1 | Cargo.lock proptest dev-dependency pulls borsh, proc-macro-crate and toml_edit via bit-vec; check whether default features can be trimmed | security-reviewer | planned in T67 |
+| T1-sec-6 | T1 | Cargo.lock proptest dev-dependency pulls borsh, proc-macro-crate and toml_edit via bit-vec; check whether default features can be trimmed | security-reviewer | fixed in T67 |
 | T1-sec-7 | T1 | crates/monitor-core/src/event.rs Event payload structs accept unknown fields; consider deny_unknown_fields on payload structs at the ingest boundary once the wire contract is decided | security-reviewer | planned in T48 |
 | T1-sec-8 | T1 | crates/monitor-core/src/event.rs lowercase wire kinds are now an external contract; the ingest and client tasks should pin them with a per-variant test | security-reviewer | planned in T48 |
 | T3-code-5 | T3 | crates/monitor-server/src/redact.rs:257 redaction not idempotent when NBSP or U+3000 follows an assignment separator and straddles the 16 KiB cap; second pass redacts the truncation suffix; no exposure, settles after two passes; fix by not starting a value on the suffix at end of text | code-reviewer | planned in T47 |
 | T4-code-1 | T4 | .github/workflows/ci.yml:26 template comment about a wasm32 clippy line remains; add a monitor-core wasm32 build line and extend to monitor-client in T13 | code-reviewer | fixed in T13 |
-| T4-sec-2 | T4 | .github/workflows/ci.yml action SHA pins and dependencies.md versions not independently verified against upstream tags (impostor-commit check); dependencies.md records short SHAs only | security-reviewer | planned in T67 |
-| T4-sec-3 | T4 | .github/workflows/ci.yml push trigger has no branch filter so PR branches run CI twice; cost only, consider a concurrency group | security-reviewer | planned in T67 |
-| T4-sec-4 | T4 | .github/workflows/ci.yml cargo audit has no --deny warnings so unmaintained or yanked crates do not fail the build | security-reviewer | planned in T67 |
-| T4-sec-5 | T4 | .github/workflows/ci.yml cargo audit fetches the advisory database at run time and it is not pinned; expected for the tool | security-reviewer | planned in T67 |
+| T4-sec-2 | T4 | .github/workflows/ci.yml action SHA pins and dependencies.md versions not independently verified against upstream tags (impostor-commit check); dependencies.md records short SHAs only | security-reviewer | fixed in T67 |
+| T4-sec-3 | T4 | .github/workflows/ci.yml push trigger has no branch filter so PR branches run CI twice; cost only, consider a concurrency group | security-reviewer | fixed in T67 |
+| T4-sec-4 | T4 | .github/workflows/ci.yml cargo audit has no --deny warnings so unmaintained or yanked crates do not fail the build | security-reviewer | fixed in T67 |
+| T4-sec-5 | T4 | .github/workflows/ci.yml cargo audit fetches the advisory database at run time and it is not pinned; expected for the tool | security-reviewer | fixed in T67 |
 | T5-code-1 | T5 | docs/dev/transcript-shape.md:135 activity rule attributes by file and has a read-time clock fallback; attribute by line agentId and drop the fallback so replay never wakes an agent | code-reviewer | fixed in T9 |
 | T5-code-2 | T5 | docs/dev/transcript-shape.md:170 several transcript files need one line buffer and offset per file, or a file id on Chunk; the TranscriptSource port in architecture.md has one offset; replay cap per file | code-reviewer | fixed in T11 |
 | T5-code-3 | T5 | crates/monitor-server/tests/fixtures/session.jsonl:12 toolUseResult.newString differs from the Edit input new_string on line 11; make them match | code-reviewer | planned in T63 |
@@ -71,7 +71,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T11-sec-3 | T11 | crates/monitor-server/src/http/ws.rs no keepalive or idle timeout; a half-open socket holds a slot until TCP gives up; add ping and close after missed pongs | security-reviewer | planned in T50 |
 | T11-sec-4 | T11 | crates/monitor-server/src/adapters/tail.rs:118 Follower::add has no cap; cap at MAX_FILES (worst-case line buffers 128 MiB) before T12 discovery | security-reviewer | fixed in T12 |
 | T11-sec-5 | T11 | crates/monitor-server/src/http/ws.rs:106 refuse a subprotocol offer that lacks plain monitor so the token is never echoed | security-reviewer | planned in T50 |
-| T11-sec-6 | T11 | docs/plan/dependencies.md futures-util row says already in Cargo.lock but T11 added it; correct the row | security-reviewer | planned in T67 |
+| T11-sec-6 | T11 | docs/plan/dependencies.md futures-util row says already in Cargo.lock but T11 added it; correct the row | security-reviewer | fixed in T67 |
 | T12-code-1 | T12 | crates/monitor-server/src/adapters/session.rs:129 a newer session adds its files beside the old session files and none are removed, so sessions mix and Follower::add at MAX_FILES silently starves the newest; follow one session until restart, or log when add returns false, or handle in the switch task | code-reviewer | planned in T58 |
 | T12-code-2 | T12 | crates/monitor-server/src/adapters/session.rs:104 symlink_metadata then File::open is a check-then-open race, same in progress.rs and tail.rs; open with O_NOFOLLOW and check is_file on the handle (merges with T11-sec-1) | code-reviewer | planned in T49 |
 | T12-sec-1 | T12 | crates/monitor-server/src/adapters/opener.rs --open puts the launch code on the opener command line, widening the window it sits in a process list; note in architecture.md | security-reviewer | planned in T50 |
@@ -204,8 +204,8 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T32-code-1 | T32 | crates/monitor-client/src/gpu/mod.rs:48 no test covers the roster state to AgentState mapping in crab_specs; add an example test over working reviewing asleep done | code-reviewer | fixed in T33 |
 | T32-code-2 | T32 | docs/dev/webgpu-proof.md:82 still says ten more crates; correct to 35 lock entries and 14 compiled for wasm32 and fix the growth range from T29-code-2 | code-reviewer | open |
 | T32-code-3 | T32 | crates/monitor-client/src/gpu/device.rs:50 no uncaptured-error or device-lost handler after request_device so a later validation error may panic the wasm module; add handlers that drop errors silently and stop drawing | code-reviewer | open |
-| T32-sec-1 | T32 | crates/monitor-client/Cargo.toml wgpu uses a caret version while sibling wasm crates use exact pins; pin =30.0.2 | security-reviewer | open |
-| T32-sec-2 | T32 | cargo audit was not run by the reviewer so the no new advisory claim is unverified until CI runs it in T44 | security-reviewer | planned in T67 |
+| T32-sec-1 | T32 | crates/monitor-client/Cargo.toml wgpu uses a caret version while sibling wasm crates use exact pins; pin =30.0.2 | security-reviewer | fixed in T67 |
+| T32-sec-2 | T32 | cargo audit was not run by the reviewer so the no new advisory claim is unverified until CI runs it in T44 | security-reviewer | fixed in T67 |
 | T33-code-1 | T33 | crates/monitor-client/src/gpu/device.rs:282 a failed request_animation_frame leaves looping true so animation never restarts; reset the flag on failure | code-reviewer | open |
 | T33-code-2 | T33 | crates/monitor-client/src/gpu/anim.rs:353 performance.now is cast to f32 before the modulo so the dash flow steps on a long-running tab; reduce in f64 first | code-reviewer | open |
 | T33-code-3 | T33 | crates/monitor-client/src/gpu/anim.rs:328 animation clocks are keyed by scene index so eviction or reorder lets a crab inherit a neighbour's wake time; key by a stable id | code-reviewer | open |
@@ -241,4 +241,11 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | S4-fix6-sec-1 | S4-fix6 | web/dist/monitor_client_bg.wasm binary not checked against source (same as S4-fix4-sec-5) | security-reviewer | open |
 | S4-fix6-sec-2 | S4-fix6 | docs/proof/s4-verify.txt prose mentions the open flaky row, no security effect | security-reviewer | open |
 | T66-sec-2 | T66 | web/dist/monitor_client_bg.wasm embeds an absolute Cargo home path with a user name; remap in scripts/build.sh and recommit, history keeps the old copies | security-reviewer | open |
-| T66-sec-3 | T66 | .github/workflows/ci.yml runs-on ubuntu-latest floats; pin the runner image if CI rebuilds become the source of truth for web/dist | security-reviewer | open |
+| T66-sec-3 | T66 | .github/workflows/ci.yml runs-on ubuntu-latest floats; pin the runner image if CI rebuilds become the source of truth for web/dist | security-reviewer | fixed in T67 |
+| T67-code-1 | T67 | crates/monitor-core/tests/supply_chain.rs:4 is outside the T67 file list and puts repository guards in the domain crate tests | code-reviewer | open |
+| T67-code-2 | T67 | docs/plan/dependencies.md:28 cargo tree -e features -i jiff-core output not recorded, the remaining part of T25-sec-1 | code-reviewer | open |
+| T67-sec-2 | T67 | .github/workflows/ci.yml rust-toolchain pin is a commit on a rewritten stable branch with no tag, so it could be removed upstream and break CI | security-reviewer | open |
+| T67-sec-3 | T67 | .github/workflows/ci.yml ubuntu-26.04 is a label not a fixed image, so web/dist builds are not guaranteed bit for bit | security-reviewer | open |
+| T67-sec-4 | T67 | crates/monitor-core/tests/supply_chain.rs is not in the T67 file list in plan.md, scope note | security-reviewer | open |
+| T67-sec-5 | T67 | crates/monitor-core/tests/supply_chain.rs guards are text checks, so a step with continue-on-error would pass them | security-reviewer | open |
+| T67-sec-6 | T67 | docs/plan/deferred.md still showed T32-sec-1 and T66-sec-3 open at review time | security-reviewer | open |
