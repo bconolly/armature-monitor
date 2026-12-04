@@ -53,8 +53,8 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T9-code-2 | T9 | crates/monitor-core/src/ingest/extract.rs:313 module doc says control characters are dropped from every string but edit bodies are only redacted; fix the doc or strip control characters except tab and newlines before redact | code-reviewer | fixed in T53 |
 | T9-code-3 | T9 | crates/monitor-core/src/ingest/mod.rs:156 chunking property cut offsets stop at 8000 of a 13 KB fixture; generate cuts across the whole input | code-reviewer | planned in T63 |
 | T9-sec-1 | T9 | crates/monitor-core/src/ingest/extract.rs:307 path_denied can miss a denied part when the path is over 16 KiB and has a control character inside it; run it on the control-stripped full path before any length check | security-reviewer | fixed in T53 |
-| T9-sec-3 | T9 | crates/monitor-core/src/ingest/extract.rs:257 pending spawn role strings are stored at full length, up to about 32 MiB across 64 entries; cap the role at 16 KiB when pushed | security-reviewer | planned in T55 |
-| T9-sec-4 | T9 | crates/monitor-core/src/ingest/extract.rs cleaned does not strip bidi and format characters such as U+202E, so a name or path can mislead in the UI; strip them or handle in the client | security-reviewer | planned in T55 |
+| T9-sec-3 | T9 | crates/monitor-core/src/ingest/extract.rs:257 pending spawn role strings are stored at full length, up to about 32 MiB across 64 entries; cap the role at 16 KiB when pushed | security-reviewer | fixed in T55 |
+| T9-sec-4 | T9 | crates/monitor-core/src/ingest/extract.rs cleaned does not strip bidi and format characters such as U+202E, so a name or path can mislead in the UI; strip them or handle in the client | security-reviewer | fixed in T55 |
 | T10-code-1 | T10 | crates/monitor-server/src/http/bootstrap.rs:14 Entropy now lives in ports.rs; move Launch to the app layer | code-reviewer | fixed in T12 |
 | T10-code-2 | T10 | crates/monitor-server/src/http/guard.rs:33 Guard::new accepts an empty token and subtle ct_eq treats two empty slices as equal; refuse an empty token at construction and test it | code-reviewer | planned in T50 |
 | T10-code-3 | T10 | crates/monitor-server/src/http/guard.rs:50 browsers send no Origin on same-origin GET fetches, so guarded GET routes need AbsentOrExact or the architecture Guard definition must allow a missing Origin on GETs | code-reviewer | fixed in T24 |
@@ -110,7 +110,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T16-code-2 | T16 | crates/monitor-core/src/plan.rs:235 the table-shaped fuzz rarely matches a header; prefix a fixed header and try an id column last | code-reviewer | planned in T63 |
 | T16-code-3 | T16 | crates/monitor-core/src/lane.rs:138 real-file tests return silently if docs/plan moves; expect the file instead | code-reviewer | planned in T63 |
 | T16-code-4 | T16 | crates/monitor-core/src/plan.rs:39 any earlier table row with a cell named id can be taken as the header so the real task table is skipped; accept a header only when it opens a table | code-reviewer | fixed in T54 |
-| T16-sec-1 | T16 | crates/monitor-core/src/plan.rs:127 bidi and invisible format characters (Cf) pass through names; drop them (same as T9-sec-4) or isolate fields in the UI | security-reviewer | planned in T55 |
+| T16-sec-1 | T16 | crates/monitor-core/src/plan.rs:127 bidi and invisible format characters (Cf) pass through names; drop them (same as T9-sec-4) or isolate fields in the UI | security-reviewer | fixed in T55 |
 | T16-sec-2 | T16 | crates/monitor-core/src/plan.rs the id charset keeps dots so a bare dot-dot id is valid; any consumer that builds paths from ids must reject it | security-reviewer | fixed in T54 |
 | T16-sec-3 | T16 | crates/monitor-core/src/plan.rs parse_plan has no total input size cap; the plan.md reader adapter must cap bytes and refuse symlinks (T17) | security-reviewer | fixed in T17 |
 | T16-sec-4 | T16 | crates/monitor-core/src/plan.rs the first table with an id column wins so an earlier table can shadow the task table; display only | security-reviewer | fixed in T54 |
@@ -265,3 +265,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T54-sec-1 | T54 | crates/monitor-server/src/adapters/progress.rs has no byte-size limit, so parse_progress cost grows with a progress.md that has under 512 good rows | security-reviewer | open |
 | T54-sec-2 | T54 | crates/monitor-core/src/progress.rs owner accepted match is case-sensitive as the hook is, and any agent can write it; the claimed label is the control | security-reviewer | open |
 | T54-sec-3 | T54 | crates/monitor-core/src/lane.rs state value stays the plain lane state, so nothing weights a claimed acceptance; reviewer says fine as is | security-reviewer | open |
+| T55-code-1 | T55 | crates/monitor-core/src/ingest/extract.rs:167 cleaned returns the last cut unchecked if it has not settled after four passes; return None instead | code-reviewer | open |
+| T55-sec-1 | T55 | crates/monitor-core/src/ingest/extract.rs cleaned should fail closed when passes run out, same point as T55-code-1 | security-reviewer | open |
+| T55-sec-2 | T55 | crates/monitor-client could isolate name and path fields so strong right-to-left letters cannot reorder the line | security-reviewer | open |
+| T55-sec-3 | T55 | rescan cost, tool name list and merging of names that differ by invisible characters still need scheduling | security-reviewer | open |
