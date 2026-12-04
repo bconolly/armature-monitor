@@ -1,7 +1,8 @@
 //! The approval tick: `- [ ] Plan approved` becomes `- [x] Plan approved` inside the
 //! `## Planning gate checklist` section, and every other byte is kept. Lines in a fenced code
 //! block are examples, never the heading or the approval line, and a document whose fences cannot
-//! be placed is refused as having no approval line. Pure, no IO.
+//! be placed is refused as having no approval line. So is one with a lone carriage return, or
+//! with an approval line after what may be another heading. Pure, no IO.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ticked {
@@ -86,8 +87,98 @@ impl Fence {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+enum Section {
+    #[default]
+    Outside,
+    Inside,
+    /// Something that may or may not have ended the section: no line here can be trusted.
+    Doubtful,
+}
+
+/// What the line above leaves for a run of `-` or `=` to underline.
+#[derive(Clone, Copy, Default)]
+enum Above {
+    /// No paragraph: the run is not a heading.
+    #[default]
+    Closed,
+    /// An unindented list item, which only an indented run can underline.
+    Item,
+    /// Anything else, taken to be paragraph text.
+    Text,
+}
+
+/// Follows the checklist section through the lines outside every fence.
+///
+/// Only an unindented `#` or `##` heading is certain: the exact checklist heading enters the
+/// section, any other leaves it. An indented one may sit inside a list item, and a setext
+/// underline is a heading or not according to blocks that are not parsed here, so either of
+/// them leaves a section doubtful until the next certain heading. Nothing but the exact
+/// unindented heading ever enters it.
+#[derive(Default)]
+struct Headings {
+    section: Section,
+    above: Above,
+}
+
+impl Headings {
+    fn take(&mut self, line: &str) {
+        let body = line.trim_start_matches(' ');
+        let indent = line.len() - body.len();
+        let level = atx_level(body).filter(|_| indent <= 3);
+        let underlined = indent <= 3
+            && is_underline(body)
+            && match self.above {
+                Above::Closed => false,
+                Above::Item => indent > 0,
+                Above::Text => true,
+            };
+        match level.filter(|l| *l <= 2) {
+            Some(_) if indent == 0 => {
+                self.section = if line.trim_end() == HEADING {
+                    Section::Inside
+                } else {
+                    Section::Outside
+                };
+            }
+            heading => {
+                if (heading.is_some() || underlined) && matches!(self.section, Section::Inside) {
+                    self.section = Section::Doubtful;
+                }
+            }
+        }
+        let item = ["- ", "* ", "+ "]
+            .iter()
+            .any(|m| line.strip_prefix(m).is_some_and(|t| !t.trim().is_empty()));
+        self.above = if level.is_some() || body.trim_matches([' ', '\t']).is_empty() {
+            Above::Closed
+        } else if item {
+            Above::Item
+        } else {
+            Above::Text
+        };
+    }
+}
+
+/// The level of a `#` heading whose indent is already removed.
+fn atx_level(body: &str) -> Option<usize> {
+    let n = body.bytes().take_while(|b| *b == b'#').count();
+    let ends = matches!(body.as_bytes().get(n), None | Some(b' ' | b'\t'));
+    ((1..=6).contains(&n) && ends).then_some(n)
+}
+
+/// A run of `-` or of `=`, with its indent already removed.
+fn is_underline(body: &str) -> bool {
+    let run = body.trim_end_matches([' ', '\t']);
+    !run.is_empty() && (run.bytes().all(|b| b == b'-') || run.bytes().all(|b| b == b'='))
+}
+
 fn find_approval(text: &str) -> Result<Found, TickError> {
-    let mut in_section = false;
+    // A lone carriage return ends a line when rendered but not here, so nothing can be told.
+    if text.split('\r').skip(1).any(|rest| !rest.starts_with('\n')) {
+        return Err(TickError::Missing);
+    }
+    let mut headings = Headings::default();
     let mut found: Option<Found> = None;
     let mut offset = 0;
     let mut fence = Fence::default();
@@ -99,18 +190,20 @@ fn find_approval(text: &str) -> Result<Found, TickError> {
         // Doubt about any line refuses the document: a second approval line could hide there.
         let fenced = fence.covers(seen).ok_or(TickError::Missing)?;
         if fenced {
-            // Neither a heading nor an approval line.
-        } else if line.starts_with("# ") || line.starts_with("## ") {
-            in_section = line.trim_end() == HEADING;
-        } else if in_section {
-            if let Some(ticked) = approval_state(line) {
-                if found.is_some() {
-                    return Err(TickError::Duplicated);
+            // Neither a heading nor an approval line, and no paragraph runs past it.
+            headings.above = Above::Closed;
+        } else {
+            headings.take(line);
+            match (approval_state(line), headings.section) {
+                (Some(_), Section::Doubtful) => return Err(TickError::Missing),
+                (Some(_), Section::Inside) if found.is_some() => return Err(TickError::Duplicated),
+                (Some(ticked), Section::Inside) => {
+                    found = Some(Found {
+                        mark_at: offset + 3,
+                        ticked,
+                    });
                 }
-                found = Some(Found {
-                    mark_at: offset + 3,
-                    ticked,
-                });
+                _ => {}
             }
         }
         offset += raw.len();
@@ -369,6 +462,63 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_carriage_return_refuses_the_document() {
+        for src in [
+            doc("text\r```\n- [ ] Plan approved"),
+            doc("text\r## Other\n- [ ] Plan approved"),
+            doc("- [ ] Plan approved\r\r\nmore"),
+            b"## Planning gate checklist\n- [ ] Plan approved\ntail\r".to_vec(),
+        ] {
+            assert_eq!(tick_plan_approved(&src), Err(TickError::Missing));
+            assert!(!approval_line_ticked(&src));
+        }
+    }
+
+    #[test]
+    fn every_rendered_heading_ends_the_section() {
+        for body in [
+            " ## Other",
+            "   # Other",
+            "##\tOther",
+            "##",
+            "Other\n---",
+            "Other\n===",
+            "Other\n  -  ",
+            "two\nlines\n---",
+            "- item\n  ---",
+            "- item\nlazy\n---",
+        ] {
+            let src = doc(&format!("{body}\n- [ ] Plan approved"));
+            assert_eq!(
+                tick_plan_approved(&src),
+                Err(TickError::Missing),
+                "{body:?}"
+            );
+        }
+        // Which of two lines is meant cannot be told if the heading may sit in a list item.
+        let two = doc("- [ ] Plan approved\n  ## Other\n- [ ] Plan approved");
+        assert_eq!(tick_plan_approved(&two), Err(TickError::Missing));
+    }
+
+    #[test]
+    fn lists_tables_rules_and_subheadings_still_tick() {
+        for body in [
+            "---\n- [ ] Plan approved",
+            "text\n\n---\n- [ ] Plan approved",
+            "- [x] done\n- [ ] todo\n---\n- [ ] Plan approved",
+            "| a | b |\n|---|---|\n| 1 | 2 |\n\n---\n\n- [ ] Plan approved",
+            "### Sub\n---\n- [ ] Plan approved",
+            "```\ncode\n```\n---\n- [ ] Plan approved",
+            "text\n***\n- [ ] Plan approved",
+            "    ## code\n#hashtag\n####### seven\n- [ ] Plan approved",
+            "- [ ] Plan approved\n---\ntext\n---",
+        ] {
+            let t = tick_plan_approved(&doc(body));
+            assert!(t.is_ok_and(|t| t.changed), "{body:?}");
+        }
+    }
+
+    #[test]
     fn lines_around_a_closed_fence_stay_live() {
         for body in [
             "```\n## Next\n```\n- [ ] Plan approved",
@@ -565,6 +715,10 @@ mod tests {
             "    ```",
             "- item",
             "  code",
+            "---",
+            "===",
+            "  ## Other",
+            "a\rb",
             HEADING,
             "## Next",
             LINE,
@@ -630,6 +784,65 @@ mod tests {
             src.extend(after);
             prop_assert_eq!(tick_plan_approved(&src), Err(TickError::Missing));
             prop_assert!(!approval_line_ticked(&src));
+        }
+
+        #[test]
+        fn a_lone_carriage_return_anywhere_refuses(
+            (b, _) in fenced_doc(),
+            at in any::<prop::sample::Index>(),
+        ) {
+            let mut src = b.bytes;
+            let at = at.index(src.len() + 1);
+            src.splice(at..at, *b"\rz");
+            prop_assert_eq!(tick_plan_approved(&src), Err(TickError::Missing));
+        }
+
+        #[test]
+        fn no_line_under_another_heading_is_ticked(
+            first in any::<bool>(),
+            indent in 0usize..4,
+            form in prop_oneof![
+                (1usize..3, prop::sample::select(vec![" Other", "\tOther", ""]))
+                    .prop_map(|(n, t)| (None, format!("{}{t}", "#".repeat(n)))),
+                (prop::sample::select(vec!['-', '=']), 1usize..5, "[a-z]{1,6}")
+                    .prop_map(|(c, n, p)| (Some(p), String::from(c).repeat(n))),
+            ],
+            trail in prop::sample::select(vec!["", " ", "\t"]),
+            eol in prop::sample::select(vec!["\n", "\r\n"]),
+        ) {
+            let (paragraph, heading) = form;
+            let mut lines = vec![HEADING.to_string()];
+            if first {
+                lines.push(LINE.to_string());
+                lines.push(String::new());
+            }
+            let atx = paragraph.is_none();
+            lines.extend(paragraph);
+            lines.push(format!("{}{heading}{trail}", " ".repeat(indent)));
+            lines.push(LINE.to_string());
+            let src = (lines.join(eol) + eol).into_bytes();
+            let got = tick_plan_approved(&src);
+            // An unindented ATX heading is certain, so a line before it is still the one.
+            if first && atx && indent == 0 {
+                let ticked = got.expect("the first line ticks").bytes;
+                let at = (0..src.len()).find(|&i| src[i] != ticked[i]).expect("one change");
+                prop_assert_eq!(at, HEADING.len() + eol.len() + 3);
+            } else {
+                prop_assert_eq!(got, Err(TickError::Missing));
+            }
+        }
+
+        #[test]
+        fn a_rule_that_is_not_an_underline_keeps_the_line_live(
+            above in prop::sample::select(
+                vec!["", "- item", "- [x] done", "* item", "+ item", "### Sub", "```\n```"]),
+            dashes in 1usize..6,
+            eol in prop::sample::select(vec!["\n", "\r\n"]),
+        ) {
+            let rule = "-".repeat(dashes);
+            let lines = [HEADING, above, rule.as_str(), LINE];
+            let src = (lines.join("\n").replace('\n', eol) + eol).into_bytes();
+            prop_assert!(tick_plan_approved(&src).is_ok_and(|t| t.changed));
         }
 
         #[test]
