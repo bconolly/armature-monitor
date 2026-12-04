@@ -8,7 +8,7 @@
 //! assistant `tool_use` input alone, never from `toolUseResult`.
 
 use crate::redact::{invisible, path_denied, redact, redact_line, Redacted, MAX_SCANNED_BYTES};
-use crate::{Edit, Event};
+use crate::{Edit, EditSource, Event};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -351,6 +351,7 @@ impl Extractor {
                 }
             };
             out.push(Event::Edit(Edit {
+                source: EditSource::Transcript,
                 id,
                 path: shown.clone(),
                 agent: Some(agent.to_string()),

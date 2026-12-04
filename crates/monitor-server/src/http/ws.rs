@@ -261,6 +261,7 @@ mod tests {
 
     fn edit(id: &str) -> Event {
         Event::Edit(Edit {
+            source: Default::default(),
             id: id.into(),
             path: "/p/a.rs".into(),
             agent: None,

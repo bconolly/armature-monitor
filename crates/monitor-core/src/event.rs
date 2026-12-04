@@ -43,8 +43,18 @@ pub struct TaskRow {
     pub owner_accepted: bool,
 }
 
+/// Which ingest path reported an edit. Ids are only unique within one source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EditSource {
+    #[default]
+    Transcript,
+    Hook,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edit {
+    #[serde(default)]
+    pub source: EditSource,
     pub id: String,
     pub path: String,
     pub agent: Option<String>,
@@ -86,7 +96,7 @@ pub enum Event {
     Lane(Vec<LaneSlice>),
 }
 
-/// Live view state. Edit de-dup only sees the retained window of
+/// Live view state. Edit de-dup, by source and id, only sees the retained window of
 /// [`MAX_EDITS`] edits, so a repeat of an already evicted edit is re-added.
 /// Merge ordering across sources is tested in the hook-ingest task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,7 +146,7 @@ impl Default for Snapshot {
 
 impl Snapshot {
     /// Apply an event. Idempotent: agents upsert by name, edits de-dup by
-    /// `Edit.id` within the retained window (the last [`MAX_EDITS`] edits), and
+    /// source and id within the retained window (the last [`MAX_EDITS`] edits), and
     /// edits are capped at [`MAX_EDITS`] (oldest dropped).
     pub fn apply(&mut self, e: &Event) {
         match e {
@@ -162,7 +172,9 @@ impl Snapshot {
             Event::Tasks(t) => self.tasks = t.clone(),
             Event::PlanPresent(p) => self.plan_present = *p,
             Event::Edit(ed) => {
-                if !self.recent_edits.iter().any(|x| x.id == ed.id) {
+                // Keyed by source too, so one path cannot pre-empt another's edit.
+                let held = |x: &Edit| x.source == ed.source && x.id == ed.id;
+                if !self.recent_edits.iter().any(held) {
                     self.recent_edits.push(ed.clone());
                     if self.recent_edits.len() > MAX_EDITS {
                         let excess = self.recent_edits.len() - MAX_EDITS;
@@ -247,6 +259,7 @@ mod tests {
 
     fn edit(id: &str) -> Edit {
         Edit {
+            source: EditSource::Transcript,
             id: id.into(),
             path: "a.rs".into(),
             agent: None,
@@ -305,6 +318,20 @@ mod tests {
         s.apply(&Event::Edit(edit("e1")));
         s.apply(&Event::Edit(edit("e1")));
         assert_eq!(s.recent_edits.len(), 1);
+    }
+
+    #[test]
+    fn a_hook_edit_reusing_a_transcript_id_leaves_the_transcript_edit() {
+        let mut s = Snapshot::default();
+        let forged = Edit {
+            source: EditSource::Hook,
+            new: "forged".into(),
+            ..edit("toolu_1")
+        };
+        s.apply(&Event::Edit(forged.clone()));
+        s.apply(&Event::Edit(edit("toolu_1")));
+        s.apply(&Event::Edit(forged.clone()));
+        assert_eq!(s.recent_edits, vec![forged, edit("toolu_1")]);
     }
 
     #[test]
@@ -593,6 +620,10 @@ mod tests {
                 })
         }
 
+        fn arb_source() -> impl Strategy<Value = EditSource> {
+            prop_oneof![Just(EditSource::Transcript), Just(EditSource::Hook)]
+        }
+
         fn arb_edit() -> impl Strategy<Value = Edit> {
             // Wide id pool so sequences exceed the cap as well as collide.
             (
@@ -602,8 +633,10 @@ mod tests {
                 "\\PC{0,8}",
                 "\\PC{0,8}",
                 any::<u64>(),
+                arb_source(),
             )
-                .prop_map(|(n, path, agent, old, new, ts_ms)| Edit {
+                .prop_map(|(n, path, agent, old, new, ts_ms, source)| Edit {
+                    source,
                     id: format!("e{n}"),
                     path,
                     agent,
@@ -643,6 +676,22 @@ mod tests {
         }
 
         proptest! {
+            #[test]
+            fn an_edit_never_hides_one_from_another_source(
+                base in arb_snapshot(), a in arb_edit(), b in arb_edit(),
+            ) {
+                let a = Edit { source: EditSource::Transcript, ..a };
+                let b = Edit { source: EditSource::Hook, id: a.id.clone(), ..b };
+                for (first, second) in [(&a, &b), (&b, &a)] {
+                    let mut s = base.clone();
+                    s.recent_edits.retain(|e| e.id != a.id);
+                    s.apply(&Event::Edit(first.clone()));
+                    s.apply(&Event::Edit(second.clone()));
+                    let held: Vec<_> = s.recent_edits.iter().filter(|e| e.id == a.id).collect();
+                    prop_assert_eq!(held, vec![first, second]);
+                }
+            }
+
             #[test]
             fn apply_is_idempotent(base in arb_snapshot(), e in arb_event()) {
                 let mut once = base.clone();

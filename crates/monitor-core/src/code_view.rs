@@ -175,6 +175,7 @@ mod tests {
 
     fn edit(id: usize, path: &str, agent: Option<&str>, old: &str, new: &str) -> Event {
         Event::Edit(Edit {
+            source: Default::default(),
             id: id.to_string(),
             path: path.into(),
             agent: agent.map(Into::into),
