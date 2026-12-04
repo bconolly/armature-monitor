@@ -1,6 +1,7 @@
 //! The approval tick: `- [ ] Plan approved` becomes `- [x] Plan approved` inside the
 //! `## Planning gate checklist` section, and every other byte is kept. Lines in a fenced code
-//! block are examples, never the heading or the approval line. Pure, no IO.
+//! block are examples, never the heading or the approval line, and a document whose fences cannot
+//! be placed is refused as having no approval line. Pure, no IO.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ticked {
@@ -46,21 +47,28 @@ fn approval_state(line: &str) -> Option<bool> {
     (!continues_word).then_some(ticked)
 }
 
-/// The open code fence, if any: its character and length.
+/// The open code fence, if any: its character, length and indent.
 #[derive(Default)]
-struct Fence(Option<(u8, usize)>);
+struct Fence(Option<(u8, usize, usize)>);
 
 impl Fence {
     /// Takes the next line; true when it is part of a fenced block, fence lines included.
-    /// An indented line (up to three spaces) always may close, and opens only if
-    /// `indented_may_open`.
-    fn covers(&mut self, line: &str, indented_may_open: bool) -> bool {
+    ///
+    /// `None` when that cannot be told. An indented fence may belong to a list item, which is
+    /// not parsed here, and such a fence ends with the item. While every later line that is not
+    /// blank is indented at least as deep, both readings agree up to and after the closing
+    /// fence. A shallower line is where they may part, so nothing from there on is trusted.
+    /// An unindented fence cannot be in a list item, so it is never in doubt.
+    fn covers(&mut self, line: &str) -> Option<bool> {
         let body = line.trim_start_matches(' ');
         let indent = line.len() - body.len();
         let mark = body.bytes().next().filter(|c| matches!(c, b'`' | b'~'));
         let run = mark.map_or(0, |m| body.bytes().take_while(|b| *b == m).count());
         let fence_like = indent <= 3 && run >= 3;
-        if let Some((open, len)) = self.0 {
+        if let Some((open, len, depth)) = self.0 {
+            if indent < depth && !line.trim_matches([' ', '\t']).is_empty() {
+                return None;
+            }
             let closes = fence_like
                 && mark == Some(open)
                 && run >= len
@@ -68,15 +76,13 @@ impl Fence {
             if closes {
                 self.0 = None;
             }
-            return true;
+            return Some(true);
         }
-        let opens = fence_like
-            && (indented_may_open || indent == 0)
-            && !(mark == Some(b'`') && body[run..].contains('`'));
+        let opens = fence_like && !(mark == Some(b'`') && body[run..].contains('`'));
         if opens {
-            self.0 = mark.map(|m| (m, run));
+            self.0 = mark.map(|m| (m, run, indent));
         }
-        opens
+        Some(opens)
     }
 }
 
@@ -84,16 +90,14 @@ fn find_approval(text: &str) -> Result<Found, TickError> {
     let mut in_section = false;
     let mut found: Option<Found> = None;
     let mut offset = 0;
-    // An indented fence may belong to a list item, which this does not parse, and reading it
-    // wrongly would swap inside and outside. So a line is live only when it is outside a
-    // fence both with and without indented openers.
-    let (mut any, mut flush) = (Fence::default(), Fence::default());
+    let mut fence = Fence::default();
     for raw in text.split_inclusive('\n') {
         let line = raw.trim_end_matches('\n').trim_end_matches('\r');
         // A byte order mark would otherwise hide a fence on the first line.
         let seen = line.strip_prefix('\u{feff}').filter(|_| offset == 0);
         let seen = seen.unwrap_or(line);
-        let fenced = any.covers(seen, true) | flush.covers(seen, false);
+        // Doubt about any line refuses the document: a second approval line could hide there.
+        let fenced = fence.covers(seen).ok_or(TickError::Missing)?;
         if fenced {
             // Neither a heading nor an approval line.
         } else if line.starts_with("# ") || line.starts_with("## ") {
@@ -345,6 +349,25 @@ mod tests {
         assert_eq!(tick_plan_approved(&src), Err(TickError::Missing));
     }
 
+    /// A list item's fence ends at the next unindented line, so these render the last line as
+    /// code (first) or under another heading (second).
+    #[test]
+    fn a_list_item_fence_that_cannot_be_placed_refuses_the_document() {
+        for body in [
+            "- item\n  ```\nX\n  ```\n- [ ] Plan approved",
+            "- item\n  ```\n## Other\n- x\n  ```\n- [ ] Plan approved",
+        ] {
+            let src = format!("## Planning gate checklist\n{body}\n").into_bytes();
+            assert_eq!(
+                tick_plan_approved(&src),
+                Err(TickError::Missing),
+                "{body:?}"
+            );
+            assert!(!approval_line_ticked(&src), "{body:?}");
+            assert_eq!(approval_line_number(&src), None, "{body:?}");
+        }
+    }
+
     #[test]
     fn lines_around_a_closed_fence_stay_live() {
         for body in [
@@ -381,6 +404,8 @@ mod tests {
         Short,
         /// The same character followed by text, so not a closer.
         Info,
+        /// Indented as deep as the fence.
+        Code,
     }
 
     #[derive(Clone, Debug)]
@@ -389,6 +414,8 @@ mod tests {
         Heading(bool),
         Approval(char),
         Fenced(Block),
+        /// A fence inside a list item.
+        ListFence(Block),
     }
 
     fn mark_char() -> impl Strategy<Value = char> {
@@ -402,11 +429,12 @@ mod tests {
             Just(Inner::Other),
             Just(Inner::Short),
             Just(Inner::Info),
+            Just(Inner::Code),
         ];
         (
             prop::sample::select(vec!['`', '~']),
             3usize..6,
-            0usize..4,
+            prop_oneof![Just(0usize), 1usize..4],
             proptest::collection::vec(inner, 0..6),
         )
             .prop_map(|(mark, len, indent, inner)| Block {
@@ -424,6 +452,7 @@ mod tests {
             any::<bool>().prop_map(Part::Heading),
             mark_char().prop_map(Part::Approval),
             block().prop_map(Part::Fenced),
+            (block(), 2usize..4).prop_map(|(b, indent)| Part::ListFence(Block { indent, ..b })),
         ]
     }
 
@@ -446,6 +475,7 @@ mod tests {
             Inner::Other => run(other, b.len),
             Inner::Short => run(b.mark, b.len - 1),
             Inner::Info => format!("{} text", run(b.mark, b.len)),
+            Inner::Code => format!("{pad}code"),
         }));
         if closed {
             out.push(run(b.mark, b.len));
@@ -453,11 +483,22 @@ mod tests {
         out
     }
 
+    /// True when an indented fence holds an unindented line, so it cannot be told whether the
+    /// fence belongs to a list item that has ended there.
+    fn unplaceable(b: &Block) -> bool {
+        b.indent > 0
+            && b.inner
+                .iter()
+                .any(|i| matches!(i, Inner::Approval(_) | Inner::Heading(_)))
+    }
+
     /// The reference model: a fenced block is skipped whole, whatever it holds. `open` is a
-    /// block left unclosed, which swallows everything after it.
-    fn build_fenced(parts: &[Part], open: &Option<Block>, tail: char, eol: &str) -> Built {
+    /// block left unclosed, which swallows everything after it. The flag is true when the
+    /// whole document must be refused.
+    fn build_fenced(parts: &[Part], open: &Option<Block>, tail: char, eol: &str) -> (Built, bool) {
         let mut out = String::new();
         let (mut live, mut first, mut in_section) = (0, None, true);
+        let mut refused = false;
         let push = |out: &mut String, line: &str| {
             out.push_str(line);
             out.push_str(eol);
@@ -478,24 +519,31 @@ mod tests {
                         first.get_or_insert((start, out.len()));
                     }
                 }
-                Part::Fenced(b) => {
+                Part::Fenced(b) | Part::ListFence(b) => {
+                    if matches!(p, Part::ListFence(_)) {
+                        push(&mut out, "- item");
+                    }
+                    refused |= unplaceable(b);
                     block_lines(b, true).iter().for_each(|l| push(&mut out, l));
                 }
             }
         }
         if let Some(b) = open {
+            // The unindented heading below is such a line for an indented fence.
+            refused |= b.indent > 0;
             block_lines(b, false).iter().for_each(|l| push(&mut out, l));
             push(&mut out, HEADING);
             push(&mut out, &format!("- [{tail}] Plan approved"));
         }
-        Built {
+        let built = Built {
             bytes: out.into_bytes(),
             approvals: live,
             first,
-        }
+        };
+        (built, refused)
     }
 
-    fn fenced_doc() -> impl Strategy<Value = Built> {
+    fn fenced_doc() -> impl Strategy<Value = (Built, bool)> {
         (
             proptest::collection::vec(part(), 0..8),
             proptest::option::of(block()),
@@ -515,6 +563,8 @@ mod tests {
             "   ~~~",
             "``` x",
             "    ```",
+            "- item",
+            "  code",
             HEADING,
             "## Next",
             LINE,
@@ -528,8 +578,15 @@ mod tests {
     // The default config, so `PROPTEST_CASES` can raise the count.
     proptest! {
         #[test]
-        fn only_lines_outside_every_fence_are_live(b in fenced_doc()) {
+        fn only_lines_outside_every_fence_are_live((b, refused) in fenced_doc()) {
             let got = tick_plan_approved(&b.bytes);
+            if refused {
+                // A second live line seen before the doubtful one is reported first.
+                prop_assert!(got.is_err());
+                prop_assert!(!approval_line_ticked(&b.bytes));
+                prop_assert_eq!(approval_line_number(&b.bytes), None);
+                return Ok(());
+            }
             match b.approvals {
                 0 => prop_assert_eq!(got, Err(TickError::Missing)),
                 1 => {
@@ -545,6 +602,34 @@ mod tests {
                 }
                 _ => prop_assert_eq!(got, Err(TickError::Duplicated)),
             }
+        }
+
+        #[test]
+        fn a_less_indented_line_in_an_indented_fence_refuses_the_document(
+            ticks_without_it in any::<bool>(),
+            before in proptest::collection::vec(
+                prop::sample::select(vec!["", "text", "- item", "  code"]), 0..4),
+            indent in 1usize..4,
+            fence in prop::sample::select(vec!["```", "~~~~"]),
+            inside in proptest::collection::vec(
+                (0usize..3, prop::sample::select(vec!["", "code", LINE, "## x"])), 0..4),
+            shallower in any::<prop::sample::Index>(),
+            line in prop::sample::select(
+                vec!["X", LINE, HEADING, "## Other", "- x", "```", "~~~~"]),
+            after in soup(),
+        ) {
+            let mut doc = vec![HEADING.to_string()];
+            if ticks_without_it {
+                doc.push(LINE.to_string());
+            }
+            doc.extend(before.iter().map(ToString::to_string));
+            doc.push(format!("{}{fence}", " ".repeat(indent)));
+            doc.extend(inside.iter().map(|(d, t)| format!("{}{t}", " ".repeat(indent + d))));
+            doc.push(format!("{}{line}", " ".repeat(shallower.index(indent))));
+            let mut src = (doc.join("\n") + "\n").into_bytes();
+            src.extend(after);
+            prop_assert_eq!(tick_plan_approved(&src), Err(TickError::Missing));
+            prop_assert!(!approval_line_ticked(&src));
         }
 
         #[test]

@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 03509866d1e4574cadb004140859cd7936a7f8d158447e6fba8f37c3192dfba0 # shrinks to b = Built { bytes: [35, 35, 32, 80, 108, 97, 110, 110, 105, 110, 103, 32, 103, 97, 116, 101, 32, 99, 104, 101, 99, 107, 108, 105, 115, 116, 10, 96, 96, 96, 10, 35, 35, 32, 80, 108, 97, 110, 110, 105, 110, 103, 32, 103, 97, 116, 101, 32, 99, 104, 101, 99, 107, 108, 105, 115, 116, 10, 45, 32, 91, 32, 93, 32, 80, 108, 97, 110, 32, 97, 112, 112, 114, 111, 118, 101, 100, 10], approvals: 0, first: None }
+cc 0632a95c2d257e402bacbd69468bf362e8316ba79188208a31affc7c728cf134 # shrinks to ticks_without_it = true, before = [], indent = 1, fence = "```", inside = [], shallower = Index(0), line = "X", after = []
