@@ -794,6 +794,7 @@ mod tests {
                 Just(GateState::ReviewAndApprove),
                 Just(GateState::Approved { date }),
                 Just(GateState::PlanChanged),
+                Just(GateState::Unreadable),
             ]
         }
 

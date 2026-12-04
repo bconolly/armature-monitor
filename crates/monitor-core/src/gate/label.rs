@@ -24,6 +24,10 @@ pub fn label(state: GateState) -> GateLabel {
         GateState::ReviewAndApprove => ("Review and approve plan".to_string(), Control::Button),
         GateState::PlanChanged => ("Plan changed: re-approve".to_string(), Control::Button),
         GateState::Approved { date } => (format!("Plan approved {date}"), Control::Status),
+        GateState::Unreadable => (
+            "Approval marker unreadable: check docs/plan/APPROVED".to_string(),
+            Control::Status,
+        ),
     };
     GateLabel { text, control }
 }
@@ -63,6 +67,16 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_marker_is_status_text_with_no_button() {
+        let l = label(GateState::Unreadable);
+        assert_eq!(
+            l.text,
+            "Approval marker unreadable: check docs/plan/APPROVED"
+        );
+        assert_eq!(l.control, Control::Status);
+    }
+
+    #[test]
     fn hidden_draws_nothing() {
         assert_eq!(label(GateState::Hidden).control, Control::Absent);
     }
@@ -72,6 +86,7 @@ mod tests {
             Just(GateState::Hidden),
             Just(GateState::ReviewAndApprove),
             Just(GateState::PlanChanged),
+            Just(GateState::Unreadable),
             (1u8..=31, 1u8..=12, 0u16..=9999).prop_map(|(d, m, y)| GateState::Approved {
                 date: date(d, m, y)
             }),

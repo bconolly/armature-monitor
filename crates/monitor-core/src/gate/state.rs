@@ -13,6 +13,23 @@ pub enum GateState {
         date: ApprovalDate,
     },
     PlanChanged,
+    /// There is a plan, but the marker could not be read: nothing is known about approval.
+    Unreadable,
+}
+
+/// The gate for a marker as it was read. A failed read is `Unreadable` whenever there is a plan,
+/// so it is neither taken for an absent marker nor hidden. Every report of the gate goes through
+/// here.
+pub fn gate_from_read<E>(
+    plan_hash: Option<&BlobHash>,
+    approval_ticked: bool,
+    marker: &Result<Option<Vec<u8>>, E>,
+) -> GateState {
+    match marker {
+        Ok(m) => derive_gate(plan_hash, approval_ticked, m.as_deref()),
+        Err(_) if plan_hash.is_some() => GateState::Unreadable,
+        Err(_) => GateState::Hidden,
+    }
 }
 
 /// No plan gives `Hidden`. Marker line 2 equal to the plan hash gives `Approved`. A missing or
@@ -167,6 +184,32 @@ mod tests {
             ModelMarker::None => None,
             ModelMarker::Approved { day, of } => Some(marker_for(of, *day)),
             ModelMarker::Garbage(g) => Some(g.as_bytes().to_vec()),
+        }
+    }
+
+    // The default config, so `PROPTEST_CASES` can raise the count.
+    proptest! {
+        #[test]
+        fn a_marker_read_error_is_unreadable_and_a_good_read_is_derived(
+            plan in proptest::option::of(proptest::collection::vec(any::<u8>(), 0..8)),
+            ticked in any::<bool>(),
+            read in proptest::option::of(proptest::option::of(prop_oneof![
+                proptest::collection::vec(any::<u8>(), 0..60),
+                proptest::collection::vec(any::<u8>(), 0..8).prop_map(|b| marker_for(&b, 2)),
+            ])),
+        ) {
+            let h = plan.as_deref().map(bytes_hash);
+            // `None` is a failed read, `Some(None)` an absent marker.
+            let marker: Result<Option<Vec<u8>>, ()> = read.clone().ok_or(());
+            let got = gate_from_read(h.as_ref(), ticked, &marker);
+            match (&plan, &read) {
+                (None, _) => prop_assert_eq!(got, GateState::Hidden),
+                (Some(_), None) => prop_assert_eq!(got, GateState::Unreadable),
+                (Some(_), Some(m)) => {
+                    prop_assert_eq!(got, derive_gate(h.as_ref(), ticked, m.as_deref()));
+                    prop_assert_ne!(got, GateState::Unreadable);
+                }
+            }
         }
     }
 

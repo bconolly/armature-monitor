@@ -14,4 +14,4 @@ pub use marker::{ApprovalDate, Marker};
 pub use nonce::{
     IdTooShort, NonceBook, NonceError, NonceStatus, Redeemed, MIN_ID_LEN, NONCE_TTL_MS,
 };
-pub use state::{derive_gate, GateState};
+pub use state::{derive_gate, gate_from_read, GateState};

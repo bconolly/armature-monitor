@@ -53,8 +53,13 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::clock::SystemClock;
+    use crate::adapters::entropy::OsEntropy;
+    use crate::adapters::plan_store::{FsPlanStore, MAX_DOC_BYTES};
+    use crate::app::gate::{gate_from_disk, GateService};
     use crate::app::state::spawn_state;
-    use monitor_core::gate::ApprovalDate;
+    use crate::ports::{AuditLine, AuditLog};
+    use monitor_core::gate::{label, ApprovalDate, BlobHash, Control, Marker};
     use monitor_core::Event;
     use proptest::prelude::*;
     use std::sync::{Arc, Mutex};
@@ -80,6 +85,7 @@ mod tests {
             Just(GateState::Hidden),
             Just(GateState::ReviewAndApprove),
             Just(GateState::PlanChanged),
+            Just(GateState::Unreadable),
             Just(approved()),
         ]
     }
@@ -118,5 +124,92 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(2)).await;
         let d = sub.rx.recv().await.unwrap();
         assert_eq!(*d.event, Event::GateState(approved()));
+    }
+
+    const UNREADABLE: &str = "Approval marker unreadable: check docs/plan/APPROVED";
+
+    struct NoAudit;
+    impl AuditLog for NoAudit {
+        fn record(&self, _: AuditLine) {}
+    }
+
+    /// The real store over a temp project whose marker matches its plan, so any state other
+    /// than unreadable after the marker is broken would be visible.
+    fn approved_project() -> (
+        tempfile::TempDir,
+        Arc<FsPlanStore>,
+        std::path::PathBuf,
+        Vec<u8>,
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("docs/plan");
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = b"## Planning gate checklist\n- [x] Plan approved\n";
+        std::fs::write(dir.join("plan.md"), plan).unwrap();
+        let marker = Marker {
+            date: ApprovalDate::new(2, 12, 2026).unwrap(),
+            hash: BlobHash::of_blob(plan),
+        };
+        let marker = marker.format().into_bytes();
+        std::fs::write(dir.join("APPROVED"), &marker).unwrap();
+        let store = Arc::new(FsPlanStore::new(tmp.path(), Arc::new(NoAudit)).unwrap());
+        (tmp, store, dir.join("APPROVED"), marker)
+    }
+
+    fn service(store: Arc<FsPlanStore>) -> GateService {
+        GateService::new(
+            store,
+            Arc::new(NoAudit),
+            Arc::new(SystemClock),
+            Box::new(OsEntropy),
+        )
+    }
+
+    #[test]
+    fn every_marker_the_store_refuses_to_read_is_unreadable() {
+        for kind in ["symlink", "hard link", "directory", "too large"] {
+            let (tmp, store, path, marker) = approved_project();
+            assert_eq!(gate_from_disk(&*store), approved(), "{kind}");
+            let aside = tmp.path().join("aside");
+            std::fs::write(&aside, &marker).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            match kind {
+                "symlink" => std::os::unix::fs::symlink(&aside, &path).unwrap(),
+                "hard link" => std::fs::hard_link(&aside, &path).unwrap(),
+                "directory" => std::fs::create_dir(&path).unwrap(),
+                _ => std::fs::write(&path, vec![b'a'; MAX_DOC_BYTES as usize + 1]).unwrap(),
+            }
+            let dialog = service(store.clone()).dialog();
+            assert_ne!(dialog.status, 200, "{kind}");
+            assert!(dialog.body.get("nonce").is_none(), "{kind}");
+            let got = label(gate_from_disk(&*store));
+            assert_eq!(
+                (got.text.as_str(), got.control),
+                (UNREADABLE, Control::Status),
+                "{kind}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_marker_is_the_same_state_in_the_push_and_the_snapshot() {
+        let (_tmp, store, path, _) = approved_project();
+        let state = spawn_state(30_000);
+        let read = store.clone();
+        let every = Duration::from_secs(1);
+        spawn_gate_feed(state.clone(), move || gate_from_disk(&*read), every);
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let mut sub = state.subscribe().await.unwrap();
+        assert_eq!(sub.snapshot.gate, approved());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let Event::GateState(pushed) = *sub.rx.recv().await.unwrap().event else {
+            panic!("not a gate event");
+        };
+        assert_eq!(label(pushed).text, UNREADABLE);
+        let late = state.subscribe().await.unwrap().snapshot;
+        assert_eq!(late.gate, pushed);
+        assert!(!late.gate_approved);
     }
 }

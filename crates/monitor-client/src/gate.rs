@@ -350,6 +350,23 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_marker_is_text_and_a_click_cannot_open_the_dialog() {
+        let page = Page::new();
+        let mut g = Gate::default();
+        g.handle(&page, Input::State(review()));
+        g.handle(&page, Input::State(GateState::Unreadable));
+        let kids = page.gate_children();
+        assert_eq!(kids.len(), 1);
+        assert_eq!(page.tags()[kids[0]], "p");
+        assert_eq!(
+            page.nodes.borrow()[kids[0]].text,
+            "Approval marker unreadable: check docs/plan/APPROVED"
+        );
+        assert_eq!(g.handle(&page, Input::GateClick { trusted: true }), None);
+        assert!(page.log().is_empty());
+    }
+
+    #[test]
     fn a_synthetic_click_on_the_gate_does_nothing() {
         let page = Page::new();
         let mut g = Gate::default();
@@ -485,6 +502,7 @@ mod tests {
             Just(Input::State(GateState::Hidden)),
             Just(Input::State(GateState::ReviewAndApprove)),
             Just(Input::State(GateState::PlanChanged)),
+            Just(Input::State(GateState::Unreadable)),
             any::<bool>().prop_map(|trusted| Input::GateClick { trusted }),
             Just(Input::Loaded(Ok(opened()))),
             Just(Input::Loaded(Err(LoadError::NothingToApprove))),

@@ -13,7 +13,7 @@ use monitor_core::gate::tick::{
     approval_line_number, approval_line_ticked, tick_plan_approved, TickError, Ticked,
 };
 use monitor_core::gate::{
-    derive_gate, ApprovalDate, BlobHash, GateState, Marker, NonceBook, MIN_ID_LEN,
+    gate_from_read, ApprovalDate, BlobHash, GateState, Marker, NonceBook, MIN_ID_LEN,
 };
 use serde_json::{json, Value};
 
@@ -116,20 +116,29 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn read_gate(store: &dyn PlanStore) -> Result<(Doc, GateState), StoreError> {
-    let plan = store.read(PLAN)?;
-    let marker = store.read_marker()?;
-    let gate = derive_gate(
-        Some(&plan.hash),
-        approval_line_ticked(&plan.bytes),
-        marker.as_deref(),
-    );
-    Ok((plan, gate))
+/// The plan, the gate it gives, and why the marker could not be read if it could not.
+struct GateRead {
+    plan: Doc,
+    gate: GateState,
+    marker_error: Option<StoreError>,
 }
 
-/// The gate state from disk alone. A read failure is `Hidden`: nothing to approve.
+fn read_gate(store: &dyn PlanStore) -> Result<GateRead, StoreError> {
+    let plan = store.read(PLAN)?;
+    let marker = store.read_marker();
+    let ticked = approval_line_ticked(&plan.bytes);
+    let gate = gate_from_read(Some(&plan.hash), ticked, &marker);
+    Ok(GateRead {
+        plan,
+        gate,
+        marker_error: marker.err(),
+    })
+}
+
+/// The gate state from disk alone. A plan that cannot be read is `Hidden`: nothing to approve.
+/// A marker that cannot be read is `Unreadable`.
 pub fn gate_from_disk(store: &dyn PlanStore) -> GateState {
-    read_gate(store).map_or(GateState::Hidden, |(_, gate)| gate)
+    read_gate(store).map_or(GateState::Hidden, |r| r.gate)
 }
 
 struct Approved {
@@ -164,7 +173,7 @@ impl GateService {
         gate_from_disk(&*self.store)
     }
 
-    fn read_gate(&self) -> Result<(Doc, GateState), StoreError> {
+    fn read_gate(&self) -> Result<GateRead, StoreError> {
         read_gate(&*self.store)
     }
 
@@ -172,13 +181,20 @@ impl GateService {
     /// bound to the hash of the bytes on disk now and the hash of those ticked bytes.
     pub fn dialog(&self) -> Reply {
         let mut inner = self.lock();
-        let (plan, gate) = match self.read_gate() {
+        let GateRead {
+            plan,
+            gate,
+            marker_error,
+        } = match self.read_gate() {
             Ok(v) => v,
             Err(StoreError::Missing) => return reason(409, "gate_hidden"),
             Err(e) => return from_store_error(&e),
         };
+        if let Some(e) = marker_error {
+            return from_store_error(&e);
+        }
         match gate {
-            GateState::Hidden => return reason(409, "gate_hidden"),
+            GateState::Hidden | GateState::Unreadable => return reason(409, "gate_hidden"),
             GateState::Approved { .. } => return reason(409, "already_approved"),
             GateState::ReviewAndApprove | GateState::PlanChanged => {}
         }
