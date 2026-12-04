@@ -240,3 +240,5 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | S4-fix6-code-1 | S4-fix6 | crates/monitor-client/src/roster.rs:48 a row with a record and no tool ignores the tool held on its activity entry | code-reviewer | open |
 | S4-fix6-sec-1 | S4-fix6 | web/dist/monitor_client_bg.wasm binary not checked against source (same as S4-fix4-sec-5) | security-reviewer | open |
 | S4-fix6-sec-2 | S4-fix6 | docs/proof/s4-verify.txt prose mentions the open flaky row, no security effect | security-reviewer | open |
+| T66-sec-2 | T66 | web/dist/monitor_client_bg.wasm embeds an absolute Cargo home path with a user name; remap in scripts/build.sh and recommit, history keeps the old copies | security-reviewer | open |
+| T66-sec-3 | T66 | .github/workflows/ci.yml runs-on ubuntu-latest floats; pin the runner image if CI rebuilds become the source of truth for web/dist | security-reviewer | open |

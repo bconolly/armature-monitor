@@ -50,3 +50,4 @@
 | S4-fix5 | done | 1 | base: febf5811ed205b86bc75957832bb0dd1de0e456f, head: 5f499bd13f5e1206e7f1e7ede55d98d5e54574ff, code: PASS, sec: PASS, 5 deferred, closed: code-1@1d, sec-1@1d, sec-2@1d, sec-3@1d, sec-4@1d, msg: "Fix now (Recommended)" |
 | slice S4 | judged-fail | 03/12/2026 |
 | S4-fix6 | done | 1 | base: d4a3c36a05ce97ef3bbf4735854c062ca488ad83, head: 3737aae2382678dae79c1794f53f0b12904abb11, code: PASS, sec: PASS, 3 deferred, closed: code-1@1d, sec-1@1d, sec-2@1d, msg: "Approve both (Recommended)" |
+| T66 | done | 1 | base: 6114cce973ceae6372f5139dccc94fcc9b10999a, head: be34787644ec3ea6df87697c305b66a367ac3ef4, code: PASS, sec: CHANGES, owner accepted sec-1, 04/12/2026, 2 deferred, closed: sec-1@1a, sec-2@1d, sec-3@1d, msg: "Accept SR-1 (Recommended)" |
