@@ -25,35 +25,55 @@ struct Columns {
     name: Option<usize>,
 }
 
-/// Parse the first table whose header names an id column, in file order.
+/// Parse the task table, in file order.
 /// Ids are unique (first row wins); a missing or empty Name falls back to the id.
 pub fn parse_plan(md: &str) -> Vec<PlanTask> {
-    let mut cols: Option<Columns> = None;
     let mut out: Vec<PlanTask> = Vec::new();
+    let Some((header, cols)) = find_header(md) else {
+        return out;
+    };
     let mut seen = std::collections::HashSet::new();
-    for line in md.lines() {
-        let line = line.trim();
-        let is_row = line.starts_with('|') && line.len() <= MAX_LINE_BYTES;
-        let Some(c) = &cols else {
-            if is_row {
-                cols = header_columns(&split_cells(line));
-            }
-            continue;
-        };
+    for line in md.lines().skip(header + 1).map(str::trim) {
         if !line.starts_with('|') {
             break; // the table ended
         }
-        if !is_row || out.len() >= MAX_PLAN_TASKS {
+        if !is_row(line) || out.len() >= MAX_PLAN_TASKS {
             continue;
         }
-        let cells = split_cells(line);
-        if let Some(t) = task_from_cells(c, &cells) {
+        if let Some(t) = task_from_cells(&cols, &split_cells(line)) {
             if seen.insert(t.id.clone()) {
                 out.push(t);
             }
         }
     }
     out
+}
+
+fn is_row(line: &str) -> bool {
+    line.starts_with('|') && line.len() <= MAX_LINE_BYTES
+}
+
+/// Line number and columns of the task table's header, which is always a table's
+/// first row. A table naming both id and slice columns wins over an earlier one
+/// that names only ids; without such a table the first id column is used.
+fn find_header(md: &str) -> Option<(usize, Columns)> {
+    let mut fallback = None;
+    let mut in_table = false;
+    for (i, line) in md.lines().map(str::trim).enumerate() {
+        let opens_table = !in_table && is_row(line);
+        in_table = line.starts_with('|');
+        if !opens_table {
+            continue;
+        }
+        let Some(cols) = header_columns(&split_cells(line)) else {
+            continue;
+        };
+        if cols.slice.is_some() {
+            return Some((i, cols));
+        }
+        fallback.get_or_insert((i, cols));
+    }
+    fallback
 }
 
 /// Distinct slice names in order of first appearance.
@@ -101,7 +121,8 @@ fn task_from_cells(c: &Columns, cells: &[&str]) -> Option<PlanTask> {
         .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
         .take(MAX_ID_CHARS)
         .collect();
-    if id.is_empty() {
+    // `.` and `..` are path parts, not ids.
+    if matches!(id.as_str(), "" | "." | "..") {
         return None;
     }
     let text = |i: Option<usize>, max: usize| {
@@ -212,12 +233,39 @@ mod tests {
             return;
         };
         let t = parse_plan(&md);
-        assert!(!t.is_empty());
+        assert!(t.iter().any(|t| t.id == "T54" && t.slice == "SH Hardening"));
         let mut ids = std::collections::HashSet::new();
         for t in &t {
             assert!(ids.insert(&t.id));
             assert!(!t.name.is_empty() && !t.slice.is_empty());
         }
+    }
+
+    #[test]
+    fn a_header_is_accepted_only_on_a_tables_first_row() {
+        let md = "| a | b |\n|---|---|\n| id | slice |\n| T1 | S1 |\n";
+        assert!(parse_plan(md).is_empty());
+    }
+
+    #[test]
+    fn an_earlier_table_with_an_id_column_does_not_shadow_the_task_table() {
+        let md = "| id | finding |\n|-|-|\n| X1 | y |\n\n| Task id | Slice |\n|-|-|\n| T1 | S1 |\n";
+        let ids: Vec<String> = parse_plan(md).into_iter().map(|t| t.id).collect();
+        assert_eq!(ids, ["T1"]);
+    }
+
+    #[test]
+    fn a_lone_table_without_a_slice_column_is_still_read() {
+        let t = parse_plan("| id | name |\n|-|-|\n| T1 | n |\n");
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].slice, NO_SLICE);
+    }
+
+    #[test]
+    fn dot_and_dot_dot_ids_are_rejected() {
+        let md = "| id | slice |\n|-|-|\n| . | S |\n| .. | S |\n| ./ | S |\n| T1 | S |\n";
+        let ids: Vec<String> = parse_plan(md).into_iter().map(|t| t.id).collect();
+        assert_eq!(ids, ["T1"]);
     }
 
     fn cell() -> impl Strategy<Value = String> {
@@ -257,6 +305,38 @@ mod tests {
             let t = parse_plan(&md);
             prop_assert_eq!(t.len(), n);
             for t in t { prop_assert_eq!(&t.name, &t.id); }
+        }
+
+        /// A table with no slice column, whose first row and later rows may name `id`.
+        #[test]
+        fn an_earlier_table_never_shadows_the_task_table(
+            earlier in prop::collection::vec(
+                prop::collection::vec(prop::sample::select(vec!["id", "task", "Task id", "name", "x", "---"]), 1..4),
+                0..6,
+            ),
+            mid in prop::collection::vec(prop::sample::select(vec!["id", "slice", "x"]), 1..4),
+            n in 1usize..8,
+        ) {
+            let mut before = String::new();
+            for row in &earlier { before.push_str(&format!("| {} |\n", row.join(" | "))); }
+            // A header-shaped row below a table's first row is never a header.
+            before.push_str(&format!("| other |\n| {} |\n\n", mid.join(" | ")));
+            let mut tasks = String::from("| Task id | Slice | Name |\n|---|---|---|\n");
+            for i in 0..n { tasks.push_str(&format!("| T{i} | S | n{i} |\n")); }
+            prop_assert_eq!(parse_plan(&format!("{before}{tasks}")), parse_plan(&tasks));
+            prop_assert_eq!(parse_plan(&tasks).len(), n);
+        }
+
+        #[test]
+        fn a_dot_or_dot_dot_id_is_rejected(
+            a in "[!/ *`]{0,3}",
+            b in "[!/ *`]{0,3}",
+            c in "[!/ *`]{0,3}",
+            two in any::<bool>(),
+        ) {
+            let second = if two { "." } else { "" };
+            let md = format!("| id | slice |\n|-|-|\n| {a}.{b}{second}{c} | s |\n");
+            prop_assert!(parse_plan(&md).is_empty());
         }
 
         #[test]
