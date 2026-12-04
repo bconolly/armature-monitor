@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc fe5928cf2aaa2ab4317578562f40b3f03f44f9f1c560d549a13cc65557207e19 # shrinks to tags = [("&", "\u{2003}")], pre = ""
 cc c91046f7dac7fdc738c54471cf5f566c08da64e205a612198c30a8768d4f9466 # shrinks to units = ["!token: "], times = 257
+cc 57ffdcc7c0aed3718cdc704913f94f39aaee4caff0a5492f6469e7c72eab6a26 # shrinks to pre = "", key = "apiKey", wrap = ("c[\"", "\"]"), op = "=", space = "", post = "", pad = None

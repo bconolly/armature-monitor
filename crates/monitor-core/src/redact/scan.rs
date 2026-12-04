@@ -304,13 +304,15 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     while j < lim && (c[j].is_alphanumeric() || c[j] == '_' || c[j] == '-') {
         j += 1;
     }
+    let name_end = j;
     if c.get(j) == Some(&'\\') && matches!(c.get(j + 1), Some('"')) {
         j += 2; // closing quote of a key inside an escaped JSON string
     } else if matches!(c.get(j), Some('"') | Some('\'')) {
         j += 1; // closing quote of a JSON-style key
     }
+    j = skip_subscript(c, name_end, j);
     j += run_len(c, j, is_inline_space);
-    j = skip_key_mark(c, j);
+    j = skip_operator(c, j);
     let colon = match c.get(j) {
         Some(&ch @ (':' | '=')) => ch == ':',
         _ => return None,
@@ -356,9 +358,26 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     Some(continue_value(c, j, m, ki))
 }
 
-/// Steps over the mark of TypeScript's `key?:` and `key!:` and of make's
-/// `key ?=`. Any other `?` or `!` is an operator, so `j` is returned as is.
-fn skip_key_mark(c: &[char], j: usize) -> usize {
+/// Steps over the `]` of a quoted subscript (`cfg["token"]`): the key's
+/// closing quote lies between `name_end` and `j`. Without a quote the key is a
+/// variable used as an index (`sessions[token]`), and `j` is returned as is.
+pub(super) fn skip_subscript(c: &[char], name_end: usize, j: usize) -> usize {
+    let k = j + run_len(c, j, is_inline_space);
+    if j > name_end && c.get(k) == Some(&']') {
+        k + 1
+    } else {
+        j
+    }
+}
+
+/// Steps to the `=` of a compound assignment, or to the separator after the
+/// mark of TypeScript's `key?:` and `key!:` and of make's `key ?=`. Anything
+/// else is returned as is.
+fn skip_operator(c: &[char], j: usize) -> usize {
+    const COMPOUND: [&str; 5] = ["+=", "??=", "||=", "&&=", ".="];
+    if let Some(op) = COMPOUND.iter().find(|op| starts_with(c, j, op)) {
+        return j + op.len() - 1;
+    }
     let Some(&mark @ ('?' | '!')) = c.get(j) else {
         return j;
     };
@@ -925,12 +944,96 @@ pub(super) mod tests {
         }
     }
 
+    const COMPOUND: [&str; 5] = ["+=", "??=", "||=", "&&=", ".="];
+
+    #[test]
+    fn a_quoted_key_in_brackets_is_assigned() {
+        let q = "Q".repeat(12);
+        let key = ["api", "Key"].concat();
+        for s in [
+            format!("config[\"{key}\"] = \"{q}\""),
+            format!("headers['x-api-key'] = \"two {q}\""),
+            format!("env[ \"API_TOKEN\" ]=\"{q}\""),
+            format!("{{ [\"{key}\"]: \"{q}\" }}"),
+            format!("{{ ['{key}']?: string = '{q}' }}"),
+            format!("config[\\\"{key}\\\"] = \\\"{q}\\\""),
+            format!("config[\"{key}\"] += \"{q}\""),
+        ] {
+            let out = redact(&format!("{s}\nnext = 1"));
+            assert!(!out.contains("QQQ"), "{s:?} -> {out:?}");
+            assert!(out.ends_with("\nnext = 1"), "{s:?} -> {out:?}");
+            assert_eq!(redact(&out), out, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_compound_assignment_to_a_key_is_redacted() {
+        let q = "Q".repeat(12);
+        for op in COMPOUND {
+            for s in [
+                format!("token {op} \"{q}\""),
+                format!("password{op}'two {q}'"),
+            ] {
+                let out = redact(&s);
+                assert!(!out.contains("QQQ"), "{s:?} -> {out:?}");
+                assert!(out.contains(op), "{s:?} -> {out:?}");
+                assert_eq!(redact(&out), out, "{s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn other_operators_and_lookups_are_not_assignments() {
+        for op in [
+            "<=", ">=", "!=", "!==", "<=>", "??", "||", "&&", "+", ".", "?.", "++", "..",
+        ] {
+            for s in [
+                format!("token {op} \"x\""),
+                format!("cfg[\"token\"] {op} \"x\""),
+            ] {
+                assert_eq!(redact(&s), s);
+            }
+        }
+        for s in [
+            "cfg[\"token\"].len()",
+            "use(cfg[\"token\"], 1)",
+            "sessions[token] = user",
+            "list = [\"token\", \"b\"]",
+        ] {
+            assert_eq!(redact(s), s);
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn bracket_and_compound_forms_are_redacted_and_idempotent(
+            pre in "[^Q]{0,60}",
+            key in prop::sample::select(vec!["apiKey", "token", "password", "x-api-key"]),
+            wrap in prop::sample::select(vec![("", ""), ("c[\"", "\"]"), ("h['", "' ]"), ("[\"", "\"]")]),
+            op in prop::sample::select(vec!["=", ":", "+=", "??=", "||=", "&&=", ".="]),
+            space in "[ \t]{0,2}",
+            post in "[^Q]{0,60}",
+            pad in prop::option::of(16_300usize..16_420),
+        ) {
+            let pre = pad.map_or(pre.clone(), |n| format!("{}{pre}", "a".repeat(n)));
+            let (open, close) = wrap;
+            let q = "Q".repeat(12);
+            let s = format!("{open}{key}{close}{space}{op}{space}\"{q}\"");
+            let out = redact(&format!("{pre}\n{s}\n{post}"));
+            prop_assert!(!out.contains("QQQ"), "{}", out);
+            prop_assert_eq!(redact(&out), out);
+        }
+    }
+
     #[test]
     fn adversarial_binding_input_is_fast() {
         let start = std::time::Instant::now();
         let hashes = format!("token=r{}{}", "#".repeat(10_000), "\"#".repeat(5_000));
         let _ = redact(&hashes);
         for unit in [
+            "token\"]",
+            "token ??",
+            "token\"] += ",
             "token: A",
             "token: A = ",
             "token:a(",
@@ -962,7 +1065,7 @@ pub(super) mod tests {
         fn binding_fragments_never_panic_and_stay_idempotent(
             parts in prop::collection::vec(prop_oneof![
                 prop::sample::select(vec![
-                    "token", ":", "=", " ", "&", "?", "!", "'", "\"", "\\", "<", ">", "(", ")", "[", "]",
+                    "token", ":", "=", " ", "&", "?", "!", "+", ".", "|", "[\"", "\"]", "]", "'", "\"", "\\", "<", ">", "(", ")", "[", "]",
                     ";", ",", "#", "r", "b", "String::from(", "\n  ", "[REDACTED]",
                 ]).prop_map(String::from),
                 ".{0,6}",
