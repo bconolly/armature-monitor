@@ -1,5 +1,6 @@
 //! The approval tick: `- [ ] Plan approved` becomes `- [x] Plan approved` inside the
-//! `## Planning gate checklist` section, and every other byte is kept. Pure, no IO.
+//! `## Planning gate checklist` section, and every other byte is kept. Lines in a fenced code
+//! block are examples, never the heading or the approval line. Pure, no IO.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ticked {
@@ -45,13 +46,57 @@ fn approval_state(line: &str) -> Option<bool> {
     (!continues_word).then_some(ticked)
 }
 
+/// The open code fence, if any: its character and length.
+#[derive(Default)]
+struct Fence(Option<(u8, usize)>);
+
+impl Fence {
+    /// Takes the next line; true when it is part of a fenced block, fence lines included.
+    /// An indented line (up to three spaces) always may close, and opens only if
+    /// `indented_may_open`.
+    fn covers(&mut self, line: &str, indented_may_open: bool) -> bool {
+        let body = line.trim_start_matches(' ');
+        let indent = line.len() - body.len();
+        let mark = body.bytes().next().filter(|c| matches!(c, b'`' | b'~'));
+        let run = mark.map_or(0, |m| body.bytes().take_while(|b| *b == m).count());
+        let fence_like = indent <= 3 && run >= 3;
+        if let Some((open, len)) = self.0 {
+            let closes = fence_like
+                && mark == Some(open)
+                && run >= len
+                && body[run..].trim_matches([' ', '\t']).is_empty();
+            if closes {
+                self.0 = None;
+            }
+            return true;
+        }
+        let opens = fence_like
+            && (indented_may_open || indent == 0)
+            && !(mark == Some(b'`') && body[run..].contains('`'));
+        if opens {
+            self.0 = mark.map(|m| (m, run));
+        }
+        opens
+    }
+}
+
 fn find_approval(text: &str) -> Result<Found, TickError> {
     let mut in_section = false;
     let mut found: Option<Found> = None;
     let mut offset = 0;
+    // An indented fence may belong to a list item, which this does not parse, and reading it
+    // wrongly would swap inside and outside. So a line is live only when it is outside a
+    // fence both with and without indented openers.
+    let (mut any, mut flush) = (Fence::default(), Fence::default());
     for raw in text.split_inclusive('\n') {
         let line = raw.trim_end_matches('\n').trim_end_matches('\r');
-        if line.starts_with("# ") || line.starts_with("## ") {
+        // A byte order mark would otherwise hide a fence on the first line.
+        let seen = line.strip_prefix('\u{feff}').filter(|_| offset == 0);
+        let seen = seen.unwrap_or(line);
+        let fenced = any.covers(seen, true) | flush.covers(seen, false);
+        if fenced {
+            // Neither a heading nor an approval line.
+        } else if line.starts_with("# ") || line.starts_with("## ") {
             in_section = line.trim_end() == HEADING;
         } else if in_section {
             if let Some(ticked) = approval_state(line) {
@@ -264,6 +309,260 @@ mod tests {
             any::<bool>(),
         )
             .prop_map(|(items, crlf, decoys)| build(&items, &crlf, decoys))
+    }
+
+    #[test]
+    fn a_fenced_approval_line_or_heading_is_not_live() {
+        for src in [
+            doc("```\n- [ ] Plan approved\n```"),
+            doc("~~~md\n- [x] Plan approved\n~~~"),
+            doc("````\n```\n- [ ] Plan approved\n````"),
+            doc("```\n~~~\n- [ ] Plan approved\n```"),
+            doc("``` \n``` not a closer\n- [ ] Plan approved\n```"),
+            doc("   ```\n- [ ] Plan approved\n   ```"),
+            doc("```\n- [ ] Plan approved"),
+            b"```\n## Planning gate checklist\n- [ ] Plan approved\n```\n".to_vec(),
+            "\u{feff}```\n## Planning gate checklist\n- [ ] Plan approved\n```\n"
+                .as_bytes()
+                .to_vec(),
+        ] {
+            let shown = String::from_utf8_lossy(&src).into_owned();
+            assert_eq!(
+                tick_plan_approved(&src),
+                Err(TickError::Missing),
+                "{shown:?}"
+            );
+            assert!(!approval_line_ticked(&src), "{shown:?}");
+            assert_eq!(approval_line_number(&src), None, "{shown:?}");
+        }
+    }
+
+    /// An indented fence may belong to a list item, which ends at the next unindented line. The
+    /// unindented fence after it is then an opener, not its closer.
+    #[test]
+    fn an_indented_fence_cannot_turn_a_fenced_line_live() {
+        let src = doc("- item\n  ```\n```\n- [ ] Plan approved\n```");
+        assert_eq!(tick_plan_approved(&src), Err(TickError::Missing));
+    }
+
+    #[test]
+    fn lines_around_a_closed_fence_stay_live() {
+        for body in [
+            "```\n## Next\n```\n- [ ] Plan approved",
+            "```\n- [ ] Plan approved\n````\n- [ ] Plan approved",
+            "```\ncode\n  ```\n- [ ] Plan approved",
+            "- item\n  ```\n  code\n  ```\n- [ ] Plan approved",
+            "``` a`b\n- [ ] Plan approved",
+            "    ```\n- [ ] Plan approved",
+            "``\n- [ ] Plan approved",
+        ] {
+            let src = doc(body);
+            let t = tick_plan_approved(&src);
+            assert!(t.is_ok_and(|t| t.changed), "{body:?}");
+        }
+    }
+
+    /// A fenced block built so that, by construction, only its last line can close it.
+    #[derive(Clone, Debug)]
+    struct Block {
+        mark: char,
+        len: usize,
+        indent: usize,
+        inner: Vec<Inner>,
+    }
+
+    #[derive(Clone, Debug)]
+    enum Inner {
+        Approval(char),
+        Heading(bool),
+        /// A fence of the other character.
+        Other,
+        /// The same character, too short to close.
+        Short,
+        /// The same character followed by text, so not a closer.
+        Info,
+    }
+
+    #[derive(Clone, Debug)]
+    enum Part {
+        Plain(&'static str),
+        Heading(bool),
+        Approval(char),
+        Fenced(Block),
+    }
+
+    fn mark_char() -> impl Strategy<Value = char> {
+        prop::sample::select(vec![' ', 'x', 'X'])
+    }
+
+    fn block() -> impl Strategy<Value = Block> {
+        let inner = prop_oneof![
+            mark_char().prop_map(Inner::Approval),
+            any::<bool>().prop_map(Inner::Heading),
+            Just(Inner::Other),
+            Just(Inner::Short),
+            Just(Inner::Info),
+        ];
+        (
+            prop::sample::select(vec!['`', '~']),
+            3usize..6,
+            0usize..4,
+            proptest::collection::vec(inner, 0..6),
+        )
+            .prop_map(|(mark, len, indent, inner)| Block {
+                mark,
+                len,
+                indent,
+                inner,
+            })
+    }
+
+    fn part() -> impl Strategy<Value = Part> {
+        prop_oneof![
+            prop::sample::select(vec!["", "- [ ] todo", "text", "``", "    ```"])
+                .prop_map(Part::Plain),
+            any::<bool>().prop_map(Part::Heading),
+            mark_char().prop_map(Part::Approval),
+            block().prop_map(Part::Fenced),
+        ]
+    }
+
+    fn heading(checklist: bool) -> &'static str {
+        if checklist {
+            HEADING
+        } else {
+            "## Next"
+        }
+    }
+
+    fn block_lines(b: &Block, closed: bool) -> Vec<String> {
+        let pad = " ".repeat(b.indent);
+        let run = |c: char, n: usize| format!("{pad}{}", String::from(c).repeat(n));
+        let other = if b.mark == '`' { '~' } else { '`' };
+        let mut out = vec![run(b.mark, b.len)];
+        out.extend(b.inner.iter().map(|i| match i {
+            Inner::Approval(c) => format!("- [{c}] Plan approved"),
+            Inner::Heading(h) => heading(*h).to_string(),
+            Inner::Other => run(other, b.len),
+            Inner::Short => run(b.mark, b.len - 1),
+            Inner::Info => format!("{} text", run(b.mark, b.len)),
+        }));
+        if closed {
+            out.push(run(b.mark, b.len));
+        }
+        out
+    }
+
+    /// The reference model: a fenced block is skipped whole, whatever it holds. `open` is a
+    /// block left unclosed, which swallows everything after it.
+    fn build_fenced(parts: &[Part], open: &Option<Block>, tail: char, eol: &str) -> Built {
+        let mut out = String::new();
+        let (mut live, mut first, mut in_section) = (0, None, true);
+        let push = |out: &mut String, line: &str| {
+            out.push_str(line);
+            out.push_str(eol);
+        };
+        push(&mut out, HEADING);
+        for p in parts {
+            match p {
+                Part::Plain(t) => push(&mut out, t),
+                Part::Heading(h) => {
+                    in_section = *h;
+                    push(&mut out, heading(*h));
+                }
+                Part::Approval(c) => {
+                    let start = out.len();
+                    push(&mut out, &format!("- [{c}] Plan approved"));
+                    if in_section {
+                        live += 1;
+                        first.get_or_insert((start, out.len()));
+                    }
+                }
+                Part::Fenced(b) => {
+                    block_lines(b, true).iter().for_each(|l| push(&mut out, l));
+                }
+            }
+        }
+        if let Some(b) = open {
+            block_lines(b, false).iter().for_each(|l| push(&mut out, l));
+            push(&mut out, HEADING);
+            push(&mut out, &format!("- [{tail}] Plan approved"));
+        }
+        Built {
+            bytes: out.into_bytes(),
+            approvals: live,
+            first,
+        }
+    }
+
+    fn fenced_doc() -> impl Strategy<Value = Built> {
+        (
+            proptest::collection::vec(part(), 0..8),
+            proptest::option::of(block()),
+            mark_char(),
+            prop::sample::select(vec!["\n", "\r\n"]),
+        )
+            .prop_map(|(parts, open, tail, eol)| build_fenced(&parts, &open, tail, eol))
+    }
+
+    /// Lines in any order, with no structure promised.
+    fn soup() -> impl Strategy<Value = Vec<u8>> {
+        let line = prop::sample::select(vec![
+            "```",
+            "````",
+            "~~~",
+            "  ```",
+            "   ~~~",
+            "``` x",
+            "    ```",
+            HEADING,
+            "## Next",
+            LINE,
+            "- [x] Plan approved",
+            "text",
+            "",
+        ]);
+        proptest::collection::vec(line, 0..14).prop_map(|l| l.join("\n").into_bytes())
+    }
+
+    // The default config, so `PROPTEST_CASES` can raise the count.
+    proptest! {
+        #[test]
+        fn only_lines_outside_every_fence_are_live(b in fenced_doc()) {
+            let got = tick_plan_approved(&b.bytes);
+            match b.approvals {
+                0 => prop_assert_eq!(got, Err(TickError::Missing)),
+                1 => {
+                    let t = got.expect("one live line ticks");
+                    let (s, e) = b.first.expect("a live line");
+                    prop_assert_eq!(t.bytes.len(), b.bytes.len());
+                    let diffs: Vec<usize> =
+                        (0..b.bytes.len()).filter(|&i| b.bytes[i] != t.bytes[i]).collect();
+                    prop_assert_eq!(diffs.len(), usize::from(t.changed));
+                    prop_assert!(diffs.iter().all(|&i| s <= i && i < e && t.bytes[i] == b'x'));
+                    let line = 1 + b.bytes[..s].iter().filter(|c| **c == b'\n').count();
+                    prop_assert_eq!(approval_line_number(&b.bytes), Some(line));
+                }
+                _ => prop_assert_eq!(got, Err(TickError::Duplicated)),
+            }
+        }
+
+        #[test]
+        fn any_mix_of_fences_changes_at_most_one_byte(src in soup()) {
+            let Ok(t) = tick_plan_approved(&src) else {
+                prop_assert!(!approval_line_ticked(&src));
+                return Ok(());
+            };
+            prop_assert_eq!(t.bytes.len(), src.len());
+            let diffs: Vec<usize> = (0..src.len()).filter(|&i| src[i] != t.bytes[i]).collect();
+            prop_assert_eq!(diffs.len(), usize::from(t.changed));
+            if let Some(&i) = diffs.first() {
+                prop_assert_eq!((src[i - 1], src[i], t.bytes[i], src[i + 1]), (b'[', b' ', b'x', b']'));
+            }
+            let again = tick_plan_approved(&t.bytes).expect("still one live line");
+            prop_assert!(!again.changed);
+            prop_assert_eq!(again.bytes, t.bytes);
+        }
     }
 
     proptest! {
