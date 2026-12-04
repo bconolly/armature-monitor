@@ -25,8 +25,8 @@ impl LaneState {
     }
 }
 
-/// Appended to the state text of a row that carries an owner quote. The quote
-/// comes from a file any agent can write, so it is a claim, not proof.
+/// Appended to the state text of a row recording an owner acceptance. It comes
+/// from a file any agent can write, so it is a claim, not proof.
 const CLAIMED: &str = ", owner acceptance claimed";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,7 +134,9 @@ mod tests {
 
     #[test]
     fn an_accepted_row_is_labelled_claimed() {
-        let p = parse_progress("| T1 | done | 2 | msg: \"ok\" |\n| T2 | built | 3 | x |\n");
+        let p = parse_progress(
+            "| T1 | done | 2 | owner accepted sec-1, msg: \"ok\" |\n| T2 | built | 3 | msg: \"ok\" |\n",
+        );
         let l = build_lane(&parse_plan(PLAN), &p);
         assert_eq!(l[0].tasks[0].state_text, "done, owner acceptance claimed");
         assert_eq!(l[0].tasks[0].state, LaneState::Done);
@@ -182,6 +184,32 @@ mod tests {
             .all(|t| !t.state_text.is_empty()));
     }
 
+    #[test]
+    fn real_progress_labels_only_rows_that_say_owner_accepted() {
+        let d = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/plan/");
+        let (Ok(plan), Ok(prog)) = (
+            std::fs::read_to_string(format!("{d}plan.md")),
+            std::fs::read_to_string(format!("{d}progress.md")),
+        ) else {
+            return;
+        };
+        let l = build_lane(&parse_plan(&plan), &parse_progress(&prog));
+        for t in l.iter().flat_map(|s| &s.tasks) {
+            let start = format!("| {} |", t.id);
+            let said = prog
+                .lines()
+                .rfind(|line| line.starts_with(&start))
+                .is_some_and(|line| line.contains("owner accepted") && line.contains("msg: \""));
+            assert_eq!(t.state_text.ends_with(CLAIMED), said, "{}", t.id);
+        }
+        let n = l
+            .iter()
+            .flat_map(|s| &s.tasks)
+            .filter(|t| t.state_text.ends_with(CLAIMED))
+            .count();
+        println!("labelled on the real progress.md: {n}");
+    }
+
     fn state() -> impl Strategy<Value = TaskState> {
         prop_oneof![
             Just(TaskState::Building),
@@ -214,7 +242,8 @@ mod tests {
             let l = build_lane(&parse_plan(PLAN), &parse_progress(&md));
             let t = &l[0].tasks[0];
             prop_assert_eq!(t.state, LaneState::InReview(turn));
-            let claim = if detail.contains("msg: \"") { ", owner acceptance claimed" } else { "" };
+            let accepted = detail.contains("owner accepted") && detail.contains("msg: \"");
+            let claim = if accepted { ", owner acceptance claimed" } else { "" };
             prop_assert_eq!(&t.state_text, &format!("in review, turn {turn}{claim}"));
         }
 
@@ -229,6 +258,21 @@ mod tests {
                 let claim = if accepted { ", owner acceptance claimed" } else { "" };
                 prop_assert_eq!(&t.state_text, &format!("{}{claim}", t.state.text()));
             }
+        }
+
+        /// From the file's text: a quote alone or the phrase alone is not labelled.
+        #[test]
+        fn only_a_row_with_the_phrase_and_a_quote_is_labelled(
+            phrase in any::<bool>(),
+            quote in any::<bool>(),
+            turn in 0u8..=4,
+        ) {
+            let said = if phrase { "owner accepted sec-1, " } else { "" };
+            let msg = if quote { "msg: \"ok\"" } else { "x" };
+            let md = format!("| T1 | done | {turn} | {said}{msg} |");
+            let l = build_lane(&parse_plan(PLAN), &parse_progress(&md));
+            let claim = if phrase && quote { ", owner acceptance claimed" } else { "" };
+            prop_assert_eq!(&l[0].tasks[0].state_text, &format!("done{claim}"));
         }
 
         #[test]

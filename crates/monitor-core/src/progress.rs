@@ -77,7 +77,9 @@ fn parse_row(line: &str) -> Option<TaskRow> {
         return None;
     }
     let turn: u8 = t.parse().ok().filter(|t| *t <= 4)?;
-    let owner_accepted = detail.contains("msg: \"");
+    // As progress-check.sh judges it: the phrase and a quote. A quote alone often
+    // records a decision, not an acceptance.
+    let owner_accepted = detail.contains("owner accepted") && detail.contains("msg: \"");
     Some(TaskRow {
         id,
         state,
@@ -174,11 +176,17 @@ mod tests {
     }
 
     #[test]
-    fn detects_owner_quote() {
-        let md = "| T1 | done | 1 | msg: \"ok\" |\n| T2 | done | 1 | code: PASS |";
-        let rows = parse_progress(md);
-        assert!(rows[0].owner_accepted);
-        assert!(!rows[1].owner_accepted);
+    fn acceptance_needs_both_the_phrase_and_an_owner_quote() {
+        let md = "| T1 | done | 1 | owner accepted sec-1, msg: \"ok\" |\n\
+                  | T2 | done | 1 | code: PASS |\n\
+                  | T3 | done | 1 | code: PASS, sec: PASS, msg: \"Approve\" |\n\
+                  | T4 | done | 1 | owner accepted sec-1 |\n\
+                  | T5 | done | 1 | Owner Accepted, msg: \"ok\" |\n";
+        let flags: Vec<bool> = parse_progress(md)
+            .iter()
+            .map(|r| r.owner_accepted)
+            .collect();
+        assert_eq!(flags, [true, false, false, false, false]);
     }
 
     #[test]
@@ -335,7 +343,8 @@ mod tests {
                 id = "unnamed".into();
             }
             let detail = f.get(4..).map(|d| d.join("|")).unwrap_or_default();
-            Some((id, state, turn, detail.contains("msg: \"")))
+            let accepted = detail.contains("owner accepted") && detail.contains("msg: \"");
+            Some((id, state, turn, accepted))
         }
 
         fn arb_cell() -> impl Strategy<Value = String> {
@@ -354,6 +363,8 @@ mod tests {
                 "0 2",
                 "slice S1",
                 "msg: \"ok\"",
+                "owner accepted sec-1",
+                "owner accepted, msg: \"ok\"",
                 "x",
             ]);
             let pad = "[ \t\r\u{a0}\u{3000}`*_]{0,2}";
@@ -461,17 +472,19 @@ mod tests {
                 id in "[A-Za-z0-9._-]{1,12}",
                 st in arb_state(),
                 turn in 0u8..=4,
-                accepted in any::<bool>(),
+                phrase in any::<bool>(),
+                quote in any::<bool>(),
                 crlf in any::<bool>(),
             ) {
                 prop_assume!(!id.starts_with("slice"));
-                let msg = if accepted { ", msg: \"ok\"" } else { "" };
+                let said = if phrase { ", owner accepted sec-1" } else { "" };
+                let msg = if quote { ", msg: \"ok\"" } else { "" };
                 let eol = if crlf { "\r\n" } else { "\n" };
-                let md = format!("| {id} | {} | {turn} | base: {SHA}{msg} |{eol}", name(st));
+                let md = format!("| {id} | {} | {turn} | base: {SHA}{said}{msg} |{eol}", name(st));
                 // A bare slice word and a dot id are rejected; every other id is kept.
                 let rejected = id.eq_ignore_ascii_case("slice") || id == "." || id == "..";
                 let expected = (!rejected)
-                    .then_some(TaskRow { id, state: st, turn, owner_accepted: accepted });
+                    .then_some(TaskRow { id, state: st, turn, owner_accepted: phrase && quote });
                 prop_assert_eq!(parse_progress(&md), Vec::from_iter(expected));
             }
         }
