@@ -17,7 +17,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T1-sec-2 | T1 | crates/monitor-core/src/event.rs Edit.old and Edit.new are plain String, so capped and redacted before serialisation rests on caller discipline; consider a Redacted newtype built only by the redactor | security-reviewer | fixed in T53 |
 | T1-sec-3 | T1 | crates/monitor-core/src/event.rs derive(Debug) on Edit prints file content; consider a manual Debug that omits old and new | security-reviewer | fixed in T53 |
 | T1-sec-4 | T1 | crates/monitor-core/src/event.rs de-dup by Edit.id lets a forged hook edit reusing a real tool-use id hide the genuine edit from the panel; depends on how the hook task assigns ids | security-reviewer | fixed in T48 |
-| T1-sec-5 | T1 | crates/monitor-core/src/event.rs TaskRow.turn is u8 and accepts any value; the progress parser must reject turns above 4 | security-reviewer | planned in T54 |
+| T1-sec-5 | T1 | crates/monitor-core/src/event.rs TaskRow.turn is u8 and accepts any value; the progress parser must reject turns above 4 | security-reviewer | fixed in T54 |
 | T1-sec-6 | T1 | Cargo.lock proptest dev-dependency pulls borsh, proc-macro-crate and toml_edit via bit-vec; check whether default features can be trimmed | security-reviewer | fixed in T67 |
 | T1-sec-7 | T1 | crates/monitor-core/src/event.rs Event payload structs accept unknown fields; consider deny_unknown_fields on payload structs at the ingest boundary once the wire contract is decided | security-reviewer | fixed in T48 |
 | T1-sec-8 | T1 | crates/monitor-core/src/event.rs lowercase wire kinds are now an external contract; the ingest and client tasks should pin them with a per-variant test | security-reviewer | fixed in T48 |
@@ -91,11 +91,11 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T14-sec-7 | T14 | scripts/verify-s1.sh killed servers are not waited on; the trap kills them again anyway | security-reviewer | planned in T52 |
 | T2-code-1 | T2 | crates/monitor-core/src/progress.rs:229 the safe-charset property uses any::<String>() so it rarely reaches the id check; build the row around an arbitrary id cell | code-reviewer | planned in T63 |
 | T2-code-2 | T2 | crates/monitor-core/src/progress.rs:189 a test counts rows in the live docs/plan/progress.md and will fail on the first legitimate <slice>-fix<n> row; count rows as the shell does or use the fixture test | code-reviewer | planned in T63 |
-| T2-code-3 | T2 | crates/monitor-core/src/progress.rs:24 trim_matches on pipes and Unicode whitespace splits rows differently from progress-check.sh for a row that starts with two pipes; strip one pipe each side | code-reviewer | planned in T54 |
-| T2-sec-1 | T2 | crates/monitor-core/src/progress.rs ids have no length cap and rows no count cap; truncate ids to 64 and cap rows near 512 | security-reviewer | planned in T54 |
-| T2-sec-2 | T2 | crates/monitor-core/src/progress.rs owner_accepted is set by any msg quote substring in an agent-writable file; label it as claimed in the UI | security-reviewer | planned in T54 |
+| T2-code-3 | T2 | crates/monitor-core/src/progress.rs:24 trim_matches on pipes and Unicode whitespace splits rows differently from progress-check.sh for a row that starts with two pipes; strip one pipe each side | code-reviewer | fixed in T54 |
+| T2-sec-1 | T2 | crates/monitor-core/src/progress.rs ids have no length cap and rows no count cap; truncate ids to 64 and cap rows near 512 | security-reviewer | fixed in T54 |
+| T2-sec-2 | T2 | crates/monitor-core/src/progress.rs owner_accepted is set by any msg quote substring in an agent-writable file; label it as claimed in the UI | security-reviewer | fixed in T54 |
 | T2-sec-3 | T2 | crates/monitor-server/src/adapters/progress.rs symlink_metadata then open race; open with O_NOFOLLOW and fstat | security-reviewer | planned in T49 |
-| T2-sec-4 | T2 | crates/monitor-core/src/progress.rs the slice skip is case and whitespace sensitive; cosmetic | security-reviewer | planned in T54 |
+| T2-sec-4 | T2 | crates/monitor-core/src/progress.rs the slice skip is case and whitespace sensitive; cosmetic | security-reviewer | fixed in T54 |
 | T15-code-1 | T15 | crates/monitor-server/tests/common/rig.rs:64 a failed wait on the server launch line leaks the server child; build the Rig guard before waiting | code-reviewer | planned in T52 |
 | T15-code-2 | T15 | crates/monitor-server/tests/common/browser.rs:247 console_errors misses errors that arrive after the last command; drain before returning | code-reviewer | fixed in T21 |
 | T15-code-3 | T15 | crates/monitor-server/tests/common/browser.rs:64 a bad CHROME path prints skip and passes, and an instantly exiting Chrome waits 15 s with no cause; panic on a bad explicit path and check try_wait | code-reviewer | planned in T52 |
@@ -109,11 +109,11 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T16-code-1 | T16 | crates/monitor-core/src/lane.rs:172 the lane property uses any::<String>() so it rarely has real tasks; build the plan from structured rows and assert ids appear once | code-reviewer | planned in T63 |
 | T16-code-2 | T16 | crates/monitor-core/src/plan.rs:235 the table-shaped fuzz rarely matches a header; prefix a fixed header and try an id column last | code-reviewer | planned in T63 |
 | T16-code-3 | T16 | crates/monitor-core/src/lane.rs:138 real-file tests return silently if docs/plan moves; expect the file instead | code-reviewer | planned in T63 |
-| T16-code-4 | T16 | crates/monitor-core/src/plan.rs:39 any earlier table row with a cell named id can be taken as the header so the real task table is skipped; accept a header only when it opens a table | code-reviewer | planned in T54 |
+| T16-code-4 | T16 | crates/monitor-core/src/plan.rs:39 any earlier table row with a cell named id can be taken as the header so the real task table is skipped; accept a header only when it opens a table | code-reviewer | fixed in T54 |
 | T16-sec-1 | T16 | crates/monitor-core/src/plan.rs:127 bidi and invisible format characters (Cf) pass through names; drop them (same as T9-sec-4) or isolate fields in the UI | security-reviewer | planned in T55 |
-| T16-sec-2 | T16 | crates/monitor-core/src/plan.rs the id charset keeps dots so a bare dot-dot id is valid; any consumer that builds paths from ids must reject it | security-reviewer | planned in T54 |
+| T16-sec-2 | T16 | crates/monitor-core/src/plan.rs the id charset keeps dots so a bare dot-dot id is valid; any consumer that builds paths from ids must reject it | security-reviewer | fixed in T54 |
 | T16-sec-3 | T16 | crates/monitor-core/src/plan.rs parse_plan has no total input size cap; the plan.md reader adapter must cap bytes and refuse symlinks (T17) | security-reviewer | fixed in T17 |
-| T16-sec-4 | T16 | crates/monitor-core/src/plan.rs the first table with an id column wins so an earlier table can shadow the task table; display only | security-reviewer | planned in T54 |
+| T16-sec-4 | T16 | crates/monitor-core/src/plan.rs the first table with an id column wins so an earlier table can shadow the task table; display only | security-reviewer | fixed in T54 |
 | T17-code-1 | T17 | crates/monitor-server/src/adapters/watch.rs:45 symlink check then open can be raced; open with O_NOFOLLOW and check is_file on the handle | code-reviewer | planned in T49 |
 | T17-sec-1 | T17 | crates/monitor-server/src/adapters/watch.rs read_capped opens without O_NOFOLLOW or O_NONBLOCK so a swapped FIFO blocks the plan feed; add both flags | security-reviewer | planned in T49 |
 | T17-sec-2 | T17 | crates/monitor-server/src/app/plan.rs PlanFeed::step does blocking filesystem calls inside a tokio task; move changed and read into spawn_blocking, same for the progress reader | security-reviewer | planned in T58 |
@@ -262,3 +262,6 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T48-sec-4 | T48 | crates/monitor-core/src/lane.rs and gate/marker.rs nested types still accept unknown fields | security-reviewer | open |
 | T48-sec-5 | T48 | crates/monitor-core/src/event.rs same-name spawn rule is unused in production until something produces agent events | security-reviewer | open |
 | T48-sec-6 | T48 | crates/monitor-core/src/event.rs new source field changes the wire format; safe only because client and server ship together | security-reviewer | open |
+| T54-sec-1 | T54 | crates/monitor-server/src/adapters/progress.rs has no byte-size limit, so parse_progress cost grows with a progress.md that has under 512 good rows | security-reviewer | open |
+| T54-sec-2 | T54 | crates/monitor-core/src/progress.rs owner accepted match is case-sensitive as the hook is, and any agent can write it; the claimed label is the control | security-reviewer | open |
+| T54-sec-3 | T54 | crates/monitor-core/src/lane.rs state value stays the plain lane state, so nothing weights a claimed acceptance; reviewer says fine as is | security-reviewer | open |
