@@ -1082,6 +1082,41 @@ mod tests {
         }
 
         #[test]
+        fn a_denied_part_is_denied_at_any_length_with_any_controls(
+            pad in prop_oneof![0usize..64, 16_000usize..24_000, Just(70_000usize)],
+            part in prop::sample::select(vec![
+                ".env", ".ssh/config", "certs/server.pem", "secrets/x.rs", ".docker/config.json",
+            ]),
+            first in any::<bool>(),
+            cuts in prop::collection::vec(
+                (any::<prop::sample::Index>(), prop_oneof![
+                    prop::char::ranges(std::borrow::Cow::Borrowed(HIDDEN)),
+                    prop::sample::select(vec!['\t', '\n']),
+                ]),
+                1..6,
+            ),
+        ) {
+            let mut denied: Vec<char> = part.chars().collect();
+            for (at, c) in cuts {
+                denied.insert(at.index(denied.len() + 1), c);
+            }
+            let denied = String::from_iter(denied);
+            let filler = "y".repeat(pad);
+            // A denied directory may come first, with the length behind it.
+            let path = if first && part.ends_with("x.rs") {
+                format!("/p/{denied}/{filler}.rs")
+            } else {
+                format!("/p/{filler}/{denied}")
+            };
+            prop_assert!(path_denied(&path), "{:?}", denied);
+            let mut ex = Extractor::new();
+            let v = tool_line(None, Some(T), edit_block(&path, "OLD_BODY", "NEW_BODY"));
+            let e = edits(&run(&mut ex, &v)).remove(0);
+            prop_assert!(e.old.is_empty() && e.new.is_empty(), "{} {:?}", pad, denied);
+            prop_assert_eq!(ex.stats().denied_edits, 1);
+        }
+
+        #[test]
         fn denied_paths_emit_no_content(
             dir in "[a-z/]{0,12}",
             name in prop::sample::select(vec![".env", ".env.local", "id_rsa", "server.pem", ".dev.vars", "secrets.toml", "a.tfstate"]),

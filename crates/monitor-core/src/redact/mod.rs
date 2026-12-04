@@ -240,7 +240,15 @@ const DENY_CONTAINS: &[&str] = &[".tfstate."];
 /// True for paths that must never be read or surfaced. Accepts `/` and `\\`
 /// separators; matching is case-insensitive and ignores trailing dots and
 /// spaces on a component (`server.pem.`). Lexical only.
+///
+/// The whole path is judged, whatever its length, both as it came and with
+/// every [`invisible`] character removed, so none can split a denied part.
 pub fn path_denied(path: &str) -> bool {
+    let shown: String = path.chars().filter(|c| !invisible(*c)).collect();
+    parts_denied(path) || parts_denied(&shown)
+}
+
+fn parts_denied(path: &str) -> bool {
     let norm = path.replace('\\', "/").to_lowercase();
     let comps: Vec<&str> = norm
         .split('/')
