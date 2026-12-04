@@ -272,8 +272,8 @@ mod tests {
                 id: id.into(),
                 path: "/work/src/<b>.rs".into(),
                 agent: Some(name.into()),
-                old: String::new(),
-                new: String::new(),
+                old: Default::default(),
+                new: Default::default(),
                 ts_ms: 1_000,
             }));
         }

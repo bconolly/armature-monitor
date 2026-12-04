@@ -293,8 +293,8 @@ mod tests {
                 id: id.into(),
                 path: path.into(),
                 agent: Some(agent.into()),
-                old: String::new(),
-                new: String::new(),
+                old: Default::default(),
+                new: Default::default(),
                 ts_ms,
             })
         };

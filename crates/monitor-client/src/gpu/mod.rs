@@ -401,8 +401,8 @@ mod tests {
             id: format!("{agent}{ts_ms}"),
             path: "src/x.rs".into(),
             agent: Some(agent.into()),
-            old: String::new(),
-            new: String::new(),
+            old: Default::default(),
+            new: Default::default(),
             ts_ms,
         }
     }

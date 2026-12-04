@@ -217,7 +217,7 @@ mod tests {
             id: id.into(),
             path: "/p/a.rs".into(),
             agent: Some("developer".into()),
-            old: String::new(),
+            old: Default::default(),
             new: "x".into(),
             ts_ms: 1,
         })

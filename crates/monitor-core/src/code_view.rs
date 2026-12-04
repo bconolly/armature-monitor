@@ -1,7 +1,8 @@
 //! View model for the code panel: one tab per file, an activity chip on the
 //! file an agent is writing, and gutter rows with syntax spans. Pure; no IO.
 //!
-//! Edits reach this module already redacted and truncated by ingest. The
+//! Edit bodies are [`Redacted`](crate::redact::Redacted), so only redacted
+//! and truncated text can reach this module. The
 //! lines shown here are clipped again before they are highlighted, so the
 //! highlighter never sees more than the diff caps allow.
 
@@ -133,7 +134,7 @@ fn clip(s: &str) -> &str {
 }
 
 fn rows(edit: &Edit) -> (Vec<Row>, usize) {
-    let mut lines = diff_lines(&edit.old, &edit.new);
+    let mut lines = diff_lines(edit.old.as_str(), edit.new.as_str());
     // An empty side is "no lines", not one empty line.
     if edit.old.is_empty() {
         lines.retain(|l| l.kind != DiffKind::Removed);
@@ -378,7 +379,9 @@ mod tests {
             let v = build(&s);
             let shown: Vec<String> = v.rows.iter()
                 .filter(|r| r.kind != DiffKind::Removed).map(text).collect();
-            let want: Vec<&str> = if new.is_empty() { vec![] } else { new.split('\n').collect() };
+            // The panel only ever sees the redacted body the edit holds.
+            let held = s.recent_edits[0].new.as_str();
+            let want: Vec<&str> = if held.is_empty() { vec![] } else { held.split('\n').collect() };
             prop_assert_eq!(shown, want);
             for r in &v.rows {
                 prop_assert_eq!(r.sign == "+", r.kind == DiffKind::Added);

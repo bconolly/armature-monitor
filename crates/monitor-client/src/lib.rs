@@ -68,8 +68,8 @@ mod tests {
             id: "e".into(),
             path: PLANTED.into(),
             agent: Some(PLANTED.into()),
-            old: String::new(),
-            new: format!("</pre>{PLANTED}"),
+            old: Default::default(),
+            new: format!("</pre>{PLANTED}").into(),
             ts_ms: 0,
         }));
         let dom = FakeDom::with_containers();

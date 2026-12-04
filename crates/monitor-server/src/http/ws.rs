@@ -264,7 +264,7 @@ mod tests {
             id: id.into(),
             path: "/p/a.rs".into(),
             agent: None,
-            old: String::new(),
+            old: Default::default(),
             new: "x".into(),
             ts_ms: 1,
         })

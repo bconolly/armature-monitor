@@ -7,7 +7,7 @@
 //! Only `user` and `assistant` lines are read. Edit events come from the
 //! assistant `tool_use` input alone, never from `toolUseResult`.
 
-use crate::redact::{invisible, path_denied, redact, redact_body, redact_line, MAX_SCANNED_BYTES};
+use crate::redact::{invisible, path_denied, redact, redact_line, Redacted, MAX_SCANNED_BYTES};
 use crate::{Edit, Event};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -345,9 +345,9 @@ impl Extractor {
             }
             let body = |t: &str| {
                 if denied {
-                    String::new()
+                    Redacted::default()
                 } else {
-                    redact_body(t)
+                    Redacted::body(t)
                 }
             };
             out.push(Event::Edit(Edit {
@@ -584,7 +584,7 @@ mod tests {
         let e = edits(&run(&mut ex, &m));
         assert_eq!(e.len(), 2);
         assert_ne!(e[0].id, e[1].id);
-        assert_eq!(e[1].new, "d");
+        assert_eq!(e[1].new.as_str(), "d");
         for input in [
             json!({}),
             json!({"file_path":3}),
@@ -704,8 +704,8 @@ mod tests {
             let text = format!("a\n\tk {}\r\n", split_secret(&[(17, hidden)]));
             let v = tool_line(None, Some(T), edit_block("/p/a.rs", &text, &text));
             let e = edits(&run(&mut Extractor::new(), &v));
-            assert_eq!(e[0].old, "a\n\tk [REDACTED]\r\n", "old {hidden:?}");
-            assert_eq!(e[0].new, "a\n\tk [REDACTED]\r\n", "new {hidden:?}");
+            assert_eq!(e[0].old.as_str(), "a\n\tk [REDACTED]\r\n", "old {hidden:?}");
+            assert_eq!(e[0].new.as_str(), "a\n\tk [REDACTED]\r\n", "new {hidden:?}");
         }
     }
 
@@ -721,8 +721,8 @@ mod tests {
         let text = format!("a\r\nk {head}\r{tail}\r\r\nb\r");
         let v = tool_line(None, Some(T), edit_block("/p/a.rs", &text, &text));
         let e = edits(&run(&mut Extractor::new(), &v));
-        assert_eq!(e[0].old, "a\r\nk [REDACTED]\r\nb");
-        assert_eq!(e[0].new, "a\r\nk [REDACTED]\r\nb");
+        assert_eq!(e[0].old.as_str(), "a\r\nk [REDACTED]\r\nb");
+        assert_eq!(e[0].new.as_str(), "a\r\nk [REDACTED]\r\nb");
     }
 
     /// Code made of pieces that hold no secret shape.
@@ -955,7 +955,7 @@ mod tests {
             ex.name_agent(AID, &text);
             let v = tool_line(Some(AID), Some(T), edit_block(&text, &text, &text));
             let e = edits(&run(&mut ex, &v)).remove(0);
-            for field in [&e.old, &e.new, &e.path, e.agent.as_ref().unwrap()] {
+            for field in [e.old.as_str(), e.new.as_str(), &e.path, e.agent.as_ref().unwrap()] {
                 prop_assert!(!leaks(field), "{:?}", field);
             }
         }
@@ -975,8 +975,8 @@ mod tests {
             let block = json!({"type":"tool_use","id":"t","name":name,"input":input});
             let e = edits(&run(&mut Extractor::new(), &tool_line(None, Some(T), block)));
             let shown = |t: &str| if t == text { "pre [REDACTED] post".to_string() } else { t.to_string() };
-            prop_assert_eq!(&e[0].old, &shown(want_old));
-            prop_assert_eq!(&e[0].new, &shown(new));
+            prop_assert_eq!(e[0].old.as_str(), shown(want_old));
+            prop_assert_eq!(e[0].new.as_str(), shown(new));
         }
 
         #[test]
@@ -1001,10 +1001,10 @@ mod tests {
             let (old, new) = if in_old { (text.as_str(), "n") } else { ("o", text.as_str()) };
             let v = tool_line(None, Some(T), edit_block("/p/a.rs", old, new));
             let e = edits(&run(&mut Extractor::new(), &v));
-            let body = if in_old { &e[0].old } else { &e[0].new };
+            let body = if in_old { e[0].old.as_str() } else { e[0].new.as_str() };
             // A run ending in LF stays a visible break; any other run vanishes.
             let shown = redact(&format!("pre {head}{}{tail} post", if lf { "\r\n" } else { "" }));
-            prop_assert_eq!(body, &shown);
+            prop_assert_eq!(body, shown);
             prop_assert!(!has_lone_cr(body), "{:?}", body);
             prop_assert!(lf || body == "pre [REDACTED] post", "{:?}", body);
         }
@@ -1013,8 +1013,8 @@ mod tests {
         fn ordinary_code_reaches_the_panel_unchanged(old in ordinary_code(), new in ordinary_code()) {
             let v = tool_line(None, Some(T), edit_block("/p/a.rs", &old, &new));
             let e = edits(&run(&mut Extractor::new(), &v));
-            prop_assert_eq!(&e[0].old, &old);
-            prop_assert_eq!(&e[0].new, &new);
+            prop_assert_eq!(e[0].old.as_str(), old);
+            prop_assert_eq!(e[0].new.as_str(), new);
         }
 
         #[test]

@@ -3,6 +3,7 @@ use crate::activity::{
 };
 use crate::gate::GateState;
 use crate::lane::LaneSlice;
+use crate::redact::Redacted;
 use serde::{Deserialize, Serialize};
 
 /// Maximum number of edits retained in a snapshot.
@@ -47,8 +48,9 @@ pub struct Edit {
     pub id: String,
     pub path: String,
     pub agent: Option<String>,
-    pub old: String,
-    pub new: String,
+    /// Empty for a denied path.
+    pub old: Redacted,
+    pub new: Redacted,
     pub ts_ms: u64,
 }
 
@@ -414,6 +416,13 @@ mod tests {
             ),
             (Event::Tick { now_ms: 9 }, "tick"),
             (Event::Lane(vec![]), "lane"),
+            (
+                Event::Tool {
+                    agent: "developer".into(),
+                    name: "Edit".into(),
+                },
+                "tool",
+            ),
         ];
         for (ev, kind) in cases {
             let j = serde_json::to_value(&ev).unwrap();
@@ -598,8 +607,8 @@ mod tests {
                     id: format!("e{n}"),
                     path,
                     agent,
-                    old,
-                    new,
+                    old: old.into(),
+                    new: new.into(),
                     ts_ms,
                 })
         }
@@ -703,6 +712,21 @@ mod tests {
                 prop_assert_eq!(obj.len(), 2);
                 let back: Event = serde_json::from_value(j).unwrap();
                 prop_assert_eq!(back, e);
+            }
+
+            // Debug output must not depend on either body at all.
+            #[test]
+            fn debug_of_an_edit_shows_neither_body(e in arb_edit()) {
+                let bare = Edit { old: Default::default(), new: Default::default(), ..e.clone() };
+                prop_assert_eq!(format!("{e:?}"), format!("{bare:?}"));
+                let (mut with, mut without) = (Snapshot::default(), Snapshot::default());
+                with.apply(&Event::Edit(e.clone()));
+                without.apply(&Event::Edit(bare.clone()));
+                prop_assert_eq!(format!("{with:#?}"), format!("{without:#?}"));
+                prop_assert_eq!(
+                    format!("{:#?}", Event::Edit(e)),
+                    format!("{:#?}", Event::Edit(bare))
+                );
             }
 
             #[test]

@@ -48,7 +48,66 @@ mod tokens;
 pub(crate) mod visible;
 
 use scan::match_at;
+use serde::{Deserialize, Serialize};
 pub use visible::{redact_body, redact_line};
+
+/// Text that has been through [`redact_body`]: the only type an edit body can
+/// have. The field is private and every way in, deserialising included, runs
+/// the redactor. It is a plain string in JSON, and `Debug` shows no content.
+///
+/// ```
+/// let body = monitor_core::redact::Redacted::body("let x = 1;");
+/// assert_eq!(body.as_str(), "let x = 1;");
+/// ```
+///
+/// Raw text cannot be wrapped by hand:
+///
+/// ```compile_fail,E0423
+/// use monitor_core::redact::Redacted;
+/// let body = Redacted(String::from("let x = 1;"));
+/// ```
+///
+/// nor changed once it is inside:
+///
+/// ```compile_fail,E0616
+/// let mut body = monitor_core::redact::Redacted::body("");
+/// body.0.push_str("let x = 1;");
+/// ```
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String")]
+pub struct Redacted(String);
+
+impl Redacted {
+    pub fn body(text: &str) -> Self {
+        Self(redact_body(text))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<&str> for Redacted {
+    fn from(text: &str) -> Self {
+        Self::body(text)
+    }
+}
+
+impl From<String> for Redacted {
+    fn from(text: String) -> Self {
+        Self::body(&text)
+    }
+}
+
+impl std::fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Redacted(..)")
+    }
+}
 
 const MAX_BYTES: usize = 16 * 1024;
 /// Extra input beyond the cap that the scan may see, so a secret starting
@@ -775,6 +834,64 @@ mod tests {
                 let code = words.join(" ");
                 prop_assert_eq!(redact(&code), code);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod redacted_props {
+    use super::visible::tests::{hidden, leaks, noisy};
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Secrets beside hidden characters, plain text, and text past the cap.
+    fn body_text() -> impl Strategy<Value = String> {
+        let part = prop_oneof![
+            noisy(),
+            hidden().prop_map(String::from),
+            prop::sample::select(vec!["\n", "\r\n", "\t", "\"", "\\", MARK, TRUNC])
+                .prop_map(String::from),
+            ".{0,8}",
+        ];
+        let pad = prop::option::weighted(0.1, 16_300usize..20_600);
+        (pad, prop::collection::vec(part, 0..12))
+            .prop_map(|(pad, parts)| "a ".repeat(pad.unwrap_or(0) / 2) + &parts.concat())
+    }
+
+    proptest! {
+        #[test]
+        fn redacted_json_round_trips_as_a_plain_string(text in body_text()) {
+            let body = Redacted::body(&text);
+            let json = serde_json::to_value(&body).unwrap();
+            prop_assert_eq!(&json, &serde_json::Value::String(body.as_str().to_string()));
+            prop_assert_eq!(serde_json::from_value::<Redacted>(json).unwrap(), body);
+        }
+
+        // Every way in runs the redactor, deserialising included.
+        #[test]
+        fn every_constructor_redacts(text in body_text()) {
+            let want = redact_body(&text);
+            let json = serde_json::Value::String(text.clone());
+            for body in [
+                Redacted::body(&text),
+                Redacted::from(text.as_str()),
+                Redacted::from(text.clone()),
+                serde_json::from_value(json).unwrap(),
+            ] {
+                prop_assert_eq!(body.as_str(), want.as_str());
+                prop_assert_eq!(body.is_empty(), want.is_empty());
+            }
+        }
+
+        #[test]
+        fn a_body_hides_secrets_and_keeps_no_control_but_tab_and_line_ends(text in noisy()) {
+            let body = Redacted::body(&text);
+            prop_assert!(!leaks(body.as_str()), "{}", body.as_str());
+            let bare = body.as_str().replace("\r\n", "");
+            prop_assert!(
+                bare.chars().all(|c| matches!(c, '\t' | '\n') || !invisible(c)),
+                "{:?}", bare
+            );
         }
     }
 }
