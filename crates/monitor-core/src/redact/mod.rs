@@ -18,8 +18,15 @@
 //!   chars is not read. A multi-line string literal is cut at its first line.
 //!   curl's `-U`, a `-u` passed as separate array items, a user with an empty
 //!   password (unless the user is itself a token shape) and a comma-setter
-//!   `Authorization` value with no scheme are not covered. A YAML continuation
-//!   at the key's own indent is a sibling, not part of the value.
+//!   `Authorization` value with no scheme are not covered. Nor are: a curl word
+//!   joined from several quoted pieces (`-u "name":pw`, `a:b"c d"`, `$'..'`);
+//!   a backtick value after a secret key (only its first word goes); a key
+//!   set by a call (`.set("token", "x")`), by a chain of subscripts
+//!   (`cfg["token"]["value"]`) or by an index that is not a string literal;
+//!   `-=`, `<<=` and other compound operators outside `+=`, `.=`, `??=`, `||=`
+//!   and `&&=`; and `Authorization` with a compound operator or a type
+//!   annotation. A YAML continuation at the key's own indent is a sibling, not
+//!   part of the value.
 //!   Accepted over-redaction (fail closed): a JWT segment longer than 1 KiB
 //!   is taken whole; token prefixes need no word boundary (`task_live_` plus
 //!   ten letters reads as a Stripe key); a URL tail of digits followed by
@@ -31,7 +38,8 @@
 //!   every deeper line after it (so a terminated quote does too, on the
 //!   second pass); YAML tags and anchors over 256 chars in all take the rest
 //!   of their line; any `-u name:value` is read as curl's, unless both parts
-//!   are numbers; input past the scan bound loses its last 4 KiB.
+//!   are numbers; input past the scan bound loses its last 4 KiB; a literal
+//!   compared with `==` to a secret key is read as its value.
 
 #[cfg(test)]
 mod planted;

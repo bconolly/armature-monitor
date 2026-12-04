@@ -4,7 +4,7 @@
 //! stretch and each that succeeds is consumed, so the work stays linear.
 
 use super::scan::{
-    bare_run, is_inline_space, quoted_end, removed_at, run_len, starts_with, starts_with_ci,
+    is_inline_space, quoted_end, removed_at, run_len, skip_subscript, starts_with, starts_with_ci,
 };
 
 fn is_alnum(ch: char) -> bool {
@@ -106,8 +106,29 @@ fn skip_quote(c: &[char], j: usize) -> usize {
     }
 }
 
-/// `Authorization: Basic <credentials>` (also `Proxy-Authorization`, quoted
-/// forms, `=` and the comma of a header setter call): keeps the header and
+/// A literal's prefix, hashes and quote are looked for this far.
+const LITERAL_OPEN_CAP: usize = 8;
+
+/// Where the text of a string literal opening at `j` starts: a quote or
+/// backtick, after any prefix (`b`, `br#`, `$`, `@`). `j` when none opens.
+fn open_literal(c: &[char], j: usize) -> usize {
+    let window = &c[..(j + LITERAL_OPEN_CAP).min(c.len())];
+    let prefix = run_len(window, j, |ch| "rbfuRBFU$@".contains(ch));
+    let quote = j + prefix + run_len(window, j + prefix, |ch| ch == '#');
+    if c.get(quote) == Some(&'`') {
+        return quote + 1;
+    }
+    let after = skip_quote(c, quote);
+    if after > quote {
+        after
+    } else {
+        j
+    }
+}
+
+/// `Authorization: Basic <credentials>` (also `Proxy-Authorization`, quoted,
+/// subscript and prefixed or backtick literal forms, `=`, `=>` and the comma
+/// of a header setter call): keeps the header and
 /// scheme, redacts the credentials. Bare `Basic xyz` without the header is
 /// ordinary English, so it is left alone.
 /// The blank after the scheme may be one of the characters that were removed.
@@ -115,7 +136,7 @@ pub(super) fn basic_auth(c: &[char], i: usize, breaks: &[bool]) -> Option<(usize
     if !starts_with_ci(c, i, "authorization") {
         return None;
     }
-    let mut j = skip_quote(c, i + 13);
+    let mut j = skip_subscript(c, i + 13, skip_quote(c, i + 13));
     j += run_len(c, j, is_inline_space);
     let comma = match c.get(j) {
         Some(':' | '=') => false,
@@ -123,6 +144,9 @@ pub(super) fn basic_auth(c: &[char], i: usize, breaks: &[bool]) -> Option<(usize
         _ => return None,
     };
     j += 1;
+    if c[j - 1] == '=' && c.get(j) == Some(&'>') {
+        j += 1;
+    }
     // Call arguments may be wrapped onto the next line.
     let gap: fn(char) -> bool = if comma {
         char::is_whitespace
@@ -130,7 +154,7 @@ pub(super) fn basic_auth(c: &[char], i: usize, breaks: &[bool]) -> Option<(usize
         is_inline_space
     };
     j += run_len(c, j, gap);
-    let quoted = skip_quote(c, j);
+    let quoted = open_literal(c, j);
     // After a comma only a string literal counts, so prose stays.
     if comma && quoted == j {
         return None;
@@ -183,6 +207,26 @@ fn curl_arg(c: &[char], i: usize) -> Option<usize> {
     (glued || ws > 0).then_some(j + ws)
 }
 
+/// The end of an unquoted shell word from `from`, which `stop` or whitespace
+/// ends. A backslash-escaped blank is part of the word.
+fn word_end(c: &[char], from: usize, stop: impl Fn(char) -> bool) -> usize {
+    let mut k = from;
+    while let Some(&ch) = c.get(k) {
+        if ch == '\\' && c.get(k + 1).copied().is_some_and(is_inline_space) {
+            k += 2;
+        } else if ch.is_whitespace() || stop(ch) {
+            break;
+        } else {
+            k += 1;
+        }
+    }
+    k
+}
+
+fn is_quote(ch: char) -> bool {
+    matches!(ch, '"' | '\'')
+}
+
 /// curl's `user:password`: keeps the flag and redacts the whole pair, since
 /// the user may be the token. A numeric `uid:gid` and a URL are left alone.
 pub(super) fn curl_user(c: &[char], i: usize, prev: Option<char>) -> Option<(usize, usize)> {
@@ -192,25 +236,29 @@ pub(super) fn curl_user(c: &[char], i: usize, prev: Option<char>) -> Option<(usi
     let arg = curl_arg(c, i)?;
     let user = skip_quote(c, arg);
     let quoted = user > arg;
-    let n = run_len(&c[..(user + CURL_USER_CAP).min(c.len())], user, |ch| {
-        !matches!(ch, ':' | '"' | '\'' | '\n' | '\r') && (quoted || !ch.is_whitespace())
-    });
-    let colon = user + n;
-    if c.get(colon) != Some(&':') {
+    let window = &c[..(user + CURL_USER_CAP).min(c.len())];
+    let stop = |ch| ch == ':' || is_quote(ch);
+    let colon = if quoted {
+        user + run_len(window, user, |ch| !stop(ch) && ch != '\n' && ch != '\r')
+    } else {
+        word_end(window, user, stop)
+    };
+    let pass = colon + 1;
+    // A URL is left before its length is read, so repeats stay linear.
+    if c.get(colon) != Some(&':') || starts_with(c, pass, "//") {
         return None;
     }
-    let pass = colon + 1;
     let end = if quoted {
         let (end, closed) = quoted_end(c, arg)?;
         end - if closed { user - arg } else { 0 }
     } else if skip_quote(c, pass) > pass {
         let (end, _) = quoted_end(c, pass)?;
         // Text glued to the closing quote is part of the password.
-        end + bare_run(c, end)
+        word_end(c, end, |ch| {
+            matches!(ch, ',' | ';' | ')' | '}' | ']') || is_quote(ch)
+        })
     } else {
-        let run = run_len(c, pass, |ch| {
-            !ch.is_whitespace() && !matches!(ch, '"' | '\'')
-        });
+        let run = word_end(c, pass, is_quote) - pass;
         // The backslash of an escaped closing quote is not the password's.
         let escaped = run > 0 && starts_with(c, pass + run - 1, "\\\"");
         pass + run - usize::from(escaped)
@@ -219,8 +267,8 @@ pub(super) fn curl_user(c: &[char], i: usize, prev: Option<char>) -> Option<(usi
         return None;
     }
     let digits = |part: &[char]| part.iter().all(char::is_ascii_digit);
-    let ids = n > 0 && digits(&c[user..colon]) && digits(&c[pass..end]);
-    (!ids && !starts_with(c, pass, "//")).then_some((user, end))
+    let ids = colon > user && digits(&c[user..colon]) && digits(&c[pass..end]);
+    (!ids).then_some((user, end))
 }
 
 #[cfg(test)]
@@ -430,6 +478,107 @@ mod tests {
         }
     }
 
+    /// Ways of opening the string that holds `Basic <credentials>`, with its
+    /// closing text.
+    const OPENERS: [(&str, &str); 8] = [
+        ("`", "`"),
+        ("b\"", "\""),
+        ("f'", "'"),
+        ("br#\"", "\"#"),
+        ("rb\"", "\""),
+        ("$\"", "\""),
+        ("@\"", "\""),
+        ("\\\"", "\\\""),
+    ];
+
+    /// What may stand between the header name and that string.
+    const SEPARATORS: [&str; 8] = [
+        "Authorization: ",
+        "Authorization = ",
+        "'Authorization' => ",
+        "\"Authorization\"=>",
+        "set(\"Authorization\", ",
+        "headers[\"Authorization\"] = ",
+        "$h['Authorization'] = ",
+        "h[ \"Authorization\" ]: ",
+    ];
+
+    #[test]
+    fn basic_behind_any_literal_and_separator_is_redacted() {
+        let basic = ["Ba", "sic "].concat();
+        for sep in SEPARATORS {
+            for (open, close) in OPENERS {
+                let s = format!("{sep}{open}{basic}{RUN}{close};");
+                let out = redact(&s);
+                assert!(!out.contains("QQQ"), "{s:?} -> {out:?}");
+                assert_eq!(redact(&out), out, "{s:?}");
+            }
+        }
+        let s = format!("'Authorization' => {basic}{RUN}");
+        assert_eq!(redact(&s), "'Authorization' => Basic [REDACTED]");
+        for s in [
+            "`Authorization` => basically fine",
+            "Authorization == \"x\"",
+            "headers[\"Authorization\"] != `none`",
+            "Authorization: `Bearer ${t}`",
+        ] {
+            assert_eq!(redact(s), s);
+        }
+    }
+
+    /// Passwords and user names holding backslash-escaped blanks.
+    fn escaped_curl() -> Vec<String> {
+        vec![
+            format!("curl -u fake:my\\ two\\ {RUN}"),
+            format!("curl -u fake:{RUN}\\ {RUN}"),
+            format!("curl -u my\\ user:{RUN}"),
+            format!("curl -u fake:\"a\"\\ {RUN}"),
+            format!("curl -u fake:'a b'c\\ d\\ {RUN}"),
+            format!("curl --user fake:a\\\t{RUN}"),
+            format!("curl -ufake:a\\\\ {RUN}"),
+            format!("{{\"cmd\": \"curl -u fake:my\\\\ {RUN}\"}}"),
+        ]
+    }
+
+    #[test]
+    fn a_backslash_escaped_blank_does_not_end_a_curl_password() {
+        for s in escaped_curl() {
+            let out = redact(&format!("{s} x"));
+            assert!(!out.contains("QQQ"), "{s:?} -> {out:?}");
+            assert!(out.contains("[REDACTED]"), "{s:?} -> {out:?}");
+            assert!(out.ends_with(" x"), "{out:?}");
+            assert_eq!(redact(&out), out, "{s:?}");
+        }
+        // A backslash before the line break continues the command, not the word.
+        assert_eq!(
+            redact("curl -u a:b \\\n  next"),
+            "curl -u [REDACTED] \\\n  next"
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn quoted_basic_and_escaped_curl_survive_arbitrary_text(
+            pre in "[^Q]{0,60}",
+            post in "[^Q]{0,60}",
+            sep in prop::sample::select(SEPARATORS.to_vec()),
+            opener in prop::sample::select(OPENERS.to_vec()),
+            words in prop::collection::vec("[a-z]{1,6}", 1..6),
+            pad in prop::option::of(16_300usize..16_420),
+        ) {
+            let pre = pad.map_or(pre.clone(), |n| format!("{}{pre}", "a".repeat(n)));
+            let (open, close) = opener;
+            let basic = ["Ba", "sic "].concat();
+            let header = format!("{sep}{open}{basic}{RUN}{close}");
+            let curl = format!("curl -u fake:{}\\ {RUN}", words.join("\\ "));
+            for s in [header, curl] {
+                let out = redact(&format!("{pre} {s} {post}"));
+                prop_assert!(!out.contains("QQQ"), "{}", out);
+                prop_assert_eq!(redact(&out), out);
+            }
+        }
+    }
+
     #[test]
     fn adversarial_call_input_is_fast() {
         let start = std::time::Instant::now();
@@ -438,6 +587,10 @@ mod tests {
             " -u ",
             " -u '",
             " -u \"a:",
+            " -u a://\\ ",
+            " -u a\\ ",
+            "Authorization => br#",
+            "Authorization\"] = `",
             " --user=",
             "Authorization,\n",
             "Authorization, \"",
@@ -468,6 +621,7 @@ mod tests {
                 prop::sample::select(vec![
                     "-u", "-su", "--user", "=", " ", ":", "'", "\"", "\\\"", "\\", ",", "\n",
                     "Authorization", "Basic ", "Bearer", "\u{a0}", "[REDACTED]", "1000",
+                    "`", "=>", "]", "b", "#", "\\ ", "//",
                 ]).prop_map(String::from),
                 ".{0,6}",
             ], 0..50)
