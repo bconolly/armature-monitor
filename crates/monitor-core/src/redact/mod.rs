@@ -47,13 +47,16 @@ const TRUNC: &str = "…[truncated]";
 const IDENT_SCAN_CAP: usize = 64;
 
 /// Characters that show nothing but reorder or split text: controls, line
-/// separators, annotation marks and Unicode's default-ignorable code points
-/// (soft hyphen, joiners, bidi marks, fillers, variation selectors, tags).
+/// separators, annotation marks, Unicode's default-ignorable code points
+/// (soft hyphen, joiners, bidi marks, fillers, variation selectors, tags) and
+/// its other format characters (the Arabic number signs among them).
 /// One inside a secret hides part of it from [`redact`]; text that may hold
 /// them goes through [`redact_body`] or [`redact_line`], which drop them.
 pub fn invisible(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}'
+        || matches!(c, '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}'
+            | '\u{6dd}' | '\u{70f}' | '\u{890}'..='\u{891}' | '\u{8e2}'
+            | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{115f}'..='\u{1160}'
             | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
             | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
             | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
@@ -63,15 +66,10 @@ pub fn invisible(c: char) -> bool {
 
 /// Cuts `text` to the scan bound on a char boundary; the flag says it was cut.
 fn bound_input(text: &str) -> (&str, bool) {
-    let limit = MAX_SCANNED_BYTES;
-    if text.len() <= limit {
+    if text.len() <= MAX_SCANNED_BYTES {
         return (text, false);
     }
-    let mut cut = limit;
-    while !text.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    (&text[..cut], true)
+    (&text[..char_floor(text, MAX_SCANNED_BYTES)], true)
 }
 
 /// Passes `redact` may take to reach a fixed point. Two cover every case seen
@@ -122,6 +120,11 @@ fn pass(text: &str) -> String {
             i += 1;
         }
     }
+    if bounded {
+        // The end of what was read may hold part of a secret too short to
+        // match: drop a margin, however far earlier redactions pulled it in.
+        out.truncate(char_floor(&out, out.len().saturating_sub(SCAN_MARGIN)));
+    }
     if out.len() > MAX_BYTES || bounded || had_suffix {
         cut_to_cap(&mut out);
     }
@@ -136,12 +139,18 @@ fn split_suffix(text: &str) -> (&str, bool) {
     }
 }
 
-/// Cuts `out` to the cap on a char boundary and appends the suffix.
-fn cut_to_cap(out: &mut String) {
-    let mut cut = MAX_BYTES.min(out.len());
-    while !out.is_char_boundary(cut) {
+/// The last char boundary of `text` at or before `at`.
+fn char_floor(text: &str, at: usize) -> usize {
+    let mut cut = at.min(text.len());
+    while !text.is_char_boundary(cut) {
         cut -= 1;
     }
+    cut
+}
+
+/// Cuts `out` to the cap on a char boundary and appends the suffix.
+fn cut_to_cap(out: &mut String) {
+    let mut cut = char_floor(out, MAX_BYTES);
     // A cut inside a digit run can leave a prefix that is itself a match
     // (a 10-digit prefix of a longer run, a partial 4-5-1 group). Every
     // such match ends in a digit, so dropping trailing digits is enough;
@@ -489,6 +498,91 @@ mod tests {
         assert_eq!(redact(&cut), cut);
     }
 
+    #[test]
+    fn unicode_space_after_a_separator_at_the_cap_stays_idempotent() {
+        for sp in ["\u{a0}", "\u{3000}", "\u{2003}"] {
+            for sep in [":", "=", ": ", " = "] {
+                for pad in 16_340..16_400 {
+                    let s = format!("{} password{sep}{sp}hunter2", "a".repeat(pad));
+                    let once = redact(&s);
+                    assert_eq!(redact(&once), once, "{sp:?} {sep:?} {pad}");
+                }
+            }
+        }
+    }
+
+    /// Unicode's format characters (general category Cf).
+    const FORMAT: [(char, char); 21] = [
+        ('\u{ad}', '\u{ad}'),
+        ('\u{600}', '\u{605}'),
+        ('\u{61c}', '\u{61c}'),
+        ('\u{6dd}', '\u{6dd}'),
+        ('\u{70f}', '\u{70f}'),
+        ('\u{890}', '\u{891}'),
+        ('\u{8e2}', '\u{8e2}'),
+        ('\u{180e}', '\u{180e}'),
+        ('\u{200b}', '\u{200f}'),
+        ('\u{202a}', '\u{202e}'),
+        ('\u{2060}', '\u{2064}'),
+        ('\u{2066}', '\u{206f}'),
+        ('\u{feff}', '\u{feff}'),
+        ('\u{fff9}', '\u{fffb}'),
+        ('\u{110bd}', '\u{110bd}'),
+        ('\u{110cd}', '\u{110cd}'),
+        ('\u{13430}', '\u{1343f}'),
+        ('\u{1bca0}', '\u{1bca3}'),
+        ('\u{1d173}', '\u{1d17a}'),
+        ('\u{e0001}', '\u{e0001}'),
+        ('\u{e0020}', '\u{e007f}'),
+    ];
+
+    #[test]
+    fn every_format_character_is_invisible_and_cannot_split_a_secret() {
+        for c in FORMAT.iter().flat_map(|&(a, b)| a..=b) {
+            assert!(invisible(c), "{c:?}");
+            let s = ["gh", "p_", "QQQQQQQQQQ", &c.to_string(), "QQQQQQQQQQQQ"].concat();
+            assert!(!redact_line(&s).contains("QQQ"), "{c:?}");
+            assert!(!redact_body(&s).contains("QQQ"), "{c:?}");
+        }
+    }
+
+    /// A private key block that redacts to the marker, long enough that what
+    /// follows it ends `at` bytes into the input.
+    fn shrinking_filler(at: usize) -> String {
+        let begin = ["-----BEGIN PRIVATE", " KEY-----\n"].concat();
+        let end = ["\n-----END PRIVATE", " KEY-----\n"].concat();
+        let body = "a".repeat(at - begin.len() - end.len());
+        [begin, body, end].concat()
+    }
+
+    /// Prefixes of the shapes that need a minimum body, built at run time.
+    fn cuttable() -> Vec<String> {
+        vec![
+            ["sk", "_live_"].concat(),
+            ["whsec", "_"].concat(),
+            ["xo", "xb-"].concat(),
+            ["hooks.slack", ".com/services/"].concat(),
+            ["gh", "p_"].concat(),
+            ["ey", "J"].concat(),
+            ["Bear", "er "].concat(),
+            ["https://u:", ""].concat(),
+        ]
+    }
+
+    #[test]
+    fn a_token_cut_at_the_scan_bound_leaves_no_body_character() {
+        for prefix in cuttable() {
+            for kept in 1..40 {
+                let at = MAX_SCANNED_BYTES - prefix.len() - kept;
+                let s = format!("{}{prefix}{}", shrinking_filler(at), "Q".repeat(60));
+                let out = redact(&s);
+                assert!(!out.contains('Q'), "{prefix} {kept}: {out:?}");
+                assert!(out.ends_with(TRUNC), "{out:?}");
+                assert_eq!(redact(&out), out);
+            }
+        }
+    }
+
     mod props {
         use super::*;
         use proptest::prelude::*;
@@ -558,6 +652,33 @@ mod tests {
         }
 
         proptest! {
+            #[test]
+            fn any_cut_token_is_hidden_wherever_the_filler_leaves_it(
+                which in 0usize..cuttable().len(),
+                kept in 1usize..200,
+                gap in "[ a-z\n]{0,40}",
+            ) {
+                let prefix = &cuttable()[which];
+                let at = MAX_SCANNED_BYTES - prefix.len() - kept - gap.len();
+                let s = format!("{}{gap}{prefix}{}", shrinking_filler(at), "Q".repeat(240));
+                let out = redact(&s);
+                prop_assert!(!out.contains('Q'), "{:?}", out);
+                prop_assert_eq!(redact(&out), out);
+            }
+
+            #[test]
+            fn idempotent_with_unicode_space_straddling_the_cap(
+                pad in 16_340usize..16_400,
+                key in prop::sample::select(vec!["password", "\"token\"", "secret", "x-api-key"]),
+                sep in prop::sample::select(vec![":", "=", ": ", " = "]),
+                sp in "[\u{a0}\u{3000}\u{2003}]{1,3}",
+                val in ".{0,12}",
+            ) {
+                let s = format!("{} {key}{sep}{sp}{val}", "a".repeat(pad));
+                let once = redact(&s);
+                prop_assert_eq!(redact(&once), once);
+            }
+
             #[test]
             fn idempotent_with_assignment_at_cap(
                 pad in 16_340usize..16_390,
