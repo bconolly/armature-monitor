@@ -4,6 +4,7 @@ use super::hash::BlobHash;
 use super::marker::{ApprovalDate, Marker};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum GateState {
     #[default]
     Hidden,
@@ -50,6 +51,15 @@ mod tests {
         }
         .format()
         .into_bytes()
+    }
+
+    #[test]
+    fn an_unknown_field_inside_a_state_is_refused() {
+        let date = r#""date":{"day":2,"month":12,"year":2026}"#;
+        let good = format!(r#"{{"Approved":{{{date}}}}}"#);
+        assert!(serde_json::from_str::<GateState>(&good).is_ok());
+        let extra = format!(r#"{{"Approved":{{{date},"extra":1}}}}"#);
+        assert!(serde_json::from_str::<GateState>(&extra).is_err());
     }
 
     #[test]

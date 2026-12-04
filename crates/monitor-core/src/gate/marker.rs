@@ -4,10 +4,28 @@ use super::hash::BlobHash;
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "RawDate")]
 pub struct ApprovalDate {
     pub day: u8,
     pub month: u8,
     pub year: u16,
+}
+
+/// The wire shape, checked by [`ApprovalDate::new`] on the way in.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDate {
+    day: u8,
+    month: u8,
+    year: u16,
+}
+
+impl TryFrom<RawDate> for ApprovalDate {
+    type Error = &'static str;
+
+    fn try_from(r: RawDate) -> Result<Self, Self::Error> {
+        Self::new(r.day, r.month, r.year).ok_or("approval date out of range")
+    }
 }
 
 impl ApprovalDate {
@@ -123,6 +141,46 @@ mod tests {
                 date: ApprovalDate::new(day, month, year).unwrap(),
                 hash: BlobHash::of_blob(&body),
             })
+    }
+
+    /// Edge values as often as any value, so both sides of each bound are generated.
+    fn part(edges: &'static [u16]) -> impl Strategy<Value = u16> {
+        prop_oneof![prop::sample::select(edges), any::<u16>()]
+    }
+
+    #[test]
+    fn deserialising_refuses_an_out_of_range_date_and_an_unknown_field() {
+        for bad in [
+            r#"{"day":0,"month":12,"year":2026}"#,
+            r#"{"day":32,"month":12,"year":2026}"#,
+            r#"{"day":1,"month":13,"year":2026}"#,
+            r#"{"day":1,"month":1,"year":10000}"#,
+            r#"{"day":1,"month":1,"year":2026,"extra":1}"#,
+            r#"{"day":1,"month":1}"#,
+        ] {
+            assert!(serde_json::from_str::<ApprovalDate>(bad).is_err(), "{bad}");
+        }
+    }
+
+    // The default config, so `PROPTEST_CASES` can raise the count.
+    proptest! {
+        #[test]
+        fn deserialising_a_date_accepts_exactly_what_new_accepts(
+            day in part(&[0, 1, 31, 32, 255, 256]),
+            month in part(&[0, 1, 12, 13, 255, 256]),
+            year in part(&[0, 2026, 9999, 10000]),
+        ) {
+            let json = format!(r#"{{"day":{day},"month":{month},"year":{year}}}"#);
+            let want = u8::try_from(day)
+                .ok()
+                .zip(u8::try_from(month).ok())
+                .and_then(|(d, m)| ApprovalDate::new(d, m, year));
+            let got = serde_json::from_str::<ApprovalDate>(&json).ok();
+            prop_assert_eq!(got, want);
+            if let Some(d) = got {
+                prop_assert_eq!(serde_json::to_string(&d).unwrap(), json);
+            }
+        }
     }
 
     proptest! {
