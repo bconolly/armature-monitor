@@ -271,6 +271,55 @@ pub(crate) mod tests {
         )
     }
 
+    /// Unicode general category Cf, bidi controls included, written out apart
+    /// from the code under test.
+    pub(crate) const CF: &[std::ops::RangeInclusive<char>] = &[
+        '\u{ad}'..='\u{ad}',
+        '\u{600}'..='\u{605}',
+        '\u{61c}'..='\u{61c}',
+        '\u{6dd}'..='\u{6dd}',
+        '\u{70f}'..='\u{70f}',
+        '\u{890}'..='\u{891}',
+        '\u{8e2}'..='\u{8e2}',
+        '\u{180e}'..='\u{180e}',
+        '\u{200b}'..='\u{200f}',
+        '\u{202a}'..='\u{202e}',
+        '\u{2060}'..='\u{2064}',
+        '\u{2066}'..='\u{206f}',
+        '\u{feff}'..='\u{feff}',
+        '\u{fff9}'..='\u{fffb}',
+        '\u{110bd}'..='\u{110bd}',
+        '\u{110cd}'..='\u{110cd}',
+        '\u{13430}'..='\u{1343f}',
+        '\u{1bca0}'..='\u{1bca3}',
+        '\u{1d173}'..='\u{1d17a}',
+        '\u{e0001}'..='\u{e0001}',
+        '\u{e0020}'..='\u{e007f}',
+    ];
+
+    pub(crate) fn has_cf(text: &str) -> bool {
+        text.chars().any(|c| CF.iter().any(|r| r.contains(&c)))
+    }
+
+    /// Text thick with format characters, secret shapes and digit runs.
+    pub(crate) fn formatted() -> impl Strategy<Value = String> {
+        let part = prop_oneof![
+            prop::char::ranges(std::borrow::Cow::Borrowed(CF)).prop_map(String::from),
+            any::<char>().prop_map(String::from),
+            prop::sample::select(shapes()),
+            "[0-9]{1,20}",
+            "[a-z /._:=-]{1,40}",
+        ];
+        prop::collection::vec(part, 0..24).prop_map(|p| p.concat())
+    }
+
+    #[test]
+    fn every_format_character_is_invisible() {
+        for c in CF.iter().cloned().flatten() {
+            assert!(invisible(c), "{:x}", u32::from(c));
+        }
+    }
+
     pub(crate) fn leaks(out: &str) -> bool {
         out.contains("QQQ") || out.contains("777")
     }

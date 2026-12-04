@@ -2,6 +2,7 @@
 //! The file is hostile input: ids are reduced to a safe charset, every length
 //! and the row count are bounded, and the scan is a single linear pass.
 
+use crate::redact::invisible;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_PLAN_TASKS: usize = 512;
@@ -143,15 +144,17 @@ fn task_from_cells(c: &Columns, cells: &[&str]) -> Option<PlanTask> {
     })
 }
 
-/// Control characters dropped, then trimmed and capped by characters.
+/// Control, bidi and other [`invisible`] characters dropped, so a name cannot
+/// reorder or hide text on the page; then capped by characters and trimmed.
 fn display_text(s: &str, max: usize) -> String {
-    let s: String = s.chars().filter(|c| !c.is_control()).take(max).collect();
+    let s: String = s.chars().filter(|c| !invisible(*c)).take(max).collect();
     s.trim().to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::redact::visible::tests::{formatted, has_cf};
     use proptest::prelude::*;
 
     pub const SAMPLE: &str = "# Plan\n\nIntro | not a table\n\n\
@@ -268,6 +271,16 @@ mod tests {
         assert_eq!(ids, ["T1"]);
     }
 
+    #[test]
+    fn bidi_and_invisible_characters_leave_slice_and_name() {
+        let md =
+            "| id | slice | name |\n|-|-|-|\n| T1 | S\u{200b}1 | a\u{202e}b\u{2066}c\u{feff} |\n\
+                  | T2 | \u{200f} | \u{ad}\u{e0041} |\n";
+        let t = parse_plan(md);
+        assert_eq!((t[0].slice.as_str(), t[0].name.as_str()), ("S1", "abc"));
+        assert_eq!((t[1].slice.as_str(), t[1].name.as_str()), (NO_SLICE, "T2"));
+    }
+
     fn cell() -> impl Strategy<Value = String> {
         "[A-Za-z0-9 ._/!-]{0,12}"
     }
@@ -337,6 +350,27 @@ mod tests {
             let second = if two { "." } else { "" };
             let md = format!("| id | slice |\n|-|-|\n| {a}.{b}{second}{c} | s |\n");
             prop_assert!(parse_plan(&md).is_empty());
+        }
+
+        #[test]
+        fn no_format_character_leaves_a_plan_row(id in formatted(), slice in formatted(), name in formatted()) {
+            let cell = |s: String| s.replace(['|', '\n'], "");
+            let md = format!("| id | slice | name |\n|-|-|-|\n| T{} | {} | {} |\n", cell(id), cell(slice), cell(name));
+            for t in parse_plan(&md) {
+                for field in [&t.id, &t.slice, &t.name] {
+                    prop_assert!(!has_cf(field), "{:?}", field);
+                }
+            }
+        }
+
+        #[test]
+        fn cleaning_a_plan_cell_is_idempotent(
+            text in formatted(),
+            max in prop::sample::select(vec![0, 1, 8, MAX_SLICE_CHARS, MAX_NAME_CHARS]),
+        ) {
+            let once = display_text(&text, max);
+            prop_assert!(!has_cf(&once), "{:?}", once);
+            prop_assert_eq!(display_text(&once, max), once.clone());
         }
 
         #[test]

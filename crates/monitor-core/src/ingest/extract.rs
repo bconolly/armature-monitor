@@ -41,6 +41,8 @@ const MAX_NAMES: usize = 256;
 const MAX_PENDING_SPAWNS: usize = 64;
 const MAX_BLOCKS: usize = 16;
 const MAX_MULTI_EDITS: usize = 32;
+/// Bound on re-cleaning a cut field; one extra pass is the usual need.
+const MAX_CUT_PASSES: usize = 4;
 
 /// Line types that are read on purpose and carry nothing to show.
 const IGNORED_TYPES: &[&str] = &[
@@ -146,9 +148,11 @@ pub fn parse_ts(s: &str) -> Option<u64> {
 }
 
 /// Invisible characters dropped and the whole text redacted
-/// ([`redact_line`]), then cut to `max` characters. The cut comes last so it
-/// can never leave a partial secret. Text longer than the redactor can see is
-/// refused (`None`) rather than shown in part.
+/// ([`redact_line`]), then cut to `max` characters. The cut comes after the
+/// redaction so it can never leave a partial secret, and the result is cleaned
+/// again until it stops changing, because a cut can make a new match (ten
+/// digits left of twelve). Text longer than the redactor can see is refused
+/// (`None`) rather than shown in part.
 fn cleaned(s: &str, max: usize) -> Option<String> {
     let visible: usize = s
         .chars()
@@ -158,7 +162,16 @@ fn cleaned(s: &str, max: usize) -> Option<String> {
     if visible > MAX_FIELD_BYTES || s.len() > MAX_SCANNED_BYTES {
         return None;
     }
-    Some(redact_line(s).chars().take(max).collect())
+    let cut = |t: &str| redact_line(t).chars().take(max).collect::<String>();
+    let mut out = cut(s);
+    for _ in 0..MAX_CUT_PASSES {
+        let next = cut(&out);
+        if next == out {
+            break;
+        }
+        out = next;
+    }
+    Some(out)
 }
 
 /// The tool's name when it is a short plain identifier that the redactor leaves alone. Anything
@@ -287,6 +300,12 @@ impl Extractor {
                     if self.pending.len() >= MAX_PENDING_SPAWNS {
                         self.pending.remove(0);
                     }
+                    // Dropped rather than cut, so no part of one is kept.
+                    let role = if role.len() <= MAX_FIELD_BYTES {
+                        role
+                    } else {
+                        ""
+                    };
                     self.pending.push((id.to_string(), role.to_string()));
                 }
             } else if is_user && b["type"] == "tool_result" {
@@ -371,7 +390,7 @@ fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
 mod tests {
     use super::*;
     use crate::ingest::fake_secret;
-    use crate::redact::visible::tests::{leaks, noisy};
+    use crate::redact::visible::tests::{formatted, has_cf, leaks, noisy};
     use crate::{Edit, Event};
     use proptest::prelude::*;
     use serde_json::{json, Value};
@@ -908,6 +927,38 @@ mod tests {
         }
     }
 
+    fn spawn_line(role: &str) -> Value {
+        let input = json!({"subagent_type": role});
+        let block = json!({"type":"tool_use","id":"toolu_s","name":"Agent","input":input});
+        tool_line(None, Some(T), block)
+    }
+
+    #[test]
+    fn a_cut_to_the_field_cap_is_still_clean() {
+        // The cap cuts a 12-digit run to the ten digits of a patient number.
+        let raw = format!("{} {}", "n".repeat(53), "7".repeat(12));
+        let once = cleaned(&raw, MAX_NAME_CHARS).unwrap();
+        assert!(!once.contains("777"), "{once}");
+        assert_eq!(cleaned(&once, MAX_NAME_CHARS), Some(once.clone()));
+    }
+
+    #[test]
+    fn an_over_long_role_is_not_stored_and_names_no_agent() {
+        for (len, stored) in [(MAX_FIELD_BYTES, MAX_FIELD_BYTES), (MAX_FIELD_BYTES + 1, 0)] {
+            let mut ex = Extractor::new();
+            run(&mut ex, &spawn_line(&"r".repeat(len)));
+            assert_eq!(ex.pending[0].1.len(), stored, "{len}");
+        }
+        let mut ex = Extractor::new();
+        run(&mut ex, &spawn_line(&"r".repeat(40_000)));
+        let result = json!({"type":"user","timestamp":T,
+            "message":{"content":[{"type":"tool_result","tool_use_id":"toolu_s"}]},
+            "toolUseResult":{"agentId":AID}});
+        run(&mut ex, &result);
+        assert!(ex.pending.is_empty());
+        assert_eq!(ex.names[AID], UNNAMED_AGENT);
+    }
+
     #[test]
     fn never_forwarded_content_stays_out() {
         let mut ex = Extractor::new();
@@ -959,6 +1010,41 @@ mod tests {
             for field in [e.old.as_str(), e.new.as_str(), &e.path, e.agent.as_ref().unwrap()] {
                 prop_assert!(!leaks(field), "{:?}", field);
             }
+        }
+
+        #[test]
+        fn no_format_character_leaves_in_a_name_path_or_id(text in formatted()) {
+            let mut ex = Extractor::new();
+            ex.name_agent(AID, &text);
+            let block = json!({"type":"tool_use","id":text,"name":"Edit",
+                "input":{"file_path":text,"old_string":"a","new_string":"b"}});
+            let e = edits(&run(&mut ex, &tool_line(Some(AID), Some(T), block))).remove(0);
+            for field in [&e.id, &e.path, e.agent.as_ref().unwrap()] {
+                prop_assert!(!has_cf(field), "{:?}", field);
+            }
+        }
+
+        #[test]
+        fn cleaning_a_field_is_idempotent(
+            text in formatted(),
+            pad in 0usize..520,
+            max in prop::sample::select(vec![MAX_NAME_CHARS, MAX_ID_CHARS, MAX_PATH_CHARS]),
+        ) {
+            let text = format!("{}{text}", "n ".repeat(pad / 2));
+            let once = cleaned(&text, max).unwrap();
+            prop_assert!(once.chars().count() <= max && !has_cf(&once), "{:?}", once);
+            prop_assert_eq!(cleaned(&once, max), Some(once.clone()));
+        }
+
+        #[test]
+        fn a_stored_role_never_passes_the_field_bound(
+            unit in prop_oneof![formatted(), "\\PC{1,8}"],
+            len in prop_oneof![0usize..200, 16_000usize..17_000, 30_000usize..70_000],
+        ) {
+            let role = unit.repeat(len / unit.len().max(1));
+            let mut ex = Extractor::new();
+            run(&mut ex, &spawn_line(&role));
+            prop_assert!(ex.pending[0].1.len() <= 16 * 1024, "{}", ex.pending[0].1.len());
         }
 
         #[test]
