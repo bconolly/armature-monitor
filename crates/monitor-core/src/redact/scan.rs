@@ -74,7 +74,7 @@ pub(super) fn bearer(c: &[char], i: usize, breaks: &[bool]) -> Option<usize> {
         return None;
     }
     let mut j = i + 6;
-    let ws = run_len(c, j, |ch| ch == ' ' || ch == '\t');
+    let ws = run_len(c, j, is_inline_space);
     if ws == 0 && !removed_at(breaks, j) {
         return None;
     }
@@ -143,7 +143,7 @@ pub(super) fn match_at(
         return Some(m);
     }
     // Token shapes with a long distinctive prefix need no boundary either.
-    if let Some(m) = tokens::basic_auth(c, i, breaks) {
+    if let Some(m) = tokens::basic_auth(c, i, breaks).or_else(|| tokens::curl_user(c, i, prev)) {
         return Some(m);
     }
     if let Some(end) = tokens::jwt(c, i)
@@ -414,7 +414,7 @@ fn key_indent(c: &[char], i: usize) -> usize {
 
 /// Whitespace that does not end the line. Wider than `is_blank_char` so a
 /// non-breaking or ideographic space after a separator cannot hide a value.
-fn is_inline_space(ch: char) -> bool {
+pub(super) fn is_inline_space(ch: char) -> bool {
     ch.is_whitespace() && ch != '\n' && ch != '\r'
 }
 
@@ -547,7 +547,7 @@ fn quoted_pem(c: &[char], j: usize) -> Option<usize> {
 /// End of a quoted value that opens at `j` (`"`, `'` or an escaped `\"`), and
 /// whether its closing quote was found. A value is cut at a newline, so an
 /// open quote is reported as not closed.
-fn quoted_end(c: &[char], j: usize) -> Option<(usize, bool)> {
+pub(super) fn quoted_end(c: &[char], j: usize) -> Option<(usize, bool)> {
     let first = *c.get(j)?;
     if first == '\\' && c.get(j + 1) == Some(&'"') {
         // Escaped JSON string value: \"x\". The terminator is `\"` with

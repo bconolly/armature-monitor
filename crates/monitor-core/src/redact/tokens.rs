@@ -1,9 +1,11 @@
-//! Token shapes with a fixed prefix or header: JWT, Stripe, Slack and the
-//! `Authorization: Basic` header. None needs a word boundary: a letter glued
+//! Token shapes with a fixed prefix or header: JWT, Stripe, Slack, the
+//! `Authorization: Basic` header and curl's `-u user:password`. None needs a word boundary: a letter glued
 //! in front must not hide a secret. Each scan that fails reads a bounded
 //! stretch and each that succeeds is consumed, so the work stays linear.
 
-use super::scan::{removed_at, run_len, starts_with, starts_with_ci};
+use super::scan::{
+    bare_run, is_inline_space, quoted_end, removed_at, run_len, starts_with, starts_with_ci,
+};
 
 fn is_alnum(ch: char) -> bool {
     ch.is_ascii_alphanumeric()
@@ -71,14 +73,17 @@ pub(super) fn stripe(c: &[char], i: usize) -> Option<usize> {
     })
 }
 
-/// Slack `xox?-` and `xoxe.xox?-` tokens, `xapp-` app tokens and incoming
-/// webhook URLs.
+/// Slack `xox?-` and `xoxe.xox?-` tokens, `xapp-` app tokens and the bearer
+/// URLs of incoming, workflow and trigger webhooks.
 pub(super) fn slack(c: &[char], i: usize) -> Option<usize> {
-    let hook = "hooks.slack.com/services/";
-    let (start, min, pred): (usize, usize, fn(char) -> bool) = if starts_with(c, i, hook) {
-        (i + hook.len(), 12, |ch| {
-            ch.is_ascii_alphanumeric() || ch == '/'
-        })
+    const HOOKS: [&str; 3] = [
+        "hooks.slack.com/services/",
+        "hooks.slack.com/workflows/",
+        "hooks.slack.com/triggers/",
+    ];
+    let hook = HOOKS.iter().find(|h| starts_with_ci(c, i, h));
+    let (start, min, pred): (usize, usize, fn(char) -> bool) = if let Some(hook) = hook {
+        (i + hook.len(), 12, |ch| is_b64url(ch) || ch == '/')
     } else if starts_with(c, i, "xapp-")
         || (starts_with(c, i, "xox")
             && c.get(i + 3).is_some_and(char::is_ascii_lowercase)
@@ -101,38 +106,121 @@ fn skip_quote(c: &[char], j: usize) -> usize {
     }
 }
 
-fn is_blank(ch: char) -> bool {
-    ch == ' ' || ch == '\t'
-}
-
 /// `Authorization: Basic <credentials>` (also `Proxy-Authorization`, quoted
-/// forms and `=`): keeps the header and scheme, redacts the credentials. Bare
-/// `Basic xyz` without the header is ordinary English, so it is left alone.
+/// forms, `=` and the comma of a header setter call): keeps the header and
+/// scheme, redacts the credentials. Bare `Basic xyz` without the header is
+/// ordinary English, so it is left alone.
 /// The blank after the scheme may be one of the characters that were removed.
 pub(super) fn basic_auth(c: &[char], i: usize, breaks: &[bool]) -> Option<(usize, usize)> {
     if !starts_with_ci(c, i, "authorization") {
         return None;
     }
     let mut j = skip_quote(c, i + 13);
-    j += run_len(c, j, is_blank);
-    if !matches!(c.get(j), Some(':' | '=')) {
+    j += run_len(c, j, is_inline_space);
+    let comma = match c.get(j) {
+        Some(':' | '=') => false,
+        Some(',') => true,
+        _ => return None,
+    };
+    j += 1;
+    // Call arguments may be wrapped onto the next line.
+    let gap: fn(char) -> bool = if comma {
+        char::is_whitespace
+    } else {
+        is_inline_space
+    };
+    j += run_len(c, j, gap);
+    let quoted = skip_quote(c, j);
+    // After a comma only a string literal counts, so prose stays.
+    if comma && quoted == j {
         return None;
     }
-    j += 1;
-    j += run_len(c, j, is_blank);
-    j = skip_quote(c, j);
-    j += run_len(c, j, is_blank);
+    j = quoted + run_len(c, quoted, is_inline_space);
     if !starts_with_ci(c, j, "basic") {
         return None;
     }
     j += 5;
-    let ws = run_len(c, j, is_blank);
+    let ws = run_len(c, j, is_inline_space);
     if ws == 0 && !removed_at(breaks, j) {
         return None;
     }
     j += ws;
     let n = run_len(c, j, |ch| is_b64url(ch) || matches!(ch, '+' | '/' | '='));
     (n >= 4).then_some((j, j + n))
+}
+
+/// A curl user name is looked through for its colon this far.
+const CURL_USER_CAP: usize = 256;
+
+/// Where the argument of a curl user flag at `i` starts: `-u`, a cluster
+/// ending in `u` (`-su`), `--user` or `--proxy-user`.
+fn curl_arg(c: &[char], i: usize) -> Option<usize> {
+    for long in ["--user", "--proxy-user"] {
+        if starts_with(c, i, long) {
+            let mut j = i + long.len();
+            let eq = usize::from(c.get(j) == Some(&'='));
+            j += eq;
+            let ws = run_len(c, j, is_inline_space);
+            return (eq + ws > 0).then_some(j + ws);
+        }
+    }
+    if !starts_with(c, i, "-") {
+        return None;
+    }
+    // `-uname:pw` needs no blank; a cluster does.
+    let glued = c.get(i + 1) == Some(&'u');
+    let mut j = i + 2;
+    if !glued {
+        let n = run_len(&c[..(i + 7).min(c.len())], i + 1, |ch| {
+            ch.is_ascii_alphabetic()
+        });
+        j = i + 1 + n;
+        if n == 0 || c[j - 1] != 'u' {
+            return None;
+        }
+    }
+    let ws = run_len(c, j, is_inline_space);
+    (glued || ws > 0).then_some(j + ws)
+}
+
+/// curl's `user:password`: keeps the flag and redacts the whole pair, since
+/// the user may be the token. A numeric `uid:gid` and a URL are left alone.
+pub(super) fn curl_user(c: &[char], i: usize, prev: Option<char>) -> Option<(usize, usize)> {
+    if prev.is_some_and(|p| p.is_alphanumeric() || p == '-') {
+        return None;
+    }
+    let arg = curl_arg(c, i)?;
+    let user = skip_quote(c, arg);
+    let quoted = user > arg;
+    let n = run_len(&c[..(user + CURL_USER_CAP).min(c.len())], user, |ch| {
+        !matches!(ch, ':' | '"' | '\'' | '\n' | '\r') && (quoted || !ch.is_whitespace())
+    });
+    let colon = user + n;
+    if c.get(colon) != Some(&':') {
+        return None;
+    }
+    let pass = colon + 1;
+    let end = if quoted {
+        let (end, closed) = quoted_end(c, arg)?;
+        end - if closed { user - arg } else { 0 }
+    } else if skip_quote(c, pass) > pass {
+        let (end, _) = quoted_end(c, pass)?;
+        // Text glued to the closing quote is part of the password.
+        end + bare_run(c, end)
+    } else {
+        let run = run_len(c, pass, |ch| {
+            !ch.is_whitespace() && !matches!(ch, '"' | '\'')
+        });
+        // The backslash of an escaped closing quote is not the password's.
+        let escaped = run > 0 && starts_with(c, pass + run - 1, "\\\"");
+        pass + run - usize::from(escaped)
+    };
+    if end <= pass {
+        return None;
+    }
+    let digits = |part: &[char]| part.iter().all(char::is_ascii_digit);
+    let ids = n > 0 && digits(&c[user..colon]) && digits(&c[pass..end]);
+    (!ids && !starts_with(c, pass, "//")).then_some((user, end))
 }
 
 #[cfg(test)]
@@ -254,6 +342,140 @@ mod tests {
             assert!(out.len() <= MAX_BYTES + TRUNC.len());
         }
         assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
+
+    /// The newer shapes, each built from pieces at run time.
+    fn call_shapes() -> Vec<String> {
+        let hook = ["hooks.slack", ".com/"].concat();
+        let basic = ["Ba", "sic "].concat();
+        let bearer = ["Bear", "er"].concat();
+        let auth = "Authorization";
+        vec![
+            format!("https://{hook}workflows/T0000/A0000/1234/{RUN}"),
+            format!("https://{hook}triggers/T0000/1234/{RUN}"),
+            format!("{hook}services/T0000/B0000/ab-_{RUN}"),
+            format!("headers.set(\"{auth}\", \"{basic}{RUN}\")"),
+            format!("setRequestHeader('{auth}','{basic}{RUN}')"),
+            format!(".header(\n  \"authorization\",\n  \"{basic}{RUN}\",\n)"),
+            format!("set(\\\"{auth}\\\", \\\"{basic}{RUN}\\\")"),
+            format!("set(\"{auth}\", \"{bearer} {RUN}\")"),
+            format!("{bearer}\u{a0}{RUN}"),
+            format!("{bearer}\u{3000}{RUN}"),
+            format!("{auth}:\u{a0}{basic}{RUN}"),
+            format!("{auth}: Basic\u{2003}{RUN}"),
+            format!("curl -u fake:{RUN} https://example.invalid"),
+            format!("curl -ufake:{RUN}"),
+            format!("curl -su fake:{RUN}"),
+            format!("curl --user fake:{RUN}"),
+            format!("curl --user=fake:{RUN}"),
+            format!("curl --proxy-user fake:{RUN}"),
+            format!("curl -u 'fake:two {RUN}' x"),
+            format!("curl -u \"fake user:{RUN}\""),
+            format!("curl -u fake:\"two {RUN}\""),
+            format!("curl -u :{RUN}"),
+            format!("{{\"cmd\": \"curl -u fake:{RUN}\"}}"),
+            format!("curl -u \\\"fake:two {RUN}\\\""),
+            format!("curl -u 1000:{RUN}"),
+            format!("curl -u fake:ab;{RUN})"),
+        ]
+    }
+
+    #[test]
+    fn each_call_shape_is_redacted() {
+        for s in call_shapes() {
+            let out = redact(&format!("before {s} after"));
+            assert!(!out.contains("QQQ"), "{s:?} -> {out:?}");
+            assert!(out.contains("[REDACTED]"), "{s:?} -> {out:?}");
+            assert!(out.starts_with("before "), "{out:?}");
+            assert!(out.ends_with(" after"), "{s:?} -> {out:?}");
+            assert_eq!(redact(&out), out, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn curl_keeps_the_flag_and_hides_the_user_with_the_password() {
+        // The user may be the secret (`-u <token>:x-oauth-basic`).
+        assert_eq!(
+            redact(&format!("curl -u {RUN}:x-oauth-basic y")),
+            "curl -u [REDACTED] y"
+        );
+        assert_eq!(
+            redact(&format!("curl -u 'fake:a {RUN}' x")),
+            "curl -u '[REDACTED]' x"
+        );
+    }
+
+    #[test]
+    fn text_glued_to_a_quoted_curl_password_goes_with_it() {
+        let s = format!("curl -u a{}", r#":"x""#.repeat(8));
+        let out = redact(&s);
+        assert_eq!(redact(&out), out, "{out}");
+    }
+
+    #[test]
+    fn call_shape_near_misses_are_left_alone() {
+        for s in [
+            "docker run -u 1000:1000 image",
+            "git push -u origin main:main",
+            "sort -u names.txt",
+            "git remote add -u http://example.invalid/x",
+            "curl -u fake https://example.invalid",
+            "curl -u fake: https://example.invalid",
+            "a-u b:c and x -under a:b",
+            "Authorization, Basic training for staff",
+            "headers.get(\"Authorization\", \"none\")",
+            "see hooks.slack.com/workflows/ in the docs",
+        ] {
+            assert_eq!(redact(s), s);
+        }
+    }
+
+    #[test]
+    fn adversarial_call_input_is_fast() {
+        let start = std::time::Instant::now();
+        for unit in [
+            "-u",
+            " -u ",
+            " -u '",
+            " -u \"a:",
+            " --user=",
+            "Authorization,\n",
+            "Authorization, \"",
+        ] {
+            let _ = redact(&unit.repeat(20_000 / unit.len()));
+        }
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
+
+    proptest! {
+        #[test]
+        fn each_call_shape_in_arbitrary_text_is_redacted_and_idempotent(
+            pre in "[^Q]{0,60}",
+            post in "[^Q]{0,60}",
+            which in 0..call_shapes().len(),
+            pad in prop::option::of(16_300usize..16_420),
+        ) {
+            let secret = call_shapes()[which].clone();
+            let pre = pad.map_or(pre.clone(), |n| format!("{}{pre}", "a".repeat(n)));
+            let out = redact(&format!("{pre} {secret} {post}"));
+            prop_assert!(!out.contains("QQQ"), "{}", out);
+            prop_assert_eq!(redact(&out), out);
+        }
+
+        #[test]
+        fn call_fragments_never_panic_and_stay_idempotent(
+            parts in prop::collection::vec(prop_oneof![
+                prop::sample::select(vec![
+                    "-u", "-su", "--user", "=", " ", ":", "'", "\"", "\\\"", "\\", ",", "\n",
+                    "Authorization", "Basic ", "Bearer", "\u{a0}", "[REDACTED]", "1000",
+                ]).prop_map(String::from),
+                ".{0,6}",
+            ], 0..50)
+        ) {
+            let once = redact(&parts.concat());
+            prop_assert!(once.len() <= MAX_BYTES + TRUNC.len());
+            prop_assert_eq!(redact(&once), once);
+        }
     }
 
     proptest! {
