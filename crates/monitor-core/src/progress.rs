@@ -28,8 +28,8 @@ fn norm(s: &str) -> String {
         .to_lowercase()
 }
 
-/// Wider than progress-check.sh (`^[ \t]*slice `) so that no spelling of a
-/// slice row is ever listed as a task.
+/// Deliberately wider than progress-check.sh (`^[ \t]*slice `): any case, any
+/// whitespace or the bare word, so no spelling of a slice row is listed as a task.
 fn is_slice_row(first: &str) -> bool {
     first
         .split_whitespace()
@@ -347,6 +347,45 @@ mod tests {
             Some((id, state, turn, accepted))
         }
 
+        /// Every way the parser deliberately departs from the hook on one row.
+        /// `awk_row` stays a plain mirror; nothing else may differ.
+        fn expected_row(line: &str) -> Option<(String, String, u8, bool)> {
+            let (mut id, state, turn, accepted) = awk_row(line)?;
+            // 1. Wider slice skip: any case, any whitespace, or the bare word.
+            let first = awk_fields(line)?.get(1)?.trim_start().to_ascii_lowercase();
+            let slice = first
+                .strip_prefix("slice")
+                .is_some_and(|rest| rest.chars().next().is_none_or(char::is_whitespace));
+            // 2. `.` and `..` are path parts, not ids.
+            if slice || id == "." || id == ".." {
+                return None;
+            }
+            // 3. Ids are capped; the hook keeps them whole.
+            id.truncate(64);
+            Some((id, state, turn, accepted))
+        }
+
+        /// One row per named difference: the hook reads it, the parser does not
+        /// or reads it shortened. The fourth difference, the row cap, is covered
+        /// by `ids_are_at_most_64_chars_and_rows_at_most_512`.
+        #[test]
+        fn each_named_difference_from_the_hook_is_real() {
+            for line in [
+                "|\rslice S1|done|1",
+                "| Slice S1 | done | 1 |",
+                "|slice\u{a0}S1|done|1",
+                "|slice|done|1",
+                "| . | done | 1 |",
+                "| .. | done | 1 |",
+            ] {
+                assert!(awk_row(line).is_some(), "{line:?}");
+                assert!(parse_progress(line).is_empty(), "{line:?}");
+            }
+            let long = format!("| {} | done | 1 |", "A".repeat(70));
+            assert_eq!(awk_row(&long).map(|r| r.0.len()), Some(70));
+            assert_eq!(parse_progress(&long)[0].id.len(), 64);
+        }
+
         fn arb_cell() -> impl Strategy<Value = String> {
             let word = prop::sample::select(vec![
                 "",
@@ -374,7 +413,8 @@ mod tests {
             ]
         }
 
-        fn arb_row() -> impl Strategy<Value = String> {
+        /// Free-form rows: any number of pipes, cells and leading characters.
+        fn arb_loose_row() -> impl Strategy<Value = String> {
             (
                 "[ \t\u{a0}x]{0,2}",
                 "\\|{0,3}",
@@ -386,13 +426,47 @@ mod tests {
                 })
         }
 
+        /// Rows the hook mostly reads, with first cells that reach every named difference.
+        fn arb_task_like_row() -> impl Strategy<Value = String> {
+            let first = prop::sample::select(vec![
+                "T1".to_string(),
+                String::new(),
+                "slice".into(),
+                "SLICE".into(),
+                "Slice S1".into(),
+                "slice S1".into(),
+                "\rslice S1".into(),
+                "slice\u{a0}S1".into(),
+                "slice-1".into(),
+                ".".into(),
+                "..".into(),
+                "./".into(),
+                "...".into(),
+                "A".repeat(70),
+            ]);
+            (
+                first,
+                "[ \t\r]{0,2}",
+                prop::sample::select(vec!["done", "**Built**", "reviewing", "wat"]),
+                0u8..=5,
+                arb_cell(),
+            )
+                .prop_map(|(first, pad, state, turn, detail)| {
+                    format!("|{pad}{first}{pad}|{state}|{turn}|{detail}")
+                })
+        }
+
+        fn arb_row() -> impl Strategy<Value = String> {
+            prop_oneof![arb_loose_row(), arb_task_like_row()]
+        }
+
         proptest! {
             #[test]
             fn row_splitting_agrees_with_the_shell_reference(line in arb_row()) {
                 let got = parse_progress(&line).into_iter().next().map(|r| {
                     (r.id, name(r.state).to_string(), r.turn, r.owner_accepted)
                 });
-                prop_assert_eq!(got, awk_row(&line));
+                prop_assert_eq!(got, expected_row(&line));
             }
 
             #[test]
@@ -411,7 +485,8 @@ mod tests {
             ) {
                 let md = format!("| {id} | done | 1 | x |\n").repeat(n);
                 let rows = parse_progress(&md);
-                prop_assert_eq!(rows.len(), n.min(MAX_PROGRESS_ROWS));
+                let kept = if id.eq_ignore_ascii_case("slice") { 0 } else { n.min(MAX_PROGRESS_ROWS) };
+                prop_assert_eq!(rows.len(), kept);
                 prop_assert!(rows.iter().all(|r| r.id.len() <= MAX_ID_CHARS));
             }
 
