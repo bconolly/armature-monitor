@@ -1,11 +1,23 @@
 //! Parser for the `progress.md` task table. Pure, no IO, no regex.
 
+use crate::plan::MAX_ID_CHARS;
 use crate::{TaskRow, TaskState};
 
+/// Newest rows kept: progress is appended to, so the oldest are dropped.
+pub const MAX_PROGRESS_ROWS: usize = 512;
+
 /// Parse task rows such as `| T1 | building | 2 | base: <sha> |`.
-/// Header, separator, `slice ` rows, unknown states and turns above 4 are skipped.
+/// Header, separator, `slice ` rows, unknown states, turns above 4 and ids of
+/// `.` or `..` are skipped. At most [`MAX_PROGRESS_ROWS`] rows are returned.
 pub fn parse_progress(md: &str) -> Vec<TaskRow> {
-    md.lines().filter_map(parse_row).collect()
+    let mut rows: Vec<TaskRow> = md
+        .split('\n')
+        .rev()
+        .filter_map(parse_row)
+        .take(MAX_PROGRESS_ROWS)
+        .collect();
+    rows.reverse();
+    rows
 }
 
 /// Mirror progress-check.sh trim(): remove every backtick, `*`, `_`, space, tab and CR; lowercase.
@@ -16,25 +28,43 @@ fn norm(s: &str) -> String {
         .to_lowercase()
 }
 
-fn parse_row(line: &str) -> Option<TaskRow> {
-    let line = line.trim();
-    if !line.starts_with('|') {
-        return None;
-    }
-    let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
-    if cells.len() < 3 || cells[0].starts_with("slice ") {
-        return None;
-    }
-    let id: String = cells[0]
+/// Wider than progress-check.sh (`^[ \t]*slice `) so that no spelling of a
+/// slice row is ever listed as a task.
+fn is_slice_row(first: &str) -> bool {
+    first
+        .split_whitespace()
+        .next()
+        .is_some_and(|w| w.eq_ignore_ascii_case("slice"))
+}
+
+/// Reduced to the safe charset and capped. `.` and `..` are path parts, not ids.
+fn row_id(first: &str) -> Option<String> {
+    let id: String = first
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .take(MAX_ID_CHARS)
         .collect();
-    let id = if id.is_empty() {
-        "unnamed".to_string()
-    } else {
-        id
-    };
-    let state = match norm(cells[1]).as_str() {
+    match id.as_str() {
+        "" => Some("unnamed".to_string()),
+        "." | ".." => None,
+        _ => Some(id),
+    }
+}
+
+fn parse_row(line: &str) -> Option<TaskRow> {
+    // Split as progress-check.sh does (`awk -F'|'` on lines matching `^[ \t]*\|`):
+    // no trimming of outer pipes, and only space and tab may lead the row.
+    if !line.trim_start_matches([' ', '\t']).starts_with('|') {
+        return None;
+    }
+    let mut fields = line.splitn(5, '|').skip(1);
+    let (first, state, turn) = (fields.next()?, fields.next()?, fields.next()?);
+    let detail = fields.next().unwrap_or("");
+    if is_slice_row(first) {
+        return None;
+    }
+    let id = row_id(first)?;
+    let state = match norm(state).as_str() {
         "building" => TaskState::Building,
         "built" => TaskState::Built,
         "reviewing" => TaskState::Reviewing,
@@ -42,12 +72,12 @@ fn parse_row(line: &str) -> Option<TaskRow> {
         "done" => TaskState::Done,
         _ => return None,
     };
-    let t = norm(cells[2]);
+    let t = norm(turn);
     if t.is_empty() || t.len() > 3 || !t.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let turn: u8 = t.parse().ok().filter(|t| *t <= 4)?;
-    let owner_accepted = cells[3..].iter().any(|c| c.contains("msg: \""));
+    let owner_accepted = detail.contains("msg: \"");
     Some(TaskRow {
         id,
         state,
@@ -61,6 +91,40 @@ mod tests {
     use super::*;
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn a_row_starting_with_two_pipes_has_an_empty_first_cell_as_in_the_shell() {
+        // awk sees id "", state "T1": not a task state, so no row.
+        assert!(parse_progress("|| T1 | done | 1 | x |").is_empty());
+        assert!(parse_progress("\u{a0}| T1 | done | 1 | x |").is_empty());
+        assert!(parse_progress("| T1 | \u{a0}done | 1 | x |").is_empty());
+    }
+
+    #[test]
+    fn ids_and_row_count_are_capped_keeping_the_newest_rows() {
+        let mut md = String::new();
+        for i in 0..(MAX_PROGRESS_ROWS + 3) {
+            md.push_str(&format!("| T{i} | done | 1 | x |\n"));
+        }
+        let rows = parse_progress(&md);
+        assert_eq!(rows.len(), MAX_PROGRESS_ROWS);
+        assert_eq!(rows[0].id, "T3");
+        let long = format!("| {} | done | 1 | x |", "A".repeat(500));
+        assert_eq!(parse_progress(&long)[0].id.len(), MAX_ID_CHARS);
+    }
+
+    #[test]
+    fn dot_and_dot_dot_ids_are_rejected() {
+        assert!(parse_progress("| . | done | 1 | x |\n| .. | done | 1 | x |").is_empty());
+        assert!(parse_progress("| ./ | done | 1 | x |\n| `..` | done | 1 | x |").is_empty());
+    }
+
+    #[test]
+    fn slice_rows_are_skipped_whatever_their_case_or_spacing() {
+        let md = "| Slice S1 | done | 1 | x |\n| SLICE\tS2 | done | 1 | x |\n|slice  S3| done | 1 | x |\n| slice-1 | done | 1 | x |";
+        let ids: Vec<String> = parse_progress(md).into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, ["slice-1"]);
+    }
 
     #[test]
     fn parses_task_rows() {
@@ -234,6 +298,136 @@ mod tests {
             }
         }
 
+        /// progress-check.sh splits with `awk -F'|'` on lines matching `^[ \t]*\|`.
+        fn awk_fields(line: &str) -> Option<Vec<String>> {
+            let mut f = vec![String::new()];
+            for c in line.chars() {
+                if c == '|' {
+                    f.push(String::new());
+                } else if let Some(last) = f.last_mut() {
+                    last.push(c);
+                }
+            }
+            (f.len() > 1 && f[0].chars().all(|c| c == ' ' || c == '\t')).then_some(f)
+        }
+
+        /// The shell's reading of one row: id, state word, turn, owner quote.
+        fn awk_row(line: &str) -> Option<(String, String, u8, bool)> {
+            let f = awk_fields(line)?;
+            let trim = |s: &String| {
+                s.replace(['`', '*', '_', ' ', '\t', '\r'], "")
+                    .to_ascii_lowercase()
+            };
+            let (first, state, turn) = (f.get(1)?, trim(f.get(2)?), trim(f.get(3)?));
+            if first.trim_start_matches([' ', '\t']).starts_with("slice ") {
+                return None;
+            }
+            if !["building", "built", "reviewing", "reviewed", "done"].contains(&state.as_str()) {
+                return None;
+            }
+            if turn.is_empty() || turn.len() > 3 || !turn.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            let turn = turn.parse::<u8>().ok().filter(|t| *t <= 4)?;
+            let mut id = first.clone();
+            id.retain(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+            if id.is_empty() {
+                id = "unnamed".into();
+            }
+            let detail = f.get(4..).map(|d| d.join("|")).unwrap_or_default();
+            Some((id, state, turn, detail.contains("msg: \"")))
+        }
+
+        fn arb_cell() -> impl Strategy<Value = String> {
+            let word = prop::sample::select(vec![
+                "",
+                "T1",
+                "S1-fix2",
+                "done",
+                "**Built**",
+                "re_viewing",
+                "`building`",
+                "reviewed",
+                "1",
+                "4",
+                "5",
+                "0 2",
+                "slice S1",
+                "msg: \"ok\"",
+                "x",
+            ]);
+            let pad = "[ \t\r\u{a0}\u{3000}`*_]{0,2}";
+            prop_oneof![
+                4 => (pad, word, pad).prop_map(|(a, w, b)| format!("{a}{w}{b}")),
+                1 => "[ -{}~\u{a0}]{0,8}",
+            ]
+        }
+
+        fn arb_row() -> impl Strategy<Value = String> {
+            (
+                "[ \t\u{a0}x]{0,2}",
+                "\\|{0,3}",
+                prop::collection::vec(arb_cell(), 0..7),
+                "\\|{0,2}\r?",
+            )
+                .prop_map(|(lead, open, cells, close)| {
+                    format!("{lead}{open}{}{close}", cells.join("|"))
+                })
+        }
+
+        proptest! {
+            #[test]
+            fn row_splitting_agrees_with_the_shell_reference(line in arb_row()) {
+                let got = parse_progress(&line).into_iter().next().map(|r| {
+                    (r.id, name(r.state).to_string(), r.turn, r.owner_accepted)
+                });
+                prop_assert_eq!(got, awk_row(&line));
+            }
+
+            #[test]
+            fn any_digit_string_above_4_is_rejected(
+                turn in "0{0,3}([5-9]|[1-9][0-9]{1,30})",
+                st in arb_state(),
+            ) {
+                let md = format!("| T1 | {} | {turn} | base: x |", name(st));
+                prop_assert!(parse_progress(&md).is_empty());
+            }
+
+            #[test]
+            fn ids_are_at_most_64_chars_and_rows_at_most_512(
+                id in "[A-Za-z0-9._-]{0,3}[A-Za-z0-9]{1,150}",
+                n in 500usize..530,
+            ) {
+                let md = format!("| {id} | done | 1 | x |\n").repeat(n);
+                let rows = parse_progress(&md);
+                prop_assert_eq!(rows.len(), n.min(MAX_PROGRESS_ROWS));
+                prop_assert!(rows.iter().all(|r| r.id.len() <= MAX_ID_CHARS));
+            }
+
+            #[test]
+            fn an_id_of_dot_or_dot_dot_is_rejected(
+                a in "[!/ *`]{0,3}",
+                b in "[!/ *`]{0,3}",
+                c in "[!/ *`]{0,3}",
+                two in any::<bool>(),
+                st in arb_state(),
+            ) {
+                let second = if two { "." } else { "" };
+                let md = format!("| {a}.{b}{second}{c} | {} | 1 | x |", name(st));
+                prop_assert!(parse_progress(&md).is_empty());
+            }
+
+            #[test]
+            fn a_slice_row_is_skipped_in_any_case_and_spacing(
+                word in "[sS][lL][iI][cC][eE]",
+                gap in "[ \t]{1,3}",
+                st in arb_state(),
+            ) {
+                let md = format!("| {word}{gap}S1 | {} | 1 | x |", name(st));
+                prop_assert!(parse_progress(&md).is_empty());
+            }
+        }
+
         proptest! {
             #[test]
             fn never_panics_on_any_input(s in any::<String>()) {
@@ -274,10 +468,11 @@ mod tests {
                 let msg = if accepted { ", msg: \"ok\"" } else { "" };
                 let eol = if crlf { "\r\n" } else { "\n" };
                 let md = format!("| {id} | {} | {turn} | base: {SHA}{msg} |{eol}", name(st));
-                prop_assert_eq!(
-                    parse_progress(&md),
-                    vec![TaskRow { id, state: st, turn, owner_accepted: accepted }]
-                );
+                // A bare slice word and a dot id are rejected; every other id is kept.
+                let rejected = id.eq_ignore_ascii_case("slice") || id == "." || id == "..";
+                let expected = (!rejected)
+                    .then_some(TaskRow { id, state: st, turn, owner_accepted: accepted });
+                prop_assert_eq!(parse_progress(&md), Vec::from_iter(expected));
             }
         }
     }
