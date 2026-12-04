@@ -310,6 +310,7 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
         j += 1; // closing quote of a JSON-style key
     }
     j += run_len(c, j, is_inline_space);
+    j = skip_key_mark(c, j);
     let colon = match c.get(j) {
         Some(&ch @ (':' | '=')) => ch == ':',
         _ => return None,
@@ -355,6 +356,20 @@ pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     Some(continue_value(c, j, m, ki))
 }
 
+/// Steps over the mark of TypeScript's `key?:` and `key!:` and of make's
+/// `key ?=`. Any other `?` or `!` is an operator, so `j` is returned as is.
+fn skip_key_mark(c: &[char], j: usize) -> usize {
+    let Some(&mark @ ('?' | '!')) = c.get(j) else {
+        return j;
+    };
+    let k = j + 1 + run_len(c, j + 1, is_inline_space);
+    match c.get(k) {
+        Some(':') => k,
+        Some('=') if mark == '?' => k,
+        _ => j,
+    }
+}
+
 /// A type annotation, and the calls around its value, are looked through this
 /// far.
 const TYPE_CAP: usize = 128;
@@ -378,6 +393,8 @@ fn type_end(c: &[char], j: usize) -> Option<usize> {
             }
             '=' => {}
             ',' | ';' if depth > 0 => {}
+            // Swift's `String!`, not the `!=` operator.
+            '!' if c.get(k + 1) != Some(&'=') => {}
             ch if ch.is_alphanumeric() || "_&':.?|* \t".contains(ch) => {}
             _ => return None,
         }
@@ -849,6 +866,66 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn optional_and_definite_keys_are_redacted() {
+        let q = "Q".repeat(12);
+        let key = ["api", "Key"].concat();
+        for s in [
+            format!("{key}?: \"{q}\""),
+            format!("{key}!: \"{q}\""),
+            format!("{key} ?: '{q}'"),
+            format!("{key}? : \"{q}\""),
+            format!("{{ \"{key}\"?: \"two {q}\" }}"),
+            format!("{key}?: string = \"{q}\";"),
+            format!("private {key}!: string = \"two {q}\";"),
+            format!("{key}?: string | null = '{q}'"),
+            format!("var token: String! = \"{q}\""),
+            format!("val token: String? = \"{q}\""),
+            format!("let token?: Option<String> = Some(\"{q}\")"),
+            format!("{key}?:\n  \"{q}\""),
+            format!("API_TOKEN ?= {q}"),
+        ] {
+            let out = redact(&format!("{s}\nnext = 1"));
+            assert!(!out.contains("QQQ"), "{s:?} -> {out:?}");
+            assert!(out.ends_with("\nnext = 1"), "{s:?} -> {out:?}");
+            assert_eq!(redact(&out), out, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn operators_after_a_key_are_not_assignments() {
+        for s in [
+            "token != \"none\"",
+            "token !== other",
+            "token?.length",
+            "token ?? fallback",
+            "token!.trim()",
+            "if token? { ok() }",
+        ] {
+            assert_eq!(redact(s), s);
+        }
+        assert_eq!(redact("token: a != b"), "token: [REDACTED] != b");
+    }
+
+    proptest! {
+        #[test]
+        fn a_marked_key_is_redacted_and_idempotent(
+            pre in "[^Q]{0,60}",
+            key in prop::sample::select(vec!["apiKey", "token", "password", "\"secret\""]),
+            mark in "[ \t]{0,2}[?!][ \t\u{a0}]{0,2}",
+            ty in prop::sample::select(vec!["", " string =", " String! =", " Option<&str> ="]),
+            quote in prop::sample::select(vec!["\"", "'"]),
+            post in "[^Q]{0,60}",
+            pad in prop::option::of(16_300usize..16_420),
+        ) {
+            let pre = pad.map_or(pre.clone(), |n| format!("{}{pre}", "a".repeat(n)));
+            let q = "Q".repeat(12);
+            let out = redact(&format!("{pre}\n{key}{mark}:{ty} {quote}{q}{quote}\n{post}"));
+            prop_assert!(!out.contains("QQQ"), "{}", out);
+            prop_assert_eq!(redact(&out), out);
+        }
+    }
+
+    #[test]
     fn adversarial_binding_input_is_fast() {
         let start = std::time::Instant::now();
         let hashes = format!("token=r{}{}", "#".repeat(10_000), "\"#".repeat(5_000));
@@ -885,7 +962,7 @@ pub(super) mod tests {
         fn binding_fragments_never_panic_and_stay_idempotent(
             parts in prop::collection::vec(prop_oneof![
                 prop::sample::select(vec![
-                    "token", ":", "=", " ", "&", "'", "\"", "\\", "<", ">", "(", ")", "[", "]",
+                    "token", ":", "=", " ", "&", "?", "!", "'", "\"", "\\", "<", ">", "(", ")", "[", "]",
                     ";", ",", "#", "r", "b", "String::from(", "\n  ", "[REDACTED]",
                 ]).prop_map(String::from),
                 ".{0,6}",
