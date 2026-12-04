@@ -35,7 +35,9 @@ pub fn render<D: Dom>(dom: &D, container: &D::Node, lane: &[LaneSlice]) {
 mod tests {
     use super::*;
     use crate::fake::FakeDom;
-    use monitor_core::lane::{LaneState, LaneTask};
+    use monitor_core::lane::{build_lane, LaneState, LaneTask};
+    use monitor_core::parse_progress;
+    use monitor_core::plan::parse_plan;
 
     fn task(name: &str, id: &str, state: LaneState) -> LaneTask {
         LaneTask {
@@ -85,6 +87,17 @@ mod tests {
             .collect();
         assert_eq!(rows[0], ["Beta", "T2", "in review, turn 2"]);
         assert_eq!(rows[1], ["<b>x</b>", "T3", "not started"]);
+    }
+
+    #[test]
+    fn an_owner_quote_in_progress_md_reaches_the_page_as_a_claim() {
+        let plan = parse_plan("| Task id | Slice | Name |\n|-|-|-|\n| T1 | S1 | Alpha |\n");
+        let rows = parse_progress("| T1 | done | 1 | owner accepted, msg: \"yes\" |");
+        let dom = FakeDom::with_containers();
+        render(&dom, &2, &build_lane(&plan, &rows));
+        let list = dom.children_of(dom.children_of(2)[0])[1];
+        let row = texts_of(&dom, dom.children_of(list)[0]);
+        assert_eq!(row, ["Alpha", "T1", "done, owner acceptance claimed"]);
     }
 
     #[test]

@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc cc9d676daabbe6cc852887a5a95c90b1c8b8ae4907b6a590e8e31caee0c71fe0 # shrinks to tags = ["a"], rows = []
+cc dd2ef6298bddd8d0bc97446f417454e974161dd7b41b17392889c6cedd8172cc # shrinks to rows = [TaskRow { id: "T1", state: Building, turn: 0, owner_accepted: true }]

@@ -25,7 +25,12 @@ impl LaneState {
     }
 }
 
+/// Appended to the state text of a row that carries an owner quote. The quote
+/// comes from a file any agent can write, so it is a claim, not proof.
+const CLAIMED: &str = ", owner acceptance claimed";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LaneTask {
     /// Plain name first, id second.
     pub name: String,
@@ -35,6 +40,7 @@ pub struct LaneTask {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LaneSlice {
     pub name: String,
     pub tasks: Vec<LaneTask>,
@@ -57,20 +63,23 @@ pub fn build_lane(plan: &[PlanTask], progress: &[TaskRow]) -> Vec<LaneSlice> {
         .map(|(i, s)| (s.name.clone(), i))
         .collect();
     for t in plan {
-        let state = rows
-            .get(t.id.as_str())
-            .map_or(LaneState::NotStarted, |r| match r.state {
-                TaskState::Building => LaneState::Building,
-                TaskState::Built | TaskState::Reviewing | TaskState::Reviewed => {
-                    LaneState::InReview(r.turn)
-                }
-                TaskState::Done => LaneState::Done,
-            });
+        let row = rows.get(t.id.as_str());
+        let state = row.map_or(LaneState::NotStarted, |r| match r.state {
+            TaskState::Building => LaneState::Building,
+            TaskState::Built | TaskState::Reviewing | TaskState::Reviewed => {
+                LaneState::InReview(r.turn)
+            }
+            TaskState::Done => LaneState::Done,
+        });
+        let mut state_text = state.text();
+        if row.is_some_and(|r| r.owner_accepted) {
+            state_text.push_str(CLAIMED);
+        }
         lane[index[&t.slice]].tasks.push(LaneTask {
             name: t.name.clone(),
             id: t.id.clone(),
             state,
-            state_text: state.text(),
+            state_text,
         });
     }
     lane
@@ -121,6 +130,24 @@ mod tests {
         let p = parse_progress("| T1 | reviewing | 2 | code: PASS, sec: PASS |\n");
         let l = build_lane(&parse_plan(PLAN), &p);
         assert_eq!(l[0].tasks[0].state_text, "in review, turn 2");
+    }
+
+    #[test]
+    fn an_accepted_row_is_labelled_claimed() {
+        let p = parse_progress("| T1 | done | 2 | msg: \"ok\" |\n| T2 | built | 3 | x |\n");
+        let l = build_lane(&parse_plan(PLAN), &p);
+        assert_eq!(l[0].tasks[0].state_text, "done, owner acceptance claimed");
+        assert_eq!(l[0].tasks[0].state, LaneState::Done);
+        assert_eq!(l[1].tasks[0].state_text, "in review, turn 3");
+    }
+
+    #[test]
+    fn lane_wire_types_refuse_unknown_fields() {
+        let task = r#"{"name":"n","id":"T1","state":"Done","state_text":"done""#;
+        assert!(serde_json::from_str::<LaneTask>(&format!("{task}}}")).is_ok());
+        assert!(serde_json::from_str::<LaneTask>(&format!("{task},\"x\":1}}")).is_err());
+        assert!(serde_json::from_str::<LaneSlice>(r#"{"name":"S","tasks":[]}"#).is_ok());
+        assert!(serde_json::from_str::<LaneSlice>(r#"{"name":"S","tasks":[],"x":1}"#).is_err());
     }
 
     #[test]
@@ -187,7 +214,21 @@ mod tests {
             let l = build_lane(&parse_plan(PLAN), &parse_progress(&md));
             let t = &l[0].tasks[0];
             prop_assert_eq!(t.state, LaneState::InReview(turn));
-            prop_assert_eq!(&t.state_text, &format!("in review, turn {turn}"));
+            let claim = if detail.contains("msg: \"") { ", owner acceptance claimed" } else { "" };
+            prop_assert_eq!(&t.state_text, &format!("in review, turn {turn}{claim}"));
+        }
+
+        /// The winning row decides: claimed if it carries a quote, never otherwise.
+        #[test]
+        fn an_accepted_row_is_always_labelled_claimed(
+            rows in prop::collection::vec(row(), 0..30),
+        ) {
+            let l = build_lane(&parse_plan(PLAN), &rows);
+            for t in l.iter().flat_map(|s| &s.tasks) {
+                let accepted = rows.iter().rev().find(|r| r.id == t.id).is_some_and(|r| r.owner_accepted);
+                let claim = if accepted { ", owner acceptance claimed" } else { "" };
+                prop_assert_eq!(&t.state_text, &format!("{}{claim}", t.state.text()));
+            }
         }
 
         #[test]
