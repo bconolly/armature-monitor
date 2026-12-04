@@ -51,6 +51,19 @@ fn superseded_runs_are_cancelled_per_event_and_ref() {
     assert!(block.contains("cancel-in-progress:"));
 }
 
+// nextest skips doc tests, and the compile-fail guard on redacted bodies is one.
+#[test]
+fn doc_tests_run_as_a_gating_step() {
+    let mut lines = CI.lines();
+    assert!(
+        lines.any(|l| l == "      - run: cargo test --locked -p monitor-core --doc"),
+        "no doc test step"
+    );
+    // A bare one-line step: no `if` or `continue-on-error` can soften it.
+    let next = lines.find(|l| !l.trim_start().starts_with('#'));
+    assert!(next.is_none_or(|l| l.starts_with("      - ")), "{next:?}");
+}
+
 #[test]
 fn audit_fails_on_warnings() {
     let audits: Vec<_> = CI
