@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc a492333618a8820092ee4ad8d55e4064097be0d04350fedffa1a99e7fd53eb61 # shrinks to evs = [Edit(Edit { id: "0", path: "a.rs", agent: None, old: "", new: "", ts_ms: 0 })]
+cc aa5ec3b0713b4506bbc3816ab70d41658a11b2b1a2760b026804cdeb3e944fe2 # shrinks to old = "", new = ""

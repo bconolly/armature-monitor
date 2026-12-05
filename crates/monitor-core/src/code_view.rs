@@ -6,7 +6,7 @@
 //! lines shown here are clipped again before they are highlighted, so the
 //! highlighter never sees more than the diff caps allow.
 
-use crate::diff::{diff_lines, DiffKind, MAX_LINE_LEN};
+use crate::diff::{diff_lines, DiffKind, DiffLine, MAX_LINE_LEN};
 use crate::highlight::{highlight_line, Span};
 use crate::{Activity, Edit, Snapshot};
 
@@ -133,15 +133,33 @@ fn clip(s: &str) -> &str {
     &s[..end]
 }
 
+/// Every line of `text` as `kind`; an empty text has none.
+fn one_sided(text: &str, kind: DiffKind) -> Vec<DiffLine> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    text.split('\n')
+        .zip(1..)
+        .map(|(line, no)| DiffLine {
+            kind,
+            text: line.to_owned(),
+            old_no: (kind == DiffKind::Removed).then_some(no),
+            new_no: (kind == DiffKind::Added).then_some(no),
+        })
+        .collect()
+}
+
 fn rows(edit: &Edit) -> (Vec<Row>, usize) {
-    let mut lines = diff_lines(edit.old.as_str(), edit.new.as_str());
-    // An empty side is "no lines", not one empty line.
-    if edit.old.is_empty() {
-        lines.retain(|l| l.kind != DiffKind::Removed);
-    }
-    if edit.new.is_empty() {
-        lines.retain(|l| l.kind != DiffKind::Added);
-    }
+    let (old, new) = (edit.old.as_str(), edit.new.as_str());
+    // An empty side is "no lines", not one empty line, so it is never diffed:
+    // the diff would pair it with a blank line on the other side.
+    let lines = if old.is_empty() {
+        one_sided(new, DiffKind::Added)
+    } else if new.is_empty() {
+        one_sided(old, DiffKind::Removed)
+    } else {
+        diff_lines(old, new)
+    };
     let more = lines.len().saturating_sub(MAX_ROWS);
     let rows = lines
         .into_iter()
@@ -274,6 +292,30 @@ mod tests {
         assert_eq!(v.rows[0].sign, "+");
     }
 
+    fn signs_of(old: &str, new: &str) -> Vec<&'static str> {
+        let mut s = Snapshot::default();
+        s.apply(&edit(1, "a.rs", None, old, new));
+        build(&s).rows.iter().map(|r| r.sign).collect()
+    }
+
+    #[test]
+    fn an_edit_with_both_sides_empty_has_no_rows() {
+        assert!(signs_of("", "").is_empty());
+    }
+
+    #[test]
+    fn an_empty_side_never_pairs_with_a_blank_line() {
+        assert_eq!(signs_of("a\n", ""), ["-", "-"]);
+        assert_eq!(signs_of("", "\nx"), ["+", "+"]);
+    }
+
+    #[test]
+    fn text_that_redaction_empties_has_no_rows() {
+        // Invisible characters are dropped, leaving nothing held.
+        assert!(signs_of("\u{200b}", "\u{feff}").is_empty());
+        assert_eq!(signs_of("\u{200b}", "x"), ["+"]);
+    }
+
     #[test]
     fn rows_are_capped_and_long_lines_clipped() {
         let mut s = Snapshot::default();
@@ -387,6 +429,20 @@ mod tests {
             for r in &v.rows {
                 prop_assert_eq!(r.sign == "+", r.kind == DiffKind::Added);
                 prop_assert_eq!(r.sign == "-", r.kind == DiffKind::Removed);
+            }
+        }
+
+        #[test]
+        fn rows_rebuild_both_sides_with_blank_lines(old in "[a\n]{0,12}", new in "[a\n]{0,12}") {
+            let mut s = Snapshot::default();
+            s.apply(&edit(1, "a.rs", None, &old, &new));
+            let rows = build(&s).rows;
+            for (skip, side) in [(DiffKind::Added, &old), (DiffKind::Removed, &new)] {
+                let shown: Vec<String> =
+                    rows.iter().filter(|r| r.kind != skip).map(text).collect();
+                let want: Vec<&str> =
+                    if side.is_empty() { vec![] } else { side.split('\n').collect() };
+                prop_assert_eq!(shown, want);
             }
         }
     }
