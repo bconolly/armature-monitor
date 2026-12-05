@@ -159,7 +159,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T24-sec-3 | T24 | crates/monitor-server/src/http/docs.rs optionally refuse Sec-Fetch-Site cross-site on GET when Origin is absent as defence in depth | security-reviewer | planned in T60 |
 | T24-sec-4 | T24 | crates/monitor-server/src/http/docs.rs put_needs_a_json_content_type has dead h.clear test code | security-reviewer | planned in T64 |
 | T46-code-2 | T46 | crates/monitor-core/src/gate/approval.rs:303 crash property asserts the store flag not step.marker_reached; assert on the model and add a pure next_action | code-reviewer | planned in T64 |
-| T46-sec-1 | T46 | crates/monitor-core/src/gate/tick.rs find_approval ignores fenced code blocks so a fenced approval line or heading counts as live; track fence state and test | security-reviewer | planned in T56 |
+| T46-sec-1 | T46 | crates/monitor-core/src/gate/tick.rs find_approval ignores fenced code blocks so a fenced approval line or heading counts as live; track fence state and test | security-reviewer | fixed in T56 |
 | T46-sec-2 | T46 | crates/monitor-core/src/gate/tick.rs a lookalike or zero-width suffixed line can render as a second identical looking approval box; show the one-byte diff location in the dialog | security-reviewer | fixed in T26 |
 | T46-sec-3 | T46 | crates/monitor-core/src/gate/approval.rs Step variants are public so a caller can build MarkerWritten directly; check in the T25 review that only apply is used | security-reviewer | fixed in T25 |
 | T46-sec-4 | T46 | docs/plan/security.md row 45 names crash_after_tick_never_approved but the code tests are never_approved_unless_the_marker_was_written and a_crash_after_the_plan_write_is_plan_changed; align names | security-reviewer | planned in T44 |
@@ -172,7 +172,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T25-sec-2 | T25 | crates/monitor-server/src/adapters/clock.rs Instant stops while a Mac sleeps so a nonce can outlive ten wall minutes; also check a boot-time clock if strict expiry matters | security-reviewer | planned in T60 |
 | T25-sec-3 | T25 | crates/monitor-server/src/http/gate.rs POST /api/gate/dialog does not check Sec-Fetch-Site; add the same check as approve for consistency | security-reviewer | planned in T60 |
 | T26-code-1 | T26 | docs/plan/architecture.md:50 wire kind list lacks gate_state and the gate feed 1 s poll through gate_from_disk; update the doc and record the extra T26 files | code-reviewer | planned in T44 |
-| T26-code-2 | T26 | crates/monitor-core/src/gate/marker.rs:6 derived Deserialize on ApprovalDate bypasses ApprovalDate::new validation; use try_from and test an out-of-range date | code-reviewer | planned in T56 |
+| T26-code-2 | T26 | crates/monitor-core/src/gate/marker.rs:6 derived Deserialize on ApprovalDate bypasses ApprovalDate::new validation; use try_from and test an out-of-range date | code-reviewer | fixed in T56 |
 | T26-code-3 | T26 | crates/monitor-client/src/gate.rs:155 after a successful approval focus returns to the gate button which is then replaced so focus falls to body; focus the status text or defer to T37 | code-reviewer | planned in T37 |
 | T26-sec-1 | T26 | crates/monitor-server/src/app/boot.rs the gate feed closure captures the whole PlanStore including write methods; pass a narrower read-only trait | security-reviewer | planned in T60 |
 | T26-sec-2 | T26 | crates/monitor-client/src/gate.rs a late approval reply from a closed dialog is applied to a newly opened one; tag requests with a dialog generation | security-reviewer | planned in T62 |
@@ -185,7 +185,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T28-code-2 | T28 | crates/monitor-server/tests/browser_s3.rs:372 the post-refusal gate check runs before the push so it passes on stale text; wait for Plan changed first and drop the vacuous check at 379 | code-reviewer | planned in T65 |
 | T28-code-3 | T28 | crates/monitor-server/tests/browser_s3.rs:399 the old-marker case passes immediately because the page already shows Plan changed; move the gate to another state first | code-reviewer | planned in T65 |
 | T28-code-4 | T28 | crates/monitor-server/tests/browser_s3.rs:253 resource-timing counts may miss an in-flight request; settle before counting | code-reviewer | planned in T65 |
-| T28-sec-1 | T28 | crates/monitor-server/src/app/gate_feed.rs gate_from_disk maps a read error on APPROVED to Hidden so snapshot and push disagree; show a distinct error state | security-reviewer | planned in T56 |
+| T28-sec-1 | T28 | crates/monitor-server/src/app/gate_feed.rs gate_from_disk maps a read error on APPROVED to Hidden so snapshot and push disagree; show a distinct error state | security-reviewer | fixed in T56 |
 | T28-sec-2 | T28 | crates/monitor-server/src/app/boot.rs a plan directory created after boot never gets a gate or editor until restart; re-check on a watcher event | security-reviewer | planned in T59 |
 | T28-sec-3 | T28 | crates/monitor-server/tests/common/rig.rs ARMATURE_PROOF_DIR lets a run write screenshots anywhere; keep documented as owner-set only | security-reviewer | planned in T52 |
 | T28-sec-4 | T28 | crates/monitor-server/tests/browser_s3.rs the git hash-object cross-check panics when git is missing; skip with a message | security-reviewer | planned in T52 |
@@ -259,7 +259,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T48-sec-1 | T48 | crates/monitor-core/src/ingest/hook.rs (T43): over 50 hook edits could push transcript edits out of the window; cap per source and add a property test | security-reviewer | open |
 | T48-sec-2 | T48 | crates/monitor-core/src/ingest/hook.rs (T43): set EditSource::Hook server side and test that a body claiming Transcript is refused or overwritten | security-reviewer | open |
 | T48-sec-3 | T48 | crates/monitor-core/src/activity.rs a name flood can keep a returning agent out; let an evicted name come back without using a slot | security-reviewer | open |
-| T48-sec-4 | T48 | crates/monitor-core/src/lane.rs and gate/marker.rs nested types still accept unknown fields | security-reviewer | open |
+| T48-sec-4 | T48 | crates/monitor-core/src/lane.rs and gate/marker.rs nested types still accept unknown fields | security-reviewer | fixed in T56 |
 | T48-sec-5 | T48 | crates/monitor-core/src/event.rs same-name spawn rule is unused in production until something produces agent events | security-reviewer | open |
 | T48-sec-6 | T48 | crates/monitor-core/src/event.rs new source field changes the wire format; safe only because client and server ship together | security-reviewer | open |
 | T54-sec-1 | T54 | crates/monitor-server/src/adapters/progress.rs has no byte-size limit, so parse_progress cost grows with a progress.md that has under 512 good rows | security-reviewer | open |
@@ -269,3 +269,10 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T55-sec-1 | T55 | crates/monitor-core/src/ingest/extract.rs cleaned should fail closed when passes run out, same point as T55-code-1 | security-reviewer | open |
 | T55-sec-2 | T55 | crates/monitor-client could isolate name and path fields so strong right-to-left letters cannot reorder the line | security-reviewer | open |
 | T55-sec-3 | T55 | rescan cost, tool name list and merging of names that differ by invisible characters still need scheduling | security-reviewer | open |
+| T56-code-2 | T56 | crates/monitor-core/src/gate/tick.rs:126 a tab-indented heading or underline inside a list item does not make the section doubtful | code-reviewer | open |
+| T56-code-3 | T56 | crates/monitor-client/src/gate.rs owner asked: a refusal caused by a fence, heading or lone CR should say why instead of saying there is no approval line | developer | open |
+| T56-sec-2 | T56 | crates/monitor-core/src/gate/tick.rs an approval line inside an HTML comment or block still counts as live | security-reviewer | open |
+| T56-sec-3 | T56 | web/dist does not know the Unreadable gate state, so the shipped page keeps the last gate until the rebuild after T62 | security-reviewer | open |
+| T56-sec-4 | T56 | crates/monitor-server/src/app/gate.rs approve does not read the marker again before writing it | security-reviewer | open |
+| T56-sec-5 | T56 | crates/monitor-core/src/gate/tick.rs headings inside list items or blockquotes are not treated as doubtful | security-reviewer | open |
+| T56-sec-6 | T56 | crates/monitor-core/src/gate/tick.rs an indented underline after the approval line turns it into a heading but it is still ticked | security-reviewer | open |
