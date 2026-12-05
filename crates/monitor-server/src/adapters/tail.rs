@@ -4,7 +4,7 @@
 //! Reads are capped at 1 MiB per poll, and a file longer than the replay cap is
 //! entered at its last 8 MiB, cut forward to a line boundary.
 
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -12,6 +12,7 @@ use std::time::Duration;
 use monitor_core::ingest::{FileKey, Ingest, MAX_FILES};
 use monitor_core::{Event, TaskRow};
 
+use crate::adapters::fs_open::open_regular;
 use crate::app::state::StateHandle;
 use crate::ports::{Chunk, TranscriptSource, MAX_POLL_BYTES};
 
@@ -45,12 +46,10 @@ impl FileTail {
     }
 
     /// A regular file only: a symlink, directory or missing path reads as nothing.
-    fn open(&self) -> io::Result<Option<File>> {
-        match fs::symlink_metadata(&self.path) {
-            Ok(m) if m.is_file() => File::open(&self.path).map(Some),
-            Ok(_) => Ok(None),
+    fn open(&self) -> io::Result<Option<(File, Metadata)>> {
+        match open_regular(&self.path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
+            other => other,
         }
     }
 }
@@ -67,10 +66,9 @@ fn file_id(_: &fs::Metadata) -> u64 {
 
 impl TranscriptSource for FileTail {
     fn poll(&mut self) -> io::Result<Chunk> {
-        let Some(mut file) = self.open()? else {
+        let Some((mut file, meta)) = self.open()? else {
             return Ok(Chunk::default());
         };
-        let meta = file.metadata()?;
         let (len, id) = (meta.len(), file_id(&meta));
         let rotated = self.started && (len < self.offset || id != self.id);
         if !self.started || rotated {
@@ -187,6 +185,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::fs_open::testing::{
+        a_swap_never_blocks_or_follows, only_a_regular_file_is_read,
+    };
     use crate::ports::fake::MemSource;
     use monitor_core::Event;
     use std::io::Write;
@@ -351,5 +352,23 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("the line never reached the state");
+    }
+
+    #[test]
+    fn only_a_regular_file_is_tailed_even_while_it_is_swapped() {
+        for swap in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let p = dir.path().join("s.jsonl");
+            let at = p.clone();
+            let read = move || {
+                let got = FileTail::new(at.clone()).poll().unwrap_or_default();
+                String::from_utf8_lossy(&got.bytes).into_owned()
+            };
+            if swap {
+                a_swap_never_blocks_or_follows(&p, "good\n", read);
+            } else {
+                only_a_regular_file_is_read(&p, "good\n", read);
+            }
+        }
     }
 }
