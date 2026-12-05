@@ -6,11 +6,11 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use monitor_core::ingest::{FileKey, MAX_FILES};
 
+use crate::adapters::fs_open::read_capped;
 use crate::adapters::tail::{FileTail, Follower};
 use crate::ports::{SessionFiles, SessionLocator, SubagentFiles};
 
@@ -113,16 +113,7 @@ fn role_name(raw: &str) -> Option<String> {
 /// The `agentType` of a meta file, reduced to a role name. Nothing else is
 /// read, so the description and the spawn prompt never leave the file.
 pub fn read_agent_type(meta: &Path) -> Option<String> {
-    let m = fs::symlink_metadata(meta).ok()?;
-    if !m.is_file() || m.len() > MAX_META_BYTES {
-        return None;
-    }
-    let mut buf = Vec::new();
-    fs::File::open(meta)
-        .ok()?
-        .take(MAX_META_BYTES)
-        .read_to_end(&mut buf)
-        .ok()?;
+    let buf = read_capped(meta, MAX_META_BYTES)?;
     let v: serde_json::Value = serde_json::from_slice(&buf).ok()?;
     role_name(v.get("agentType")?.as_str()?)
 }
@@ -170,6 +161,9 @@ impl Discovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::fs_open::testing::{
+        a_swap_never_blocks_or_follows, only_a_regular_file_is_read,
+    };
     use proptest::prelude::*;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -280,6 +274,24 @@ mod tests {
         assert!(newest(&t).unwrap().subagents.is_empty());
     }
 
+    /// The trust line: the owner's own configuration is followed, the session
+    /// directory below it is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_projects_directory_is_followed_and_a_linked_slug_directory_is_not() {
+        let (real, d) = home();
+        write(&d.join("s1.jsonl"), "");
+        let t = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(real.path().join("projects"), t.path().join("projects"))
+            .unwrap();
+        assert!(newest(&t).is_some());
+        let other = tempfile::tempdir().unwrap();
+        fs::create_dir_all(other.path().join("projects")).unwrap();
+        let name = d.file_name().unwrap();
+        std::os::unix::fs::symlink(&d, other.path().join("projects").join(name)).unwrap();
+        assert_eq!(newest(&other), None);
+    }
+
     #[test]
     fn the_subagent_list_is_capped() {
         let (t, d) = home();
@@ -352,5 +364,21 @@ mod tests {
         disc.sync(&files, &mut f);
         let events = format!("{:?}", f.poll().events);
         assert!(events.contains("developer"), "{events}");
+    }
+
+    #[test]
+    fn only_a_regular_meta_file_is_read_even_while_it_is_swapped() {
+        let body = r#"{"agentType":"good"}"#;
+        for swap in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let p = t.path().join("m.json");
+            let at = p.clone();
+            let read = move || read_agent_type(&at).unwrap_or_default();
+            if swap {
+                a_swap_never_blocks_or_follows(&p, body, read);
+            } else {
+                only_a_regular_file_is_read(&p, body, read);
+            }
+        }
     }
 }

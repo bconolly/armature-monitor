@@ -34,6 +34,20 @@ The project path given to `--project` should be canonicalised first (symlinks re
 
 Contradiction to note: `sessionId` inside a file does not always equal the file stem. In one of three files, 394 of 744 lines carried a different `sessionId` (a continued or forked session carries earlier lines). Never key on `sessionId == file name`; key on the file name.
 
+## Directory trust
+
+Every file the monitor reads (transcripts, `meta.json`, `progress.md`, `plan.md`, the plan store's documents and the approval marker) is opened by one routine, `adapters/fs_open.rs`: the final component is not followed if it is a link, a FIFO cannot block the open, and only a regular file, judged on the open handle, is read. That covers the file itself, not the directories above it.
+
+| Path | Rule |
+|---|---|
+| `claude_home`, `claude_home/projects` | Trusted owner configuration. Links are followed. |
+| `<slug>/`, `<session-id>/`, `subagents/` | A link is refused when the directory is checked, before it is listed. |
+| The project directory | Trusted. It is canonicalised at start. |
+| `docs/`, `docs/plan/` for the read-only plan and progress watchers | Trusted. Links are followed. |
+| `docs/`, `docs/plan/` for the plan store, which writes | A link is refused at start, and a later swap is refused by resolving the directory again. |
+
+Limits: the directory checks are made before use, so a directory swapped for a link afterwards is followed. Only a process running as the owner can do that, and it can already read the target. The plan store also refuses a file with more than one hard link; the other readers do not.
+
 ## Line framing
 
 JSON Lines: one JSON object per `\n`. Timestamps are ISO 8601 UTC with milliseconds and `Z`, for example `2026-01-01T10:00:00.000Z`. Line sizes: p99 about 20 to 46 KB, maximum seen about 240 KB (large tool results and request records). The per-field 16 KiB cap and the line cap in T9 must therefore drop or skip an over-long line without breaking sync on the next `\n`. T9 sets the line cap at 512 KiB (`MAX_LINE_BYTES`): about twice the largest line seen, so no observed edit is dropped, while the buffer stays under half a MiB; a longer line is skipped to its next `\n` and counted. A file can end mid-line while being written, so the tail adapter must only consume complete lines.

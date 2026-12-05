@@ -2,10 +2,10 @@
 //! watcher dependency: two stat calls a few times a second cost nothing.
 
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::adapters::fs_open::read_capped;
 use crate::ports::{PlanSource, PlanText};
 
 /// Per file; the same cap as the progress reader.
@@ -36,24 +36,10 @@ fn stamp(path: &Path) -> Stamp {
 }
 
 /// The file's text, or `None` for a missing file, a link, anything that is not
-/// a regular file, or one over the cap. The file is hostile input: the cap is
-/// enforced again on the open handle, so a file that grows after the check
-/// still cannot exceed it.
-fn read_capped(path: &Path) -> Option<String> {
-    let m = fs::symlink_metadata(path).ok()?;
-    if !m.is_file() || m.len() > MAX_BYTES {
-        return None;
-    }
-    let file = fs::File::open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut buf = Vec::new();
-    file.take(MAX_BYTES + 1).read_to_end(&mut buf).ok()?;
-    if buf.len() as u64 > MAX_BYTES {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&buf).into_owned())
+/// a regular file, or one over the cap. The file is hostile input.
+fn read_text(path: &Path) -> Option<String> {
+    let bytes = read_capped(path, MAX_BYTES)?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 impl PlanSource for FsPlanSource {
@@ -68,8 +54,8 @@ impl PlanSource for FsPlanSource {
 
     fn read(&mut self) -> PlanText {
         PlanText {
-            plan: read_capped(&self.plan),
-            progress: read_capped(&self.progress),
+            plan: read_text(&self.plan),
+            progress: read_text(&self.progress),
         }
     }
 }
@@ -77,6 +63,9 @@ impl PlanSource for FsPlanSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::fs_open::testing::{
+        a_swap_never_blocks_or_follows, only_a_regular_file_is_read,
+    };
 
     fn project() -> tempfile::TempDir {
         let t = tempfile::tempdir().unwrap();
@@ -141,5 +130,20 @@ mod tests {
         fs::write(plan_path(&t), [0xff, 0xfe, b'a']).unwrap();
         let got = FsPlanSource::new(t.path()).read().plan.unwrap();
         assert!(got.ends_with('a'));
+    }
+
+    #[test]
+    fn only_a_regular_plan_file_is_read_even_while_it_is_swapped() {
+        for swap in [false, true] {
+            let t = project();
+            let p = plan_path(&t);
+            let root = t.path().to_path_buf();
+            let read = move || format!("{:?}", FsPlanSource::new(&root).read().plan);
+            if swap {
+                a_swap_never_blocks_or_follows(&p, "good", read);
+            } else {
+                only_a_regular_file_is_read(&p, "good", read);
+            }
+        }
     }
 }

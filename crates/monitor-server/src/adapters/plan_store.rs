@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use monitor_core::gate::{BlobHash, Marker};
 
+use crate::adapters::fs_open::open_regular;
 use crate::ports::{
     is_allowed_doc_name, AuditLine, AuditLog, Doc, PlanStore, StoreError, DOC_NAMES,
 };
@@ -73,18 +74,12 @@ impl FsPlanStore {
         self.lock.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Reads a regular, singly linked file by a handle whose identity matches
-    /// the `symlink_metadata` taken first, so a swap in between is refused.
+    /// Reads a regular, singly linked file, judged on the open handle.
     fn read_file(&self, file: &str) -> Result<Vec<u8>, StoreError> {
         self.check_dir()?;
-        let path = self.dir.join(file);
-        let before = fs::symlink_metadata(&path).map_err(missing_or_io)?;
-        check_file(&before)?;
-        let f = File::open(&path).map_err(io)?;
-        let after = f.metadata().map_err(io)?;
-        if (after.dev(), after.ino()) != (before.dev(), before.ino()) {
-            return Err(StoreError::Unsafe);
-        }
+        let opened = open_regular(&self.dir.join(file)).map_err(missing_or_io)?;
+        let (f, meta) = opened.ok_or(StoreError::Unsafe)?;
+        check_file(&meta)?;
         let mut buf = Vec::new();
         f.take(MAX_DOC_BYTES + 1)
             .read_to_end(&mut buf)
@@ -212,6 +207,9 @@ impl PlanStore for FsPlanStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::fs_open::testing::{
+        a_swap_never_blocks_or_follows, only_a_regular_file_is_read,
+    };
     use crate::ports::{is_allowed_doc_name, AuditLine, DOC_NAMES};
     use monitor_core::gate::ApprovalDate;
     use proptest::prelude::*;
@@ -546,5 +544,22 @@ mod tests {
             .filter(|w| *w)
             .count();
         assert_eq!(wins, 1);
+    }
+
+    #[test]
+    fn only_a_regular_document_is_read_even_while_it_is_swapped() {
+        for swap in [false, true] {
+            let (tmp, store, _c) = setup();
+            let p = tmp.path().join("docs/plan/plan.md");
+            let read = move || match store.read("plan.md") {
+                Ok(doc) => String::from_utf8_lossy(&doc.bytes).into_owned(),
+                Err(e) => format!("{e:?}"),
+            };
+            if swap {
+                a_swap_never_blocks_or_follows(&p, "good", read);
+            } else {
+                only_a_regular_file_is_read(&p, "good", read);
+            }
+        }
     }
 }
