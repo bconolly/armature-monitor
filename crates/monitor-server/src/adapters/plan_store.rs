@@ -5,9 +5,9 @@
 //! serialises this process's writes; an agent's own edit can still land between
 //! the re-read and the rename, a residual window of microseconds.
 
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, File, Metadata, OpenOptions, Permissions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -29,7 +29,19 @@ pub struct FsPlanStore {
     lock: Mutex<()>,
     audit: Arc<dyn AuditLog>,
     seq: AtomicU64,
+    #[cfg(test)]
+    hook: Mutex<Option<Hook>>,
 }
+
+/// Places in a write where a test can change the disk under the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Point {
+    /// The current document is read and about to be replaced.
+    AfterCompare,
+}
+
+#[cfg(test)]
+type Hook = Box<dyn FnMut(Point) + Send>;
 
 fn io(e: std::io::Error) -> StoreError {
     StoreError::Io(e.kind())
@@ -57,6 +69,8 @@ impl FsPlanStore {
             lock: Mutex::new(()),
             audit,
             seq: AtomicU64::new(0),
+            #[cfg(test)]
+            hook: Mutex::default(),
         })
     }
 
@@ -70,12 +84,22 @@ impl FsPlanStore {
         }
     }
 
+    #[cfg(test)]
+    fn at(&self, point: Point) {
+        if let Some(hook) = self.hook.lock().unwrap().as_mut() {
+            hook(point);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn at(&self, _: Point) {}
+
     fn guard(&self) -> std::sync::MutexGuard<'_, ()> {
         self.lock.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Reads a regular, singly linked file, judged on the open handle.
-    fn read_file(&self, file: &str) -> Result<Vec<u8>, StoreError> {
+    fn read_file(&self, file: &str) -> Result<(Vec<u8>, Metadata), StoreError> {
         self.check_dir()?;
         let opened = open_regular(&self.dir.join(file)).map_err(missing_or_io)?;
         let (f, meta) = opened.ok_or(StoreError::Unsafe)?;
@@ -87,23 +111,29 @@ impl FsPlanStore {
         if buf.len() as u64 > MAX_DOC_BYTES {
             return Err(StoreError::TooLarge);
         }
-        Ok(buf)
+        Ok((buf, meta))
     }
 
     /// Temp file in the same directory, `sync_all`, rename, directory sync.
-    /// `mode` is the existing file's permission bits, if any.
-    fn replace(&self, file: &str, bytes: &[u8], mode: Option<u32>) -> Result<(), StoreError> {
+    /// `keep` is the existing file's permission bits, if any.
+    fn replace(&self, file: &str, bytes: &[u8], keep: Option<u32>) -> Result<(), StoreError> {
         let n = self.seq.fetch_add(1, Ordering::Relaxed);
         let tmp = self
             .dir
             .join(format!(".{file}.{}.{n}.tmp", std::process::id()));
         let mut opts = OpenOptions::new();
+        // An existing file's temp copy stays owner-only until its content is in.
         opts.write(true)
             .create_new(true)
-            .mode(mode.unwrap_or(0o644));
+            .mode(if keep.is_some() { 0o600 } else { 0o644 });
         let mut f = opts.open(&tmp).map_err(io)?;
         let done = f
             .write_all(bytes)
+            // The open mode is masked by the umask, so the kept bits are set on the handle.
+            .and_then(|()| match keep {
+                Some(mode) => f.set_permissions(Permissions::from_mode(mode)),
+                None => Ok(()),
+            })
             .and_then(|()| f.sync_all())
             .and_then(|()| fs::rename(&tmp, self.dir.join(file)));
         if let Err(e) = done {
@@ -148,7 +178,7 @@ impl PlanStore for FsPlanStore {
         if !is_allowed_doc_name(name) {
             return Err(StoreError::NameNotAllowed);
         }
-        let bytes = self.read_file(name)?;
+        let (bytes, _) = self.read_file(name)?;
         let hash = BlobHash::of_blob(&bytes);
         Ok(Doc { bytes, hash })
     }
@@ -166,15 +196,13 @@ impl PlanStore for FsPlanStore {
             return Err(StoreError::TooLarge);
         }
         let _g = self.guard();
-        let current = BlobHash::of_blob(&self.read_file(name)?);
+        let (old, meta) = self.read_file(name)?;
+        let current = BlobHash::of_blob(&old);
         if &current != base {
             return Err(StoreError::Conflict { current });
         }
-        let mode = fs::symlink_metadata(self.dir.join(name))
-            .map_err(io)?
-            .mode()
-            & 0o777;
-        self.replace(name, bytes, Some(mode))?;
+        self.at(Point::AfterCompare);
+        self.replace(name, bytes, Some(meta.mode() & 0o777))?;
         let new = BlobHash::of_blob(bytes);
         self.audit.record(AuditLine(format!(
             "plan-write {name} {}->{}",
@@ -186,7 +214,7 @@ impl PlanStore for FsPlanStore {
 
     fn read_marker(&self) -> Result<Option<Vec<u8>>, StoreError> {
         match self.read_file(MARKER_NAME) {
-            Ok(b) => Ok(Some(b)),
+            Ok((b, _)) => Ok(Some(b)),
             Err(StoreError::Missing) => Ok(None),
             Err(e) => Err(e),
         }
@@ -195,12 +223,15 @@ impl PlanStore for FsPlanStore {
     fn write_marker(&self, marker: &Marker) -> Result<(), StoreError> {
         let _g = self.guard();
         self.check_dir()?;
-        match fs::symlink_metadata(self.dir.join(MARKER_NAME)) {
-            Ok(m) => check_file(&m)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        let keep = match fs::symlink_metadata(self.dir.join(MARKER_NAME)) {
+            Ok(m) => {
+                check_file(&m)?;
+                Some(m.mode() & 0o777)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(io(e)),
-        }
-        self.replace(MARKER_NAME, marker.format().as_bytes(), None)
+        };
+        self.replace(MARKER_NAME, marker.format().as_bytes(), keep)
     }
 }
 
@@ -472,7 +503,6 @@ mod tests {
 
     #[test]
     fn write_preserves_file_mode() {
-        use std::os::unix::fs::PermissionsExt;
         let (tmp, store, _c) = setup();
         put(&tmp, "plan.md", b"one");
         let p = tmp.path().join("docs/plan/plan.md");
@@ -484,6 +514,75 @@ mod tests {
             fs::metadata(&p).unwrap().permissions().mode() & 0o777,
             0o640
         );
+    }
+
+    fn mode_of(p: &Path) -> u32 {
+        fs::symlink_metadata(p).unwrap().mode() & 0o7777
+    }
+
+    fn chmod(p: &Path, mode: u32) {
+        fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    proptest! {
+        // Owner-read is always set, since a document that cannot be read cannot be compared.
+        #[test]
+        fn a_write_keeps_the_mode_of_the_document_and_the_marker(
+            doc in 0u32..0o1000, mark in 0u32..0o1000
+        ) {
+            let (doc, mark) = (doc | 0o400, mark | 0o400);
+            let (tmp, store, _c) = setup();
+            let (plan, approved) = (
+                tmp.path().join("docs/plan/plan.md"),
+                tmp.path().join("docs/plan/APPROVED"),
+            );
+            put(&tmp, "plan.md", b"one");
+            put(&tmp, "APPROVED", b"old");
+            chmod(&plan, doc);
+            chmod(&approved, mark);
+            store.compare_and_write("plan.md", b"two", &BlobHash::of_blob(b"one")).unwrap();
+            store.write_marker(&marker(&BlobHash::of_blob(b"two"))).unwrap();
+            prop_assert_eq!(mode_of(&plan), doc);
+            prop_assert_eq!(mode_of(&approved), mark);
+        }
+    }
+
+    #[test]
+    fn group_write_survives_and_an_owner_only_marker_stays_owner_only() {
+        let (tmp, store, _c) = setup();
+        let (plan, approved) = (
+            tmp.path().join("docs/plan/plan.md"),
+            tmp.path().join("docs/plan/APPROVED"),
+        );
+        put(&tmp, "plan.md", b"one");
+        put(&tmp, "APPROVED", b"old");
+        chmod(&plan, 0o664);
+        chmod(&approved, 0o400);
+        store
+            .compare_and_write("plan.md", b"two", &BlobHash::of_blob(b"one"))
+            .unwrap();
+        store
+            .write_marker(&marker(&BlobHash::of_blob(b"two")))
+            .unwrap();
+        assert_eq!((mode_of(&plan), mode_of(&approved)), (0o664, 0o400));
+    }
+
+    #[test]
+    fn the_mode_comes_from_the_file_that_was_compared_not_from_the_path() {
+        let (tmp, store, _c) = setup();
+        let plan = tmp.path().join("docs/plan/plan.md");
+        put(&tmp, "plan.md", b"one");
+        chmod(&plan, 0o600);
+        let (swapped, other) = (plan.clone(), tmp.path().join("other"));
+        *store.hook.lock().unwrap() = Some(Box::new(move |_| {
+            fs::write(&other, b"one").unwrap();
+            chmod(&other, 0o777);
+            fs::rename(&other, &swapped).unwrap();
+        }));
+        store
+            .compare_and_write("plan.md", b"two", &BlobHash::of_blob(b"one"))
+            .unwrap();
+        assert_eq!(mode_of(&plan), 0o600);
     }
 
     #[test]
