@@ -249,6 +249,47 @@ async fn code_panel_shows_tabs_chip_signs_and_readable_colour() {
 }
 
 #[tokio::test]
+async fn a_new_file_draws_only_added_rows_and_keeps_lifetimes_as_code() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with(60, &[]);
+    let mut page = browser.open(&rig.launch_url()).await;
+    page.wait_for_text("Connected").await;
+    rig.append_text("writing");
+    page.wait_for_text("developer").await;
+    let new = "fn f<'a>(x: &'a str) -> &'a str { x }\nlet raw = r#\"x\"#; // note\nlet c = 'y';\n";
+    rig.append_edit_by(common::rig::DEV_ID, "src/new.rs", "", new);
+    page.wait_for_text("src/new.rs").await;
+
+    // Three lines and a trailing newline: three added rows, nothing removed.
+    let rows = page
+        .eval(
+            "[...document.querySelectorAll('#code .ln')].map(l => l.querySelector('s').innerText)",
+        )
+        .await;
+    assert_eq!(rows, json!(["+", "+", "+"]), "{rows}");
+    let strings = page
+        .eval("[...document.querySelectorAll('#code .tok-string')].map(s => s.textContent)")
+        .await;
+    assert_eq!(strings, json!(["\"x\"", "'y'"]), "{strings}");
+    let comments = page
+        .eval("[...document.querySelectorAll('#code .tok-comment')].map(s => s.textContent)")
+        .await;
+    assert_eq!(comments, json!(["// note"]), "{comments}");
+    if let Some(out) = std::env::var_os("ARMATURE_PROOF_DIR").map(std::path::PathBuf::from) {
+        std::fs::create_dir_all(&out).unwrap();
+        page.eval("document.querySelector('#code').scrollIntoView()")
+            .await;
+        // The typing-in animation clips new rows until it ends.
+        page.wait_for_js(
+            "document.querySelector('#code').getAnimations({subtree: true}).every(a => a.playState === 'finished')",
+        )
+        .await;
+        page.screenshot(&out.join("t51-code-panel.png")).await;
+    }
+    assert_no_console_errors(&mut page).await;
+}
+
+#[tokio::test]
 async fn tasks_and_code_together_with_two_agents_leave_proof() {
     let browser = chrome_or_skip!();
     let rig = Rig::start_with(60, &[(SECOND_ID, "architect")]);
