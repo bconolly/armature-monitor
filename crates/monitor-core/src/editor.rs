@@ -5,7 +5,7 @@
 //! ways: the owner types (`Edit`), or a load the owner asked for with Open or Reload succeeds.
 //! Everything else (a push from the socket, a failed save, a conflict) leaves it alone.
 
-use crate::diff::{diff_lines, DiffLine};
+use crate::diff::{diff, Diff, DiffLine};
 
 /// The five documents the editor may open, the same list the server allows.
 pub const DOCS: [&str; 5] = [
@@ -136,6 +136,8 @@ impl Default for Editor {
 }
 
 const CONFLICT: &str = "The file changed on disk. Your text is kept below. Use Reload from disk to read the new version; Save stays disabled until then.";
+const CUT_DIFF: &str =
+    "The changes are too long and are not shown in full. Check the whole text before you save.";
 
 impl Editor {
     pub fn state(&self) -> State {
@@ -302,9 +304,12 @@ impl Editor {
     }
 
     pub fn view(&self) -> View {
-        let diff = match (&self.doc, self.state) {
-            (Some(d), State::Reviewed | State::Saving) => diff_lines(&d.disk, &self.text),
-            _ => Vec::new(),
+        let Diff {
+            lines: diff,
+            omitted,
+        } = match (&self.doc, self.state) {
+            (Some(d), State::Reviewed | State::Saving) => diff(&d.disk, &self.text),
+            _ => Diff::default(),
         };
         View {
             docs: self.docs.clone(),
@@ -315,7 +320,9 @@ impl Editor {
             notice: if self.state == State::Conflict {
                 Some(CONFLICT)
             } else {
-                self.notice
+                // A failed save's notice comes first; otherwise the owner is
+                // told that rows are missing from what they are reviewing.
+                self.notice.or((omitted > 0).then_some(CUT_DIFF))
             },
             can_pick: self.pending.is_none() && self.state == State::Clean,
             can_edit: self.can_edit(),

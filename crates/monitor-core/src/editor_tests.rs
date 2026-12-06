@@ -294,3 +294,14 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_review_diff_cut_short_says_so() {
+    let mut e = open();
+    e.step(Event::Edit("y\n".repeat(crate::diff::MAX_ROWS_OUT + 1)));
+    e.step(Event::Review);
+    let v = e.view();
+    assert_eq!(v.diff.len(), crate::diff::MAX_ROWS_OUT);
+    assert!(v.notice.expect("a notice").contains("not shown in full"));
+    assert_eq!(reviewed().view().notice, None, "a whole diff needs none");
+}

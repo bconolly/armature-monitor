@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 94e509c01885863038f0917c9fc93dcc090ee2392c17b0be5605aefd25a3d53e # shrinks to old = "", new = "a"
+cc 307a3a6e3b8531cbf9c1606daa941199b41314debce66e15cb36ce463a7ceb06 # shrinks to extra = 1, other = ""

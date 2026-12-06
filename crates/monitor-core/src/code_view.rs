@@ -6,7 +6,7 @@
 //! lines shown here are clipped again before they are highlighted, so the
 //! highlighter never sees more than the diff caps allow.
 
-use crate::diff::{diff_lines, DiffKind, DiffLine, MAX_LINE_LEN};
+use crate::diff::{diff, Diff, DiffKind, MAX_LINE_LEN};
 use crate::highlight::{highlight_line, Span};
 use crate::{Activity, Edit, Snapshot};
 
@@ -133,34 +133,9 @@ fn clip(s: &str) -> &str {
     &s[..end]
 }
 
-/// Every line of `text` as `kind`; an empty text has none.
-fn one_sided(text: &str, kind: DiffKind) -> Vec<DiffLine> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-    text.split('\n')
-        .zip(1..)
-        .map(|(line, no)| DiffLine {
-            kind,
-            text: line.to_owned(),
-            old_no: (kind == DiffKind::Removed).then_some(no),
-            new_no: (kind == DiffKind::Added).then_some(no),
-        })
-        .collect()
-}
-
 fn rows(edit: &Edit) -> (Vec<Row>, usize) {
-    let (old, new) = (edit.old.as_str(), edit.new.as_str());
-    // An empty side is "no lines", not one empty line, so it is never diffed:
-    // the diff would pair it with a blank line on the other side.
-    let lines = if old.is_empty() {
-        one_sided(new, DiffKind::Added)
-    } else if new.is_empty() {
-        one_sided(old, DiffKind::Removed)
-    } else {
-        diff_lines(old, new)
-    };
-    let more = lines.len().saturating_sub(MAX_ROWS);
+    let Diff { lines, omitted } = diff(edit.old.as_str(), edit.new.as_str());
+    let more = omitted.saturating_add(lines.len().saturating_sub(MAX_ROWS));
     let rows = lines
         .into_iter()
         .take(MAX_ROWS)
@@ -305,7 +280,7 @@ mod tests {
 
     #[test]
     fn an_empty_side_never_pairs_with_a_blank_line() {
-        assert_eq!(signs_of("a\n", ""), ["-", "-"]);
+        assert_eq!(signs_of("a\n", ""), ["-"]);
         assert_eq!(signs_of("", "\nx"), ["+", "+"]);
     }
 
@@ -329,6 +304,17 @@ mod tests {
         let long = "é".repeat(MAX_LINE_LEN);
         s.apply(&edit(2, "b.rs", None, "", &long));
         assert!(text(&build(&s).rows[0]).len() <= MAX_LINE_LEN);
+    }
+
+    #[test]
+    fn rows_left_out_by_the_diff_are_still_counted() {
+        let mut s = Snapshot::default();
+        let body = "y\n".repeat(crate::diff::MAX_ROWS_OUT + 9);
+        s.apply(&edit(1, "a.rs", None, "", &body));
+        let held = s.recent_edits[0].new.as_str().lines().count();
+        assert!(held > crate::diff::MAX_ROWS_OUT, "{held}");
+        let v = build(&s);
+        assert_eq!((v.rows.len(), v.more), (MAX_ROWS, held - MAX_ROWS));
     }
 
     #[test]
@@ -433,6 +419,13 @@ mod tests {
         }
 
         #[test]
+        fn an_empty_old_text_gives_only_added_rows(new in "[a \n]{0,40}") {
+            let mut s = Snapshot::default();
+            s.apply(&edit(1, "a.rs", None, "", &new));
+            prop_assert!(build(&s).rows.iter().all(|r| r.kind == DiffKind::Added));
+        }
+
+        #[test]
         fn rows_rebuild_both_sides_with_blank_lines(old in "[a\n]{0,12}", new in "[a\n]{0,12}") {
             let mut s = Snapshot::default();
             s.apply(&edit(1, "a.rs", None, &old, &new));
@@ -440,8 +433,12 @@ mod tests {
             for (skip, side) in [(DiffKind::Added, &old), (DiffKind::Removed, &new)] {
                 let shown: Vec<String> =
                     rows.iter().filter(|r| r.kind != skip).map(text).collect();
-                let want: Vec<&str> =
-                    if side.is_empty() { vec![] } else { side.split('\n').collect() };
+                // A trailing newline both texts share (or the only text has) is no row.
+                let ends_alike = |s: &str| s.is_empty() || s.ends_with('\n');
+                let mut want: Vec<&str> = side.split('\n').collect();
+                if side.is_empty() || (ends_alike(&old) && ends_alike(&new)) {
+                    want.pop();
+                }
                 prop_assert_eq!(shown, want);
             }
         }
