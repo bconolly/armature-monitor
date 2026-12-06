@@ -24,34 +24,90 @@ fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Byte length of the string literal opening at `rest`, or `None` when a
-/// single quote has no partner (a Rust lifetime, say).
-fn string_len(rest: &str) -> Option<usize> {
+/// Byte length of the `"` or backtick string opening at `rest`; one with no
+/// partner runs to the end of the line.
+fn string_len(rest: &str, steps: &mut usize) -> usize {
     let mut chars = rest.char_indices();
-    let (_, quote) = chars.next()?;
+    let quote = chars.next().map(|(_, c)| c);
     while let Some((i, c)) = chars.next() {
+        *steps += 1;
         if c == '\\' {
             chars.next();
-        } else if c == quote {
-            return Some(i + c.len_utf8());
+        } else if Some(c) == quote {
+            return i + c.len_utf8();
         }
     }
-    (quote != '\'').then_some(rest.len())
+    rest.len()
 }
 
-fn is_comment_start(rest: &str) -> bool {
+/// Positions of the single quotes no backslash escapes, found in one pass.
+fn unescaped_quotes(line: &str, steps: &mut usize) -> Vec<usize> {
+    let mut escaped = false;
+    let mut found = Vec::new();
+    for (i, b) in line.bytes().enumerate() {
+        *steps += 1;
+        if b == b'\'' && !escaped {
+            found.push(i);
+        }
+        escaped = b == b'\\' && !escaped;
+    }
+    found
+}
+
+/// Byte length of the single-quoted literal opening at `at`, or `None` for a
+/// lone quote or a Rust lifetime. `quotes` only moves forward, so a line is
+/// never scanned again for each of its quotes.
+fn single_quoted_len(
+    line: &str,
+    at: usize,
+    quotes: &mut &[usize],
+    steps: &mut usize,
+) -> Option<usize> {
+    while quotes.first().is_some_and(|&q| q <= at) {
+        *steps += 1;
+        *quotes = &quotes[1..];
+    }
+    let end = quotes.first()? + 1;
+    // No literal is followed straight by a name: this partner opens the next
+    // lifetime, as in `<'a>(x: &'a str)`.
+    if line[end..].starts_with(is_ident_char) {
+        return None;
+    }
+    // After `<` or `&` a name with no quote right behind it is a lifetime.
+    let head = &line[..at];
+    let mut inner = line[at + 1..].chars();
+    let named = inner.next().is_some_and(is_ident_start) && inner.next() != Some('\'');
+    let borrow = head.ends_with('&') && !head.ends_with("&&");
+    (!(named && (borrow || head.ends_with('<')))).then_some(end - at)
+}
+
+/// `#` opens a comment only at the line start or after whitespace, so raw
+/// strings (`r#"x"#`) and private fields (`this.#x`) stay code.
+fn is_comment_start(head: &str, rest: &str) -> bool {
     rest.starts_with("//")
-        || (rest.starts_with('#') && !rest.starts_with("#[") && !rest.starts_with("#!"))
+        || (rest.starts_with('#')
+            && !rest.starts_with("#[")
+            && !rest.starts_with("#!")
+            && head.chars().next_back().is_none_or(char::is_whitespace))
 }
 
-/// Kind and byte length of the token at the start of non-empty `rest`.
-fn next_token(rest: &str) -> (TokenKind, usize) {
+/// Kind and byte length of the token starting at `at`, inside the line.
+fn next_token(
+    line: &str,
+    at: usize,
+    quotes: &mut &[usize],
+    steps: &mut usize,
+) -> (TokenKind, usize) {
+    let (head, rest) = line.split_at(at);
     let c = rest.chars().next().unwrap_or(' ');
-    if is_comment_start(rest) {
+    if is_comment_start(head, rest) {
         return (TokenKind::Comment, rest.len());
     }
-    if matches!(c, '"' | '\'' | '`') {
-        if let Some(n) = string_len(rest) {
+    if matches!(c, '"' | '`') {
+        return (TokenKind::String, string_len(rest, steps));
+    }
+    if c == '\'' {
+        if let Some(n) = single_quoted_len(line, at, quotes, steps) {
             return (TokenKind::String, n);
         }
     }
@@ -80,11 +136,19 @@ fn next_token(rest: &str) -> (TokenKind, usize) {
 
 /// Split one line into kind-tagged spans. Never panics.
 pub fn highlight_line(line: &str) -> Vec<Span> {
+    tokenise(line, &mut 0)
+}
+
+/// [`highlight_line`], adding to `steps` the characters it looks at.
+fn tokenise(line: &str, steps: &mut usize) -> Vec<Span> {
+    let found = unescaped_quotes(line, steps);
+    let mut quotes = found.as_slice();
     let mut spans: Vec<Span> = Vec::new();
-    let mut rest = line;
-    while !rest.is_empty() {
-        let (kind, n) = next_token(rest);
-        let (text, tail) = rest.split_at(n);
+    let mut at = 0;
+    while at < line.len() {
+        let (kind, n) = next_token(line, at, &mut quotes, steps);
+        let text = &line[at..at + n];
+        *steps += n;
         match spans.last_mut() {
             Some(last) if last.kind == kind => last.text.push_str(text),
             _ => spans.push(Span {
@@ -92,7 +156,7 @@ pub fn highlight_line(line: &str) -> Vec<Span> {
                 text: text.to_string(),
             }),
         }
-        rest = tail;
+        at += n;
     }
     spans
 }
@@ -168,6 +232,77 @@ mod tests {
     }
 
     #[test]
+    fn a_lifetime_pair_is_not_a_string() {
+        for line in [
+            "fn f<'a>(x: &'a str) {}",
+            "impl<'de> Visitor<'de> for V<'de>",
+            "struct S<'a, 'b>(&'a u8, &'b u8);",
+            "fn g(x: Foo<'_>) -> Bar<'_> {",
+            "where T: 'static + Into<&'static str>",
+        ] {
+            assert!(
+                kinds(line).iter().all(|(k, _)| *k != TokenKind::String),
+                "{line}: {:?}",
+                kinds(line)
+            );
+        }
+    }
+
+    #[test]
+    fn single_quoted_literals_are_still_strings() {
+        for (line, want) in [
+            ("c == 'x';", "'x'"),
+            ("c == '\\'';", "'\\''"),
+            ("c == '\\u{1F600}';", "'\\u{1F600}'"),
+            ("x = 'two words'", "'two words'"),
+            ("import a from './a';", "'./a'"),
+            ("fn f<'a>(c: char) { c == 'x' }", "'x'"),
+            ("m = {'k': b'v'}", "'k'"),
+        ] {
+            assert!(
+                kinds(line).contains(&t(TokenKind::String, want)),
+                "{line}: {:?}",
+                kinds(line)
+            );
+        }
+    }
+
+    #[test]
+    fn a_hash_starts_a_comment_only_at_line_start_or_after_whitespace() {
+        for line in [r##"let s = r#"x"#;"##, "return this.#x;", "url = a/b#frag"] {
+            assert!(
+                kinds(line).iter().all(|(k, _)| *k != Comment),
+                "{line}: {:?}",
+                kinds(line)
+            );
+        }
+        assert_eq!(kinds("x # y")[1], t(Comment, "# y"));
+        assert_eq!(kinds("\t# y")[1], t(Comment, "# y"));
+    }
+
+    /// Steps allowed per byte of the line.
+    const STEPS_PER_BYTE: usize = 8;
+
+    fn assert_linear(line: &str) {
+        let mut steps = 0;
+        tokenise(line, &mut steps);
+        assert!(
+            steps <= STEPS_PER_BYTE * line.len(),
+            "{steps} steps for {} bytes",
+            line.len()
+        );
+    }
+
+    #[test]
+    fn unpaired_quotes_do_not_rescan_the_line() {
+        assert_linear(&"\\'".repeat(4000));
+        assert_linear(&format!("'{}", "\\'".repeat(4000)));
+        assert_linear(&"'a ".repeat(4000));
+        assert_linear(&"<'a>(".repeat(4000));
+        assert_linear(&format!("{}'a", " ".repeat(8000)).repeat(2));
+    }
+
+    #[test]
     fn line_comment_runs_to_end() {
         assert_eq!(
             kinds("x // let \"y\""),
@@ -192,6 +327,26 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn quote_lines_take_linear_steps(
+            // Runs of one part, so long stretches of escaped or unpaired
+            // quotes come up.
+            runs in prop::collection::vec(
+                (
+                    prop::sample::select(vec!["'", "\\'", "\\", "a", " ", "<", "'a", "\"", "#", "é"]),
+                    1usize..300,
+                ),
+                0..8,
+            )
+        ) {
+            let line: Str = runs.iter().map(|(part, n)| part.repeat(*n)).collect();
+            let mut steps = 0;
+            let spans = tokenise(&line, &mut steps);
+            prop_assert!(steps <= STEPS_PER_BYTE * line.len(), "{} for {}", steps, line.len());
+            let joined: Str = spans.iter().map(|s| s.text.as_str()).collect();
+            prop_assert_eq!(joined, line);
+        }
+
         #[test]
         fn spans_concatenate_to_the_line(line in "\\PC{0,200}") {
             let joined: Str = highlight_line(&line).iter().map(|s| s.text.as_str()).collect();
