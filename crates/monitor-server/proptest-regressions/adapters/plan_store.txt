@@ -5,3 +5,5 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc d643de43aa29e353b02a33c436ed592f482cfd18c5b31a1b6fe9bb478542482b # shrinks to ops = [(0, [], 0, false)]
+cc b217f4ce7c3ca7a7ee9aad905b22cfb4ab594c90a0400919ba94353859b20f6a # shrinks to (name, ok) = (".plan.md.1.0.tmp", true), junk = ""
+cc d1dfc245fa9e926ff95f106ead85ef1d2a3a636aee61cc3248171acdceef5861 # shrinks to entries = {(".plan.md.1.0.tmp", true): File}

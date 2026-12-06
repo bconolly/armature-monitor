@@ -79,14 +79,37 @@ impl FsPlanStore {
         if !dir.starts_with(&project) {
             return Err(StoreError::Unsafe);
         }
-        Ok(Self {
+        let store = Self {
             dir,
             lock: Mutex::new(()),
             audit,
             seq: AtomicU64::new(0),
             #[cfg(test)]
             hook: Mutex::default(),
-        })
+        };
+        store.sweep();
+        Ok(store)
+    }
+
+    /// Removes the temp files a crashed write left behind. Only a plain, singly
+    /// linked file with one of this store's temp names goes; a failure leaves it
+    /// for the next start. Another monitor writing this project at this moment
+    /// would lose its temp file, and that write would fail without changing the
+    /// document.
+    fn sweep(&self) {
+        let (Ok(pin), Ok(entries)) = (self.pin_dir(), fs::read_dir(&self.dir)) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_name().to_str().is_some_and(is_temp_name) {
+                continue;
+            }
+            let path = self.dir.join(entry.file_name());
+            let plain = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.nlink() == 1);
+            if plain && self.still_pinned(&pin).is_ok() {
+                let _ = fs::remove_file(&path);
+            }
+        }
     }
 
     /// The directory must still resolve to itself: a swap for a link after
@@ -155,9 +178,7 @@ impl FsPlanStore {
         keep: Option<u32>,
     ) -> Result<(), StoreError> {
         let n = self.seq.fetch_add(1, Ordering::Relaxed);
-        let tmp = self
-            .dir
-            .join(format!(".{file}.{}.{n}.tmp", std::process::id()));
+        let tmp = self.dir.join(temp_name(file, std::process::id(), n));
         self.still_pinned(pin)?;
         // An existing file's temp copy stays owner-only until its content is in.
         let mut f = OpenOptions::new()
@@ -206,6 +227,27 @@ fn remove_if_ours(tmp: &Path, f: &File) {
     if ours {
         let _ = fs::remove_file(tmp);
     }
+}
+
+fn temp_name(file: &str, pid: u32, n: u64) -> String {
+    format!(".{file}.{pid}.{n}.tmp")
+}
+
+/// Exactly the names `temp_name` gives for a file this store writes.
+fn is_temp_name(name: &str) -> bool {
+    let mut parts = name.rsplitn(4, '.');
+    let (Some("tmp"), Some(n), Some(pid), Some(head)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let (Some(file), Ok(pid), Ok(n)) = (head.strip_prefix('.'), pid.parse(), n.parse()) else {
+        return false;
+    };
+    // Rebuilding the name rejects signs and leading zeros, which `parse` allows.
+    (DOC_NAMES.contains(&file) || file == MARKER_NAME)
+        && pid != 0
+        && temp_name(file, pid, n) == name
 }
 
 fn missing_or_io(e: std::io::Error) -> StoreError {
@@ -305,12 +347,12 @@ impl PlanStore for FsPlanStore {
 mod tests {
     use super::*;
     use crate::adapters::fs_open::testing::{
-        a_swap_never_blocks_or_follows, only_a_regular_file_is_read,
+        a_swap_never_blocks_or_follows, mkfifo, only_a_regular_file_is_read,
     };
     use crate::ports::{is_allowed_doc_name, AuditLine, DOC_NAMES};
     use monitor_core::gate::ApprovalDate;
     use proptest::prelude::*;
-    use std::collections::HashMap;
+    use std::collections::{BTreeSet, HashMap};
     use std::fs;
     use std::sync::atomic::AtomicBool;
 
@@ -408,6 +450,181 @@ mod tests {
                 fs::remove_dir_all(&self.plan).unwrap();
             }
             fs::rename(&self.held, &self.plan).unwrap();
+        }
+    }
+
+    type Part = (String, bool);
+
+    fn part(
+        good: &'static [&'static str],
+        bad: &'static [&'static str],
+    ) -> impl Strategy<Value = Part> {
+        prop_oneof![
+            3 => proptest::sample::select(good).prop_map(|s| (s.to_string(), true)),
+            1 => proptest::sample::select(bad).prop_map(|s| (s.to_string(), false)),
+        ]
+    }
+
+    /// A name built from parts, each known to be one the store writes or not.
+    fn temp_like() -> impl Strategy<Value = Part> {
+        let file = part(
+            &[
+                "plan.md",
+                "intent.md",
+                "ux.md",
+                "architecture.md",
+                "security.md",
+                "APPROVED",
+            ],
+            &[
+                "",
+                "notes.md",
+                "PLAN.md",
+                "approved",
+                "plan",
+                "plan.md.bak",
+                "plan.md.1",
+                "APPROVED.md",
+            ],
+        );
+        let pid = part(
+            &["1", "42", "99999", "4294967295"],
+            &[
+                "",
+                "0",
+                "007",
+                "+1",
+                "-1",
+                "1a",
+                " 1",
+                "\u{ff14}",
+                "4294967296",
+            ],
+        );
+        let seq = part(
+            &["0", "7", "120", "18446744073709551615"],
+            &[
+                "",
+                "00",
+                "01",
+                "+0",
+                "-1",
+                "x",
+                "1 ",
+                "18446744073709551616",
+            ],
+        );
+        let lead = part(&["."], &["", "..", "~", " .", "x."]);
+        let tail = part(
+            &[".tmp"],
+            &["", ".TMP", ".tmp~", ".tmp.bak", ".temp", ".tmp ", "tmp"],
+        );
+        (lead, file, pid, seq, tail).prop_map(|(l, f, p, n, t)| {
+            let ok = l.1 && f.1 && p.1 && n.1 && t.1;
+            (format!("{}{}.{}.{}{}", l.0, f.0, p.0, n.0, t.0), ok)
+        })
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        File,
+        Link,
+        Dir,
+        HardLinked,
+        Fifo,
+    }
+
+    fn kinds() -> impl Strategy<Value = Kind> {
+        prop_oneof![
+            4 => Just(Kind::File),
+            1 => Just(Kind::Link),
+            1 => Just(Kind::Dir),
+            1 => Just(Kind::HardLinked),
+            1 => Just(Kind::Fifo),
+        ]
+    }
+
+    /// Creates `path` as `kind`; a link's target and a second hard link live
+    /// outside `docs/plan`, in `tmp`, under a name made unique by `i`.
+    fn make(tmp: &Path, i: usize, path: &Path, kind: Kind) {
+        let outside = tmp.join(format!("outside-{i}"));
+        match kind {
+            Kind::File => fs::write(path, b"mine").unwrap(),
+            Kind::Link => {
+                fs::write(&outside, b"target").unwrap();
+                std::os::unix::fs::symlink(&outside, path).unwrap();
+            }
+            Kind::Dir => fs::create_dir(path).unwrap(),
+            Kind::HardLinked => {
+                fs::write(path, b"mine").unwrap();
+                fs::hard_link(path, &outside).unwrap();
+            }
+            Kind::Fifo => mkfifo(path),
+        }
+    }
+
+    fn names_in(dir: &Path) -> BTreeSet<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    fn restart(tmp: &tempfile::TempDir) {
+        FsPlanStore::new(tmp.path(), Arc::new(Capture::default())).unwrap();
+    }
+
+    proptest! {
+        #[test]
+        fn the_sweep_predicate_accepts_only_the_stores_temp_names(
+            (name, ok) in temp_like(), junk in "\\PC{0,40}"
+        ) {
+            prop_assert_eq!(is_temp_name(&name), ok, "{}", name);
+            // Arbitrary text only has to be judged without a panic.
+            let _ = is_temp_name(&junk);
+        }
+
+        #[test]
+        fn every_name_the_store_makes_is_swept_and_one_edit_to_it_is_not_a_document(
+            i in 0usize..6, pid in 1u32.., n in any::<u64>(), at in any::<prop::sample::Index>()
+        ) {
+            let file = *DOC_NAMES.get(i).unwrap_or(&"APPROVED");
+            let name = temp_name(file, pid, n);
+            prop_assert!(is_temp_name(&name));
+            let mut longer = name.clone();
+            longer.insert(at.index(name.len()), '~');
+            prop_assert!(!is_temp_name(&longer));
+        }
+
+        #[test]
+        fn a_start_removes_only_the_stores_own_plain_temp_files(
+            made in proptest::collection::vec((temp_like(), kinds()), 0..8)
+        ) {
+            // One entry per name whatever its case, as the owner's file system may
+            // not tell them apart; "." and ".." are not names a file can have.
+            let entries: HashMap<String, (Part, Kind)> = made
+                .into_iter()
+                .filter(|(p, _)| p.0 != "..")
+                .map(|(p, kind)| (p.0.to_lowercase(), (p, kind)))
+                .collect();
+            let (tmp, _store, _c) = setup();
+            let plan = tmp.path().join("docs/plan");
+            for name in DOC_NAMES {
+                put(&tmp, name, b"doc");
+            }
+            for (i, ((name, _), kind)) in entries.values().enumerate() {
+                make(tmp.path(), i, &plan.join(name), *kind);
+            }
+            let mut want = names_in(&plan);
+            for ((name, ours), kind) in entries.values() {
+                if *ours && *kind == Kind::File {
+                    want.remove(name);
+                }
+            }
+            let outside = names_in(tmp.path());
+            restart(&tmp);
+            prop_assert_eq!(names_in(&plan), want);
+            prop_assert_eq!(names_in(tmp.path()), outside);
         }
     }
 
@@ -672,6 +889,30 @@ mod tests {
             decoy.assert_untouched_and_restore();
             assert_eq!(store.read_marker(), Ok(None));
         }
+    }
+
+    #[test]
+    fn a_temp_file_left_by_a_crash_is_removed_at_the_next_start() {
+        let (tmp, _store, _c) = setup();
+        let plan = tmp.path().join("docs/plan");
+        for name in [
+            "plan.md",
+            ".plan.md.4242.0.tmp",
+            ".APPROVED.1.17.tmp",
+            ".plan.md.swp",
+            ".notes.md.1.0.tmp",
+            "plan.md.1.0.tmp",
+        ] {
+            put(&tmp, name, b"x");
+        }
+        restart(&tmp);
+        let left = [
+            ".notes.md.1.0.tmp",
+            ".plan.md.swp",
+            "plan.md",
+            "plan.md.1.0.tmp",
+        ];
+        assert_eq!(names_in(&plan), left.map(String::from).into());
     }
 
     #[test]
