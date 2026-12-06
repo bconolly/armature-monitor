@@ -295,3 +295,6 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T59-sec-3 | T59 | crates/monitor-server/src/app/docs.rs an opened store is kept for the run; a later link swap relies on the per-operation checks in the plan store | security-reviewer | open |
 | T50-sec-1 | T50 | docs/plan/security.md the process-list row should point to the --open note and the rendering row should list base-uri and form-action | security-reviewer | open |
 | T50-sec-2 | T50 | docs/plan/architecture.md whether another OS user can read process arguments on this macOS version was not checked; it sets the width of the --open window | security-reviewer | open |
+| SH-fix2-code-1 | SH-fix2 | crates/monitor-server/src/adapters/fs_open.rs:315 the swap count assertion in the new test cannot fail because the racing loop already guarantees it | code-reviewer | open |
+| SH-fix2-code-2 | SH-fix2 | crates/monitor-server/src/adapters/fs_open.rs:310 the 100 ms sleep appears to do nothing and its comment at line 300 describes an ordering it does not force | code-reviewer | open |
+| SH-fix2-sec-1 | SH-fix2 | crates/monitor-server/src/adapters/fs_open.rs the new test sleeps 3 s twice, leaving less headroom under its 20 s limit on a slow runner | security-reviewer | open |
