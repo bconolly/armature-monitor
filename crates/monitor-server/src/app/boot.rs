@@ -268,6 +268,94 @@ mod tests {
         assert!(!logged.contains(&token) && !out.contains(&token));
     }
 
+    /// A transcript line that edits `name`, so the socket shows which session is followed.
+    fn edit_line(name: &str) -> String {
+        let input = serde_json::json!({"file_path": name, "old_string": "a", "new_string": "b"});
+        let tool =
+            serde_json::json!({"type": "tool_use", "id": name, "name": "Edit", "input": input});
+        let line = serde_json::json!({"type": "assistant",
+            "timestamp": "2026-01-01T10:00:00.000Z", "message": {"content": [tool]}});
+        format!("{line}\n")
+    }
+
+    /// Reads frames until one mentions `needle`, or five seconds pass.
+    async fn socket_shows(addr: SocketAddr, token: &str, needle: &str) -> bool {
+        let host = format!("127.0.0.1:{}", addr.port());
+        let mut req = format!("ws://{host}/ws").into_client_request().unwrap();
+        req.headers_mut()
+            .insert("Origin", format!("http://{host}").parse().unwrap());
+        req.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            format!("monitor.{token}").parse().unwrap(),
+        );
+        let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(Message::Text(t))) = ws.next().await {
+                if t.contains(needle) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_linked_start_path_finds_its_session_and_a_newer_session_is_only_hinted_at() {
+        let mut rig = rig(false);
+        let link = rig.cli.project.with_file_name("app-link");
+        std::os::unix::fs::symlink(&rig.cli.project, &link).unwrap();
+        // Filed under the path as given, not the resolved one.
+        let sessions = rig
+            .cli
+            .claude_home
+            .join("projects")
+            .join(crate::adapters::session::slug(&link));
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::remove_dir_all(
+            rig.cli
+                .claude_home
+                .join("projects")
+                .join(crate::adapters::session::slug(&rig.cli.project)),
+        )
+        .unwrap();
+        let first = sessions.join("s1.jsonl");
+        std::fs::write(&first, edit_line("first_session.rs")).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&first)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(100))
+            .unwrap();
+        rig.cli.project = link;
+
+        let (addr, out, diag) = boot(&rig, &Recorder::default()).await;
+        let host = format!("127.0.0.1:{}", addr.port());
+        let page = get_raw(addr, &host, &format!("/?launch={}", code_of(&out))).await;
+        let token = page_token(&page.body).to_string();
+        assert!(socket_shows(addr, &token, "first_session.rs").await);
+
+        std::fs::write(sessions.join("s2.jsonl"), edit_line("second_session.rs")).unwrap();
+        for _ in 0..100 {
+            if diag_text(&diag).contains("another session") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // Two more rescans: the hint is not repeated and nothing is taken from the new file.
+        tokio::time::sleep(RESCAN_EVERY * 2 + IDLE).await;
+        let logged = diag_text(&diag);
+        assert_eq!(logged.matches("another session").count(), 1, "{logged}");
+        assert!(logged.contains("restart armature-monitor"), "{logged}");
+        assert!(
+            !logged.contains("s2") && !logged.contains("app-link"),
+            "{logged}"
+        );
+        assert!(!socket_shows(addr, &token, "second_session.rs").await);
+    }
+
     #[tokio::test]
     async fn the_socket_tells_the_page_what_the_gate_says_from_the_files_on_disk() {
         let rig = rig(false);
