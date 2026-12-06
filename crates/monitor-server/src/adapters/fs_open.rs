@@ -40,6 +40,15 @@ compile_error!("add the O_NONBLOCK and O_NOFOLLOW values for this target");
 /// The handle and its metadata when `path` is a regular file, `None` when it is
 /// a link, directory, FIFO or other special file. A missing path is `NotFound`.
 pub fn open_regular(path: &Path) -> io::Result<Option<(File, Metadata)>> {
+    open_kind(path, Metadata::is_file)
+}
+
+/// As [`open_regular`], for a directory: `None` when `path` is a link or not one.
+pub fn open_dir(path: &Path) -> io::Result<Option<(File, Metadata)>> {
+    open_kind(path, Metadata::is_dir)
+}
+
+fn open_kind(path: &Path, want: fn(&Metadata) -> bool) -> io::Result<Option<(File, Metadata)>> {
     let opened = OpenOptions::new()
         .read(true)
         .custom_flags(flag::NOFOLLOW | flag::NONBLOCK)
@@ -47,12 +56,12 @@ pub fn open_regular(path: &Path) -> io::Result<Option<(File, Metadata)>> {
     match opened {
         Ok(f) => {
             let m = f.metadata()?;
-            Ok(m.is_file().then_some((f, m)))
+            Ok(want(&m).then_some((f, m)))
         }
         // A link or a socket fails the open itself, with codes that differ by
         // platform, so the path is looked at to tell that from a real error.
         Err(e) => match fs::symlink_metadata(path) {
-            Ok(m) if !m.is_file() => Ok(None),
+            Ok(m) if !want(&m) => Ok(None),
             _ => Err(e),
         },
     }
@@ -230,6 +239,20 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         assert_eq!(opened(t.path().to_path_buf()), Ok(false));
         assert_eq!(opened(t.path().join("gone")), Err(ErrorKind::NotFound));
+    }
+
+    #[test]
+    fn open_dir_opens_a_directory_and_never_a_link_file_or_fifo() {
+        let t = tempfile::tempdir().unwrap();
+        fs::create_dir(t.path().join("d")).unwrap();
+        fs::write(t.path().join("f"), b"abc").unwrap();
+        symlink(t.path().join("d"), t.path().join("l")).unwrap();
+        mkfifo(&t.path().join("p"));
+        for (name, want) in [("d", true), ("f", false), ("l", false), ("p", false)] {
+            let path = t.path().join(name);
+            let got = within(move || open_dir(&path).map(|o| o.is_some()).map_err(|e| e.kind()));
+            assert_eq!(got, Ok(want), "{name}");
+        }
     }
 
     #[test]

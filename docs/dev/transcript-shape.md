@@ -44,9 +44,9 @@ Every file the monitor reads (transcripts, `meta.json`, `progress.md`, `plan.md`
 | `<slug>/`, `<session-id>/`, `subagents/` | A link is refused when the directory is checked, before it is listed. |
 | The project directory | Trusted. It is canonicalised at start. |
 | `docs/`, `docs/plan/` for the read-only plan and progress watchers | Trusted. Links are followed. |
-| `docs/`, `docs/plan/` for the plan store, which writes | A link is refused at start, and a later swap is refused by resolving the directory again. |
+| `docs/`, `docs/plan/` for the plan store, which writes | A link is refused at start, and a later swap is refused by resolving the directory again. A write also holds the directory it checked open and refuses if the path names another directory before the temp file is created or renamed. |
 
-Limits: the directory checks are made before use, so a directory swapped for a link afterwards is followed. Only a process running as the owner can do that, and it can already read the target. The plan store also refuses a file with more than one hard link; the other readers do not.
+Limits: the directory checks are made before use, so a directory swapped for a link afterwards is followed. Only a process running as the owner can do that, and it can already read the target. The plan store also refuses a file with more than one hard link; the other readers do not. The plan store has no directory-relative calls, so a swap between its last check and the rename or removal that follows is still followed, by the same owner only.
 
 ## Line framing
 

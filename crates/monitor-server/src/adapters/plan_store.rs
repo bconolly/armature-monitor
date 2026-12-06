@@ -4,6 +4,11 @@
 //! multiply-linked files, and writes by temp file and rename. The mutex only
 //! serialises this process's writes; an agent's own edit can still land between
 //! the re-read and the rename, a residual window of microseconds.
+//!
+//! A write holds the directory it checked open and looks again before creating
+//! the temp file and before the rename. Without directory-relative calls, a
+//! same-user process that swaps the directory between that last look and the
+//! rename or removal still redirects it.
 
 use std::fs::{self, File, Metadata, OpenOptions, Permissions};
 use std::io::{Read, Write};
@@ -14,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use monitor_core::gate::{BlobHash, Marker};
 
-use crate::adapters::fs_open::open_regular;
+use crate::adapters::fs_open::{open_dir, open_regular};
 use crate::ports::{
     is_allowed_doc_name, AuditLine, AuditLog, Doc, PlanStore, StoreError, DOC_NAMES,
 };
@@ -22,6 +27,14 @@ use crate::ports::{
 /// Largest document read or written.
 pub const MAX_DOC_BYTES: u64 = 2 * 1024 * 1024;
 const MARKER_NAME: &str = "APPROVED";
+
+/// The directory a write checked, held open so its inode cannot be reused by a
+/// replacement while the write is in progress.
+struct CheckedDir(File, Metadata);
+
+fn same_file(a: &Metadata, b: &Metadata) -> bool {
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
 
 pub struct FsPlanStore {
     /// Canonical `<project>/docs/plan`.
@@ -38,6 +51,8 @@ pub struct FsPlanStore {
 enum Point {
     /// The current document is read and about to be replaced.
     AfterCompare,
+    /// The temp file is written and about to be renamed over its target.
+    BeforeRename,
 }
 
 #[cfg(test)]
@@ -84,6 +99,22 @@ impl FsPlanStore {
         }
     }
 
+    fn pin_dir(&self) -> Result<CheckedDir, StoreError> {
+        self.check_dir()?;
+        let (handle, meta) = open_dir(&self.dir).map_err(io)?.ok_or(StoreError::Unsafe)?;
+        Ok(CheckedDir(handle, meta))
+    }
+
+    /// The path still names the pinned directory, reached through no link.
+    fn still_pinned(&self, pin: &CheckedDir) -> Result<(), StoreError> {
+        self.check_dir()?;
+        let now = fs::symlink_metadata(&self.dir).map_err(io)?;
+        if !now.is_dir() || !same_file(&now, &pin.1) {
+            return Err(StoreError::Unsafe);
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     fn at(&self, point: Point) {
         if let Some(hook) = self.hook.lock().unwrap().as_mut() {
@@ -114,33 +145,66 @@ impl FsPlanStore {
         Ok((buf, meta))
     }
 
-    /// Temp file in the same directory, `sync_all`, rename, directory sync.
-    /// `keep` is the existing file's permission bits, if any.
-    fn replace(&self, file: &str, bytes: &[u8], keep: Option<u32>) -> Result<(), StoreError> {
+    /// Temp file in the same directory, `sync_all`, rename, directory sync, all
+    /// in the pinned directory. `keep` is the existing file's permission bits.
+    fn replace(
+        &self,
+        pin: &CheckedDir,
+        file: &str,
+        bytes: &[u8],
+        keep: Option<u32>,
+    ) -> Result<(), StoreError> {
         let n = self.seq.fetch_add(1, Ordering::Relaxed);
         let tmp = self
             .dir
             .join(format!(".{file}.{}.{n}.tmp", std::process::id()));
-        let mut opts = OpenOptions::new();
+        self.still_pinned(pin)?;
         // An existing file's temp copy stays owner-only until its content is in.
-        opts.write(true)
+        let mut f = OpenOptions::new()
+            .write(true)
             .create_new(true)
-            .mode(if keep.is_some() { 0o600 } else { 0o644 });
-        let mut f = opts.open(&tmp).map_err(io)?;
-        let done = f
-            .write_all(bytes)
-            // The open mode is masked by the umask, so the kept bits are set on the handle.
-            .and_then(|()| match keep {
-                Some(mode) => f.set_permissions(Permissions::from_mode(mode)),
-                None => Ok(()),
-            })
-            .and_then(|()| f.sync_all())
-            .and_then(|()| fs::rename(&tmp, self.dir.join(file)));
-        if let Err(e) = done {
-            let _ = fs::remove_file(&tmp);
-            return Err(io(e));
+            .mode(if keep.is_some() { 0o600 } else { 0o644 })
+            .open(&tmp)
+            .map_err(io)?;
+        let done = self.fill_and_rename(pin, &mut f, &tmp, file, bytes, keep);
+        if done.is_err() {
+            remove_if_ours(&tmp, &f);
+            return done;
         }
-        File::open(&self.dir).and_then(|d| d.sync_all()).map_err(io)
+        pin.0.sync_all().map_err(io)
+    }
+
+    fn fill_and_rename(
+        &self,
+        pin: &CheckedDir,
+        f: &mut File,
+        tmp: &Path,
+        file: &str,
+        bytes: &[u8],
+        keep: Option<u32>,
+    ) -> Result<(), StoreError> {
+        f.write_all(bytes).map_err(io)?;
+        // The open mode is masked by the umask, so the kept bits are set on the handle.
+        if let Some(mode) = keep {
+            f.set_permissions(Permissions::from_mode(mode))
+                .map_err(io)?;
+        }
+        f.sync_all().map_err(io)?;
+        self.at(Point::BeforeRename);
+        self.still_pinned(pin)?;
+        fs::rename(tmp, self.dir.join(file)).map_err(io)
+    }
+}
+
+/// Removes the temp file only while its path still names the file this write
+/// created, so a swapped directory loses nothing of its own.
+fn remove_if_ours(tmp: &Path, f: &File) {
+    let ours = matches!(
+        (fs::symlink_metadata(tmp), f.metadata()),
+        (Ok(at_path), Ok(held)) if same_file(&at_path, &held)
+    );
+    if ours {
+        let _ = fs::remove_file(tmp);
     }
 }
 
@@ -196,13 +260,15 @@ impl PlanStore for FsPlanStore {
             return Err(StoreError::TooLarge);
         }
         let _g = self.guard();
+        // Pinned before the compare, so the write lands where the compare read.
+        let pin = self.pin_dir()?;
         let (old, meta) = self.read_file(name)?;
         let current = BlobHash::of_blob(&old);
         if &current != base {
             return Err(StoreError::Conflict { current });
         }
         self.at(Point::AfterCompare);
-        self.replace(name, bytes, Some(meta.mode() & 0o777))?;
+        self.replace(&pin, name, bytes, Some(meta.mode() & 0o777))?;
         let new = BlobHash::of_blob(bytes);
         self.audit.record(AuditLine(format!(
             "plan-write {name} {}->{}",
@@ -222,7 +288,7 @@ impl PlanStore for FsPlanStore {
 
     fn write_marker(&self, marker: &Marker) -> Result<(), StoreError> {
         let _g = self.guard();
-        self.check_dir()?;
+        let pin = self.pin_dir()?;
         let keep = match fs::symlink_metadata(self.dir.join(MARKER_NAME)) {
             Ok(m) => {
                 check_file(&m)?;
@@ -231,7 +297,7 @@ impl PlanStore for FsPlanStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(io(e)),
         };
-        self.replace(MARKER_NAME, marker.format().as_bytes(), keep)
+        self.replace(&pin, MARKER_NAME, marker.format().as_bytes(), keep)
     }
 }
 
@@ -246,6 +312,7 @@ mod tests {
     use proptest::prelude::*;
     use std::collections::HashMap;
     use std::fs;
+    use std::sync::atomic::AtomicBool;
 
     #[derive(Default)]
     struct Capture(Mutex<Vec<String>>);
@@ -274,6 +341,76 @@ mod tests {
         }
     }
 
+    fn swaps() -> impl Strategy<Value = Option<(Point, bool)>> {
+        let point = prop_oneof![Just(Point::AfterCompare), Just(Point::BeforeRename)];
+        proptest::option::of((point, any::<bool>()))
+    }
+
+    /// A replacement `docs/plan` that takes the real one's place mid-write.
+    struct Decoy {
+        plan: PathBuf,
+        held: PathBuf,
+        other: PathBuf,
+        swapped: Arc<AtomicBool>,
+    }
+
+    /// At `point`, moves `docs/plan` aside and puts a copy of its documents in
+    /// its place, as a real directory or (`link`) as a link to one.
+    fn arm_swap(tmp: &tempfile::TempDir, store: &FsPlanStore, point: Point, link: bool) -> Decoy {
+        let decoy = Decoy {
+            plan: tmp.path().join("docs/plan"),
+            held: tmp.path().join("docs/held"),
+            other: tmp.path().join("docs/other"),
+            swapped: Arc::default(),
+        };
+        let (plan, held, other, swapped) = (
+            decoy.plan.clone(),
+            decoy.held.clone(),
+            decoy.other.clone(),
+            decoy.swapped.clone(),
+        );
+        fs::create_dir(&other).unwrap();
+        for name in DOC_NAMES {
+            fs::write(other.join(name), b"decoy").unwrap();
+        }
+        *store.hook.lock().unwrap() = Some(Box::new(move |at| {
+            if at != point || swapped.swap(true, Ordering::Relaxed) {
+                return;
+            }
+            fs::rename(&plan, &held).unwrap();
+            if link {
+                std::os::unix::fs::symlink(&other, &plan).unwrap();
+            } else {
+                fs::rename(&other, &plan).unwrap();
+            }
+        }));
+        decoy
+    }
+
+    impl Decoy {
+        fn assert_untouched_and_restore(self) {
+            // Not reached when the write was refused before the swap point.
+            if !self.swapped.load(Ordering::Relaxed) {
+                fs::remove_dir_all(&self.other).unwrap();
+                return;
+            }
+            let linked = fs::symlink_metadata(&self.plan).unwrap().is_symlink();
+            let dir = if linked { &self.other } else { &self.plan };
+            let entries: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap()).collect();
+            assert_eq!(entries.len(), DOC_NAMES.len(), "left in the replacement");
+            for e in entries {
+                assert_eq!(fs::read(e.path()).unwrap(), b"decoy");
+            }
+            if linked {
+                fs::remove_file(&self.plan).unwrap();
+                fs::remove_dir_all(&self.other).unwrap();
+            } else {
+                fs::remove_dir_all(&self.plan).unwrap();
+            }
+            fs::rename(&self.held, &self.plan).unwrap();
+        }
+    }
+
     proptest! {
         #[test]
         fn allow_list_accepts_exactly_the_five_names(s in "\\PC{0,24}") {
@@ -288,6 +425,45 @@ mod tests {
             prop_assert!(!is_allowed_doc_name(&prefixed));
             prop_assert!(!is_allowed_doc_name(&n[..n.len() - 1 - cut]));
             prop_assert!(!is_allowed_doc_name(&n.to_uppercase()));
+        }
+
+        // Model: name -> bytes, with the plan directory swapped mid-write. The
+        // write must land in the directory that was compared, or fail and leave
+        // that directory and the replacement as they were.
+        #[test]
+        fn compare_and_write_holds_with_the_directory_swapped_before_the_rename(
+            ops in proptest::collection::vec(
+                (0usize..5, proptest::collection::vec(any::<u8>(), 0..16), any::<bool>(), swaps()),
+                1..8)
+        ) {
+            let (tmp, store, _cap) = setup();
+            let mut model: HashMap<&str, Vec<u8>> = HashMap::new();
+            for n in DOC_NAMES {
+                put(&tmp, n, b"seed");
+                model.insert(n, b"seed".to_vec());
+            }
+            for (i, bytes, stale, swap) in ops {
+                let name = DOC_NAMES[i];
+                let current = BlobHash::of_blob(&model[name]);
+                let base = if stale { BlobHash::of_blob(b"never on disk") } else { current.clone() };
+                let decoy = swap.map(|(point, link)| arm_swap(&tmp, &store, point, link));
+                let r = store.compare_and_write(name, &bytes, &base);
+                *store.hook.lock().unwrap() = None;
+                if stale {
+                    prop_assert_eq!(r, Err(StoreError::Conflict { current }));
+                } else if swap.is_some() {
+                    prop_assert_eq!(r, Err(StoreError::Unsafe));
+                } else {
+                    prop_assert_eq!(r, Ok(BlobHash::of_blob(&bytes)));
+                    model.insert(name, bytes);
+                }
+                if let Some(decoy) = decoy {
+                    decoy.assert_untouched_and_restore();
+                }
+                for n in DOC_NAMES {
+                    prop_assert_eq!(&fs::read(tmp.path().join("docs/plan").join(n)).unwrap(), &model[n]);
+                }
+            }
         }
 
         // Model: name -> bytes. External writes model an agent landing an edit
@@ -463,6 +639,39 @@ mod tests {
         fs::remove_dir_all(tmp.path().join("docs/plan")).unwrap();
         std::os::unix::fs::symlink(real.path(), tmp.path().join("docs/plan")).unwrap();
         assert_eq!(store.read("plan.md"), Err(StoreError::Unsafe));
+    }
+
+    #[test]
+    fn a_directory_swapped_mid_write_gets_nothing() {
+        for (point, link) in [
+            (Point::AfterCompare, false),
+            (Point::AfterCompare, true),
+            (Point::BeforeRename, false),
+            (Point::BeforeRename, true),
+        ] {
+            let (tmp, store, cap) = setup();
+            put(&tmp, "plan.md", b"one");
+            let decoy = arm_swap(&tmp, &store, point, link);
+            let r = store.compare_and_write("plan.md", b"two", &BlobHash::of_blob(b"one"));
+            assert_eq!(r, Err(StoreError::Unsafe), "{point:?} link: {link}");
+            assert!(cap.0.lock().unwrap().is_empty());
+            decoy.assert_untouched_and_restore();
+        }
+    }
+
+    #[test]
+    fn a_marker_is_not_written_into_a_swapped_directory() {
+        for link in [false, true] {
+            let (tmp, store, _c) = setup();
+            for name in DOC_NAMES {
+                put(&tmp, name, b"x");
+            }
+            let decoy = arm_swap(&tmp, &store, Point::BeforeRename, link);
+            let r = store.write_marker(&marker(&BlobHash::of_blob(b"x")));
+            assert_eq!(r, Err(StoreError::Unsafe), "link: {link}");
+            decoy.assert_untouched_and_restore();
+            assert_eq!(store.read_marker(), Ok(None));
+        }
     }
 
     #[test]
