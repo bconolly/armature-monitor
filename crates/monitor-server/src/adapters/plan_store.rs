@@ -168,6 +168,13 @@ impl FsPlanStore {
         Ok((buf, meta))
     }
 
+    /// The document is a plain file within the cap, judged by `lstat` alone, so
+    /// asking costs no read.
+    fn exists(&self, name: &str) -> bool {
+        self.check_dir().is_ok()
+            && fs::symlink_metadata(self.dir.join(name)).is_ok_and(|m| check_file(&m).is_ok())
+    }
+
     /// Temp file in the same directory, `sync_all`, rename, directory sync, all
     /// in the pinned directory. `keep` is the existing file's permission bits.
     fn replace(
@@ -270,14 +277,11 @@ fn check_file(m: &Metadata) -> Result<(), StoreError> {
 
 impl PlanStore for FsPlanStore {
     fn present(&self) -> bool {
-        self.read("plan.md").is_ok()
+        self.exists("plan.md")
     }
 
     fn list(&self) -> Vec<&'static str> {
-        DOC_NAMES
-            .into_iter()
-            .filter(|n| self.read(n).is_ok())
-            .collect()
+        DOC_NAMES.into_iter().filter(|n| self.exists(n)).collect()
     }
 
     fn read(&self, name: &str) -> Result<Doc, StoreError> {
@@ -625,6 +629,39 @@ mod tests {
             restart(&tmp);
             prop_assert_eq!(names_in(&plan), want);
             prop_assert_eq!(names_in(tmp.path()), outside);
+        }
+    }
+
+    proptest! {
+        // A document nobody may read still exists, so listing it proves that the
+        // existence check opens no content.
+        #[test]
+        fn existence_is_judged_without_reading_any_content(
+            docs in proptest::collection::vec(
+                (proptest::option::of(kinds()), any::<bool>(), any::<bool>()), 5)
+        ) {
+            let (tmp, store, _c) = setup();
+            let mut want = Vec::new();
+            for (i, (name, (kind, unreadable, oversize))) in
+                DOC_NAMES.into_iter().zip(docs).enumerate()
+            {
+                let Some(kind) = kind else { continue };
+                let path = tmp.path().join("docs/plan").join(name);
+                make(tmp.path(), i, &path, kind);
+                if kind == Kind::File {
+                    if oversize {
+                        File::options().write(true).open(&path).unwrap()
+                            .set_len(MAX_DOC_BYTES + 1).unwrap();
+                    } else {
+                        want.push(name);
+                    }
+                    if unreadable {
+                        chmod(&path, 0o000);
+                    }
+                }
+            }
+            prop_assert_eq!(store.present(), want.contains(&"plan.md"));
+            prop_assert_eq!(store.list(), want);
         }
     }
 
@@ -1033,6 +1070,21 @@ mod tests {
             .compare_and_write("plan.md", b"two", &BlobHash::of_blob(b"one"))
             .unwrap();
         assert_eq!(mode_of(&plan), 0o600);
+    }
+
+    #[test]
+    fn an_unreadable_document_is_listed_but_not_read_and_a_swapped_directory_lists_nothing() {
+        let (tmp, store, _c) = setup();
+        put(&tmp, "plan.md", b"one");
+        chmod(&tmp.path().join("docs/plan/plan.md"), 0o000);
+        assert!(store.present());
+        assert_eq!(store.list(), vec!["plan.md"]);
+        assert!(matches!(store.read("plan.md"), Err(StoreError::Io(_))));
+        let plan = tmp.path().join("docs/plan");
+        fs::rename(&plan, tmp.path().join("docs/held")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("docs/held"), &plan).unwrap();
+        assert!(!store.present());
+        assert!(store.list().is_empty());
     }
 
     #[test]
