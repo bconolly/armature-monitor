@@ -86,7 +86,7 @@ pub(crate) mod testing {
     use std::os::unix::fs::symlink;
     use std::path::Path;
     use std::process::Command;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc};
     use std::time::Duration;
 
@@ -145,55 +145,97 @@ pub(crate) mod testing {
     pub fn a_swap_never_blocks_or_follows(
         path: &Path,
         good: &str,
-        mut read: impl FnMut() -> String + Send + 'static,
+        read: impl FnMut() -> String + Send + 'static,
     ) {
+        swap_while_reading(path, good, Duration::ZERO, read);
+    }
+
+    const RACING_READS: usize = 20_000;
+    /// One turn of the swapper's cycle for each kind it puts at the path.
+    const CYCLE: usize = 4;
+
+    /// The scheduler is not trusted to overlap the two threads: the swapper
+    /// holds a swapped-in regular file until it has been read once, and the
+    /// racing reads go on until a whole cycle of swaps has happened under them.
+    /// Returns the number of swaps made during those racing reads.
+    ///
+    /// `stall` holds the swapper back as a loaded machine can, once with the
+    /// FIFO in place and once after the held read.
+    pub fn swap_while_reading(
+        path: &Path,
+        good: &str,
+        stall: Duration,
+        mut read: impl FnMut() -> String + Send + 'static,
+    ) -> usize {
         let target = path.with_file_name("target");
-        let fifo = path.with_file_name("fifo");
-        let next = path.with_file_name("next");
         fs::write(&target, good.replace("good", "secret")).unwrap();
-        mkfifo(&fifo);
         fs::write(path, good).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
+        let swaps = Arc::new(AtomicUsize::new(0));
+        let (held_tx, held) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
         let swapper = {
-            let (stop, path, good) = (stop.clone(), path.to_path_buf(), good.to_string());
+            let (stop, swaps) = (stop.clone(), swaps.clone());
+            let (path, good) = (path.to_path_buf(), good.to_string());
+            let fifo = path.with_file_name("fifo");
+            let next = path.with_file_name("next");
+            mkfifo(&fifo);
             std::thread::spawn(move || {
                 for turn in 0.. {
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }
-                    match turn % 4 {
+                    match turn % CYCLE {
                         0 => fs::hard_link(&fifo, &next).unwrap(),
                         2 => symlink(&target, &next).unwrap(),
                         _ => fs::write(&next, &good).unwrap(),
                     }
                     fs::rename(&next, &path).unwrap();
+                    swaps.fetch_add(1, Ordering::SeqCst);
+                    // Turn 1 is the first regular file to replace another kind.
+                    if turn == 1 {
+                        held_tx.send(()).unwrap();
+                        released.recv().unwrap();
+                    }
+                    if turn <= 1 {
+                        std::thread::sleep(stall);
+                    }
                 }
             })
         };
-        let (secrets, goods) = within(move || {
-            let (mut secrets, mut goods) = (0, 0);
-            for _ in 0..20_000 {
+        let (secrets, goods, raced) = within(move || {
+            held.recv().expect("the swapper died");
+            let first = read();
+            let before = swaps.load(Ordering::SeqCst);
+            release.send(()).unwrap();
+            let mut secrets = usize::from(first.contains("secret"));
+            let mut goods = usize::from(first.contains("good"));
+            let mut reads = 0;
+            while reads < RACING_READS || swaps.load(Ordering::SeqCst) - before < CYCLE {
                 let got = read();
                 secrets += usize::from(got.contains("secret"));
                 goods += usize::from(got.contains("good"));
+                reads += 1;
             }
-            (secrets, goods)
+            (secrets, goods, swaps.load(Ordering::SeqCst) - before)
         });
         stop.store(true, Ordering::Relaxed);
         swapper.join().unwrap();
         assert_eq!(secrets, 0, "a link was followed");
         assert!(goods > 0, "the regular file was never read");
+        raced
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{mkfifo, within};
+    use super::testing::{mkfifo, swap_while_reading, within};
     use super::*;
     use std::fs;
     use std::io::ErrorKind;
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     /// `Ok(true)` when the path opened as a regular file.
     fn opened(path: PathBuf) -> Result<bool, ErrorKind> {
@@ -253,6 +295,24 @@ mod tests {
             let got = within(move || open_dir(&path).map(|o| o.is_some()).map_err(|e| e.kind()));
             assert_eq!(got, Ok(want), "{name}");
         }
+    }
+
+    // The first read is late so that the swapper reaches its first stall before
+    // it, which makes the unlucky schedule happen every time.
+    #[test]
+    fn the_swap_check_does_not_depend_on_the_swapper_being_scheduled() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("f");
+        let at = p.clone();
+        let mut first = true;
+        let raced = swap_while_reading(&p, "good", Duration::from_secs(3), move || {
+            if std::mem::take(&mut first) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let got = read_capped(&at, 64).unwrap_or_default();
+            String::from_utf8_lossy(&got).into_owned()
+        });
+        assert!(raced >= 4, "only {raced} swaps happened under the reads");
     }
 
     #[test]
