@@ -130,7 +130,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T19-code-3 | T19 | crates/monitor-core/src/highlight.rs:44 a hash anywhere starts a comment so r#"x"# and this.#x miscolour the line; only at line start or after whitespace | code-reviewer | planned in T51 |
 | T19-sec-1 | T19 | crates/monitor-core/src/highlight.rs next_token and string_len are quadratic on lines with many unpaired single quotes; bounded by the 16 KiB field cap | security-reviewer | planned in T51 |
 | T19-sec-2 | T19 | crates/monitor-core/src/highlight.rs apply the highlighter after redact and truncation and set spans with textContent when wired in T20 | security-reviewer | fixed in T20 |
-| T20-code-3 | T20 | crates/monitor-core/src/code_view.rs:138 when old is empty a blank added line can match the single empty old line and show as context; build all Added rows directly | code-reviewer | planned in T51 |
+| T20-code-3 | T20 | crates/monitor-core/src/code_view.rs:138 when old is empty a blank added line can match the single empty old line and show as context; build all Added rows directly | code-reviewer | fixed in SH-fix1 |
 | T20-code-4 | T20 | web/style.css:29 token colours and code background are copied from palette.rs with no test tying them; add a test reading the stylesheet | code-reviewer | planned in T65 |
 | T20-code-5 | T20 | crates/monitor-client/src/code.rs:108 no test for the typing branch when only the chip changes; the mutant typing true passes | code-reviewer | planned in T65 |
 | T20-sec-1 | T20 | crates/monitor-client/src/web.rs Dom set_attr should take a static str name so session data cannot reach an attribute name | security-reviewer | planned in T61 |
@@ -281,3 +281,4 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T49-sec-2 | T49 | crates/monitor-server/src/adapters/fs_open.rs a non-blocking open of a pipe can release a blocked same-user writer | security-reviewer | open |
 | T49-sec-3 | T49 | crates/monitor-server/src/adapters directory swap after its check could be closed with held directory handles | security-reviewer | open |
 | T49-sec-4 | T49 | crates/monitor-server/src/adapters/fs_open.rs read_capped accepts hard-linked files unlike the plan store | security-reviewer | open |
+| SH-fix1-sec-1 | SH-fix1 | crates/monitor-core/src/code_view.rs one_sided relies on the body cap alone to bound its line count | security-reviewer | open |
