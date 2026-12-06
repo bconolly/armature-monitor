@@ -13,7 +13,7 @@ use crate::adapters::clock::SystemClock;
 use crate::adapters::entropy::OsEntropy;
 use crate::adapters::plan_store::FsPlanStore;
 use crate::adapters::progress::ProgressWatch;
-use crate::adapters::session::{Discovery, FsLocator};
+use crate::adapters::session::{project_paths, Discovery, FsLocator};
 use crate::adapters::tail::{run_with, Follower};
 use crate::adapters::watch::FsPlanSource;
 use crate::app::gate::{gate_from_disk, GateService};
@@ -23,7 +23,7 @@ use crate::app::plan::spawn_plan_feed;
 use crate::app::state::{spawn_state, spawn_ticker};
 use crate::cli::Cli;
 use crate::http::static_files::Diag;
-use crate::ports::{BrowserOpener, PlanStore, SessionLocator};
+use crate::ports::{BrowserOpener, PlanStore};
 
 const RESCAN_EVERY: Duration = Duration::from_secs(1);
 const PLAN_POLL: Duration = Duration::from_millis(250);
@@ -31,8 +31,9 @@ const IDLE: Duration = Duration::from_millis(200);
 
 /// Looks again for session files and for a changed task table, at most once a second.
 struct Rescan {
-    project: PathBuf,
+    projects: Vec<PathBuf>,
     home: PathBuf,
+    diag: Diag,
     discovery: Discovery,
     progress: ProgressWatch,
     last: Option<Instant>,
@@ -44,8 +45,11 @@ impl Rescan {
             return None;
         }
         self.last = Some(Instant::now());
-        if let Some(files) = FsLocator.newest(&self.project, &self.home) {
-            self.discovery.sync(&files, follower);
+        let hint = self
+            .discovery
+            .scan(&FsLocator, &self.projects, &self.home, follower);
+        if let (Some(hint), Ok(mut d)) = (hint, self.diag.lock()) {
+            let _ = writeln!(d, "{hint}");
         }
         self.progress.poll()
     }
@@ -75,7 +79,8 @@ pub async fn start(
     out: &mut dyn Write,
     diag: Diag,
 ) -> Result<SocketAddr, String> {
-    // Claude Code names the session directory after the directory it was started in.
+    // Claude Code names the session directory after the directory it was started in, which is
+    // usually the resolved path; `project_paths` also tries the path as given.
     let project = std::fs::canonicalize(&cli.project)
         .map_err(|_| "the project directory does not exist".to_string())?;
     let launch = Arc::new(Launch::new(&mut OsEntropy).map_err(|_| "no random bytes".to_string())?);
@@ -114,8 +119,9 @@ pub async fn start(
     let mut rescan = Rescan {
         discovery: Discovery::default(),
         progress: ProgressWatch::new(&project),
-        project,
+        projects: project_paths(&cli.project, &project),
         home: cli.claude_home.clone(),
+        diag: diag.clone(),
         last: None,
     };
     tokio::spawn(run_with(Follower::new(), state.clone(), IDLE, move |f| {

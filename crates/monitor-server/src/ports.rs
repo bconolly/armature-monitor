@@ -57,10 +57,13 @@ pub struct SessionFiles {
     pub subagents: Vec<SubagentFiles>,
 }
 
-/// Finds the newest session of one project. Only that project's directory is
+/// Finds the sessions of one project. Only that project's directories are
 /// ever read, never a sibling's.
 pub trait SessionLocator {
-    fn newest(&self, project: &Path, claude_home: &Path) -> Option<SessionFiles>;
+    /// The newest session filed under any of `projects`, the paths naming one project.
+    fn newest(&self, projects: &[PathBuf], claude_home: &Path) -> Option<SessionFiles>;
+    /// The files now of the session whose main transcript is `main`, as `newest` gave it.
+    fn files(&self, main: &Path) -> Option<SessionFiles>;
 }
 
 /// Opens a URL in the owner's browser.

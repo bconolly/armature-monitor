@@ -22,7 +22,7 @@ Verified on one path that contains `/` and `.`: every character outside `[A-Za-z
 
 Rule for T12: `slug(path) = path.chars().map(|c| if c.is_ascii_alphanumeric() {c} else {'-'}).collect()`. Total on any input, never panics. Non-ASCII letters become one `-` per char (**unverified**; Claude Code may map per UTF-16 unit). Very long paths: Claude Code is believed to truncate and add a hash suffix past about 200 characters (**unverified**, not observed). If the computed directory does not exist, report "no session found" and do not scan sibling project directories, because that would read other projects.
 
-The project path given to `--project` should be canonicalised first (symlinks resolved), because Claude Code records the cwd it was started in. A worktree has its own cwd and so its own slug (**unverified**).
+The project path given to `--project` is canonicalised (symlinks resolved), because Claude Code records the cwd it was started in. The path as given is looked up too when it differs, for a start through a link; the newer session of the two directories wins. A worktree has its own cwd and so its own slug (**unverified**).
 
 ### Discover the newest active session
 
@@ -30,7 +30,7 @@ The project path given to `--project` should be canonicalised first (symlinks re
 2. Pick the file with the greatest modification time. Ties: greater name. Do not trust `sessionId` inside the file for this, see below.
 3. Its subagent files are the `*.jsonl` and `*.meta.json` under `<slug>/<file-stem>/subagents/`. The directory may not exist yet. Poll it for new files on each tick, because subagents appear while the session runs.
 4. "Active" means the newest file's mtime is within the active window (default 30 s) of now. Otherwise the monitor still shows that session but every agent is Asleep.
-5. A newer session file appearing later takes over (switch and replay it).
+5. The first session found is followed until the monitor restarts, so two sessions never mix. When another one becomes the newest, a hint is logged once.
 
 Contradiction to note: `sessionId` inside a file does not always equal the file stem. In one of three files, 394 of 744 lines carried a different `sessionId` (a continued or forked session carries earlier lines). Never key on `sessionId == file name`; key on the file name.
 

@@ -1,4 +1,5 @@
 //! Session discovery under `<claude_home>/projects/<slug>/`, per the T5 spike.
+//! One session is followed until the process restarts, so two never mix on one page.
 //!
 //! Everything read here is a regular file or a real directory: a symlink is
 //! skipped, so a link planted in the session directory cannot lead the monitor
@@ -6,7 +7,8 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 use monitor_core::ingest::{FileKey, MAX_FILES};
 
@@ -31,6 +33,21 @@ pub fn slug(path: &Path) -> String {
         .collect()
 }
 
+/// The paths a session of this project may be filed under: the resolved one, then the one the
+/// owner gave when that differs, as it does for a start through a link.
+pub fn project_paths(given: &Path, canonical: &Path) -> Vec<PathBuf> {
+    let mut out = vec![canonical.to_path_buf()];
+    if let Ok(absolute) = std::path::absolute(given) {
+        // Rebuilt from components so a trailing separator cannot change the slug.
+        let tidy: PathBuf = absolute.components().collect();
+        // `..` after a link cannot be resolved by name, so such a path is not guessed at.
+        if tidy != canonical && !tidy.components().any(|c| c == Component::ParentDir) {
+            out.push(tidy);
+        }
+    }
+    out
+}
+
 fn stem_ok(s: &str) -> bool {
     (1..=MAX_STEM).contains(&s.len())
         && s.bytes()
@@ -42,7 +59,7 @@ fn is_real_dir(p: &Path) -> bool {
 }
 
 /// Regular files directly in `dir`, as (name, mtime), at most [`MAX_ENTRIES`] looked at.
-fn regular_files(dir: &Path) -> Vec<(String, std::time::SystemTime)> {
+fn regular_files(dir: &Path) -> Vec<(String, SystemTime)> {
     let Ok(rd) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -57,45 +74,71 @@ fn regular_files(dir: &Path) -> Vec<(String, std::time::SystemTime)> {
         .collect()
 }
 
+/// The newest transcript filed under `project`, as (mtime, stem, directory).
+fn newest_in(claude_home: &Path, project: &Path) -> Option<(SystemTime, String, PathBuf)> {
+    let name = slug(project);
+    // An empty name would make `projects` itself the session directory.
+    if name.is_empty() {
+        return None;
+    }
+    let dir = claude_home.join("projects").join(name);
+    if !is_real_dir(&dir) {
+        return None;
+    }
+    let (stem, time) = regular_files(&dir)
+        .into_iter()
+        .filter_map(|(n, t)| Some((n.strip_suffix(".jsonl")?.to_string(), t)))
+        .filter(|(s, _)| stem_ok(s))
+        // Newest first; on a tie the greater name wins.
+        .max_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)))?;
+    Some((time, stem, dir))
+}
+
+fn session_files(dir: &Path, stem: &str) -> SessionFiles {
+    let sub = dir.join(stem).join("subagents");
+    let mut subagents: Vec<SubagentFiles> = if is_real_dir(&dir.join(stem)) && is_real_dir(&sub) {
+        regular_files(&sub)
+            .into_iter()
+            .filter_map(|(n, _)| {
+                let id = n.strip_prefix("agent-")?.strip_suffix(".jsonl")?;
+                stem_ok(id).then(|| SubagentFiles {
+                    agent_id: id.to_string(),
+                    transcript: sub.join(&n),
+                    meta: sub.join(format!("agent-{id}.meta.json")),
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    subagents.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+    subagents.truncate(MAX_SUBAGENTS);
+    SessionFiles {
+        main: dir.join(format!("{stem}.jsonl")),
+        subagents,
+    }
+}
+
 pub struct FsLocator;
 
 impl SessionLocator for FsLocator {
-    fn newest(&self, project: &Path, claude_home: &Path) -> Option<SessionFiles> {
-        let dir = claude_home.join("projects").join(slug(project));
-        if !is_real_dir(&dir) {
-            return None;
-        }
-        let (stem, _) = regular_files(&dir)
-            .into_iter()
-            .filter_map(|(n, t)| Some((n.strip_suffix(".jsonl")?.to_string(), t)))
-            .filter(|(s, _)| stem_ok(s))
-            // Newest first; on a tie the greater name wins.
-            .max_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)))?;
-        let sub = dir.join(&stem).join("subagents");
-        let mut subagents: Vec<SubagentFiles> =
-            if is_real_dir(&dir.join(&stem)) && is_real_dir(&sub) {
-                regular_files(&sub)
-                    .into_iter()
-                    .filter_map(|(n, _)| {
-                        let id = n.strip_prefix("agent-")?.strip_suffix(".jsonl")?;
-                        stem_ok(id).then(|| SubagentFiles {
-                            agent_id: id.to_string(),
-                            transcript: sub.join(&n),
-                            meta: sub.join(format!("agent-{id}.meta.json")),
-                        })
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-        subagents.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
-        subagents.truncate(MAX_SUBAGENTS);
-        Some(SessionFiles {
-            main: dir.join(format!("{stem}.jsonl")),
-            subagents,
-        })
+    fn newest(&self, projects: &[PathBuf], claude_home: &Path) -> Option<SessionFiles> {
+        let (_, stem, dir) = projects
+            .iter()
+            .filter_map(|p| newest_in(claude_home, p))
+            .max()?;
+        Some(session_files(&dir, &stem))
+    }
+
+    fn files(&self, main: &Path) -> Option<SessionFiles> {
+        let dir = main.parent().filter(|d| is_real_dir(d))?;
+        Some(session_files(dir, main.file_stem()?.to_str()?))
     }
 }
+
+/// Logged when the followed session is no longer the newest. It names no path.
+const NEWER_SESSION_HINT: &str = "armature-monitor: another session of this project is now the \
+newest; still following the first one found. To follow the newest, restart armature-monitor.";
 
 const MAX_ROLE: usize = 64;
 
@@ -118,17 +161,46 @@ pub fn read_agent_type(meta: &Path) -> Option<String> {
     role_name(v.get("agentType")?.as_str()?)
 }
 
-/// Adds each session file to the follower once, and names subagents from their
+/// Adds each file of one session to the follower once, and names subagents from their
 /// meta files as those appear.
 #[derive(Default)]
 pub struct Discovery {
+    /// Main transcript of the first session seen; no other session is ever added.
+    followed: Option<PathBuf>,
+    hinted: bool,
     added: HashSet<PathBuf>,
     named: HashSet<String>,
     next_key: FileKey,
 }
 
 impl Discovery {
+    /// Looks for the followed session's files, or for a session to follow. Returns a hint,
+    /// once, when another session has become the newest.
+    pub fn scan(
+        &mut self,
+        locator: &impl SessionLocator,
+        projects: &[PathBuf],
+        claude_home: &Path,
+        follower: &mut Follower,
+    ) -> Option<&'static str> {
+        let newest = locator.newest(projects, claude_home);
+        let Some(main) = self.followed.clone() else {
+            if let Some(files) = newest {
+                self.sync(&files, follower);
+            }
+            return None;
+        };
+        if let Some(files) = locator.files(&main) {
+            self.sync(&files, follower);
+        }
+        let other = newest.is_some_and(|f| f.main != main);
+        (other && !std::mem::replace(&mut self.hinted, true)).then_some(NEWER_SESSION_HINT)
+    }
+
     pub fn sync(&mut self, files: &SessionFiles, follower: &mut Follower) {
+        if *self.followed.get_or_insert_with(|| files.main.clone()) != files.main {
+            return;
+        }
         self.add(&files.main, follower);
         for s in &files.subagents {
             self.add(&s.transcript, follower);
@@ -187,7 +259,7 @@ mod tests {
     }
 
     fn newest(t: &tempfile::TempDir) -> Option<SessionFiles> {
-        FsLocator.newest(Path::new("/work/app"), t.path())
+        FsLocator.newest(&[PathBuf::from("/work/app")], t.path())
     }
 
     #[test]
@@ -364,6 +436,146 @@ mod tests {
         disc.sync(&files, &mut f);
         let events = format!("{:?}", f.poll().events);
         assert!(events.contains("developer"), "{events}");
+    }
+
+    /// Session `n` as a scan would report it, holding the given subagents.
+    fn listed(n: u8, subs: &std::collections::BTreeSet<u8>) -> SessionFiles {
+        let dir = PathBuf::from(format!("/nowhere/s{n}"));
+        SessionFiles {
+            main: dir.with_extension("jsonl"),
+            subagents: subs
+                .iter()
+                .map(|i| SubagentFiles {
+                    agent_id: format!("a{n}{i}"),
+                    transcript: dir.join(format!("agent-a{i}.jsonl")),
+                    meta: dir.join(format!("agent-a{i}.meta.json")),
+                })
+                .collect(),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn files_from_a_second_session_are_never_added(
+            scans in prop::collection::vec(
+                (0u8..3, prop::collection::btree_set(0u8..6, 0..4)),
+                1..12,
+            ),
+        ) {
+            let (mut disc, mut f) = (Discovery::default(), Follower::new());
+            for (n, subs) in &scans {
+                disc.sync(&listed(*n, subs), &mut f);
+            }
+            let expected: HashSet<PathBuf> = scans
+                .iter()
+                .filter(|(n, _)| *n == scans[0].0)
+                .flat_map(|(n, subs)| {
+                    let files = listed(*n, subs);
+                    files.subagents.into_iter().map(|s| s.transcript).chain([files.main])
+                })
+                .collect();
+            prop_assert_eq!(f.len(), expected.len());
+            prop_assert_eq!(&disc.added, &expected);
+        }
+    }
+
+    #[test]
+    fn the_followed_session_gains_its_new_subagents_while_a_newer_session_is_ignored() {
+        let (t, d) = home();
+        write(&d.join("old.jsonl"), "");
+        touch(&d.join("old.jsonl"), 1);
+        let projects = [PathBuf::from("/work/app")];
+        let (mut disc, mut f) = (Discovery::default(), Follower::new());
+        let mut scan = |f: &mut Follower| disc.scan(&FsLocator, &projects, t.path(), f);
+        assert_eq!(scan(&mut f), None);
+        write(&d.join("new.jsonl"), "");
+        write(&d.join("new/subagents/agent-b1.jsonl"), "");
+        write(&d.join("old/subagents/agent-a1.jsonl"), "");
+        assert_eq!(scan(&mut f), Some(NEWER_SESSION_HINT));
+        assert_eq!(scan(&mut f), None, "said once");
+        assert_eq!(f.len(), 2, "old.jsonl and its subagent only");
+    }
+
+    #[test]
+    fn a_scan_with_no_session_yet_follows_the_first_one_that_appears() {
+        let (t, d) = home();
+        let projects = [PathBuf::from("/work/app")];
+        let (mut disc, mut f) = (Discovery::default(), Follower::new());
+        assert_eq!(disc.scan(&FsLocator, &projects, t.path(), &mut f), None);
+        assert_eq!(f.len(), 0);
+        write(&d.join("s1.jsonl"), "");
+        assert_eq!(disc.scan(&FsLocator, &projects, t.path(), &mut f), None);
+        assert_eq!(f.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_directory_swapped_for_a_link_is_not_listed_again() {
+        let (t, d) = home();
+        write(&d.join("s1.jsonl"), "");
+        assert!(FsLocator.files(&d.join("s1.jsonl")).is_some());
+        let moved = t.path().join("moved");
+        fs::rename(&d, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &d).unwrap();
+        assert_eq!(FsLocator.files(&d.join("s1.jsonl")), None);
+    }
+
+    #[test]
+    fn the_newest_session_is_taken_across_both_paths_of_a_project() {
+        let (t, d) = home();
+        let raw = t.path().join("projects").join(slug(Path::new("/link/app")));
+        write(&d.join("canon.jsonl"), "");
+        write(&raw.join("raw.jsonl"), "");
+        let projects = [PathBuf::from("/work/app"), PathBuf::from("/link/app")];
+        let main = || FsLocator.newest(&projects, t.path()).unwrap().main;
+        touch(&d.join("canon.jsonl"), 1);
+        touch(&raw.join("raw.jsonl"), 2);
+        assert_eq!(main(), raw.join("raw.jsonl"));
+        touch(&d.join("canon.jsonl"), 3);
+        assert_eq!(main(), d.join("canon.jsonl"));
+    }
+
+    #[test]
+    fn the_given_path_is_tried_only_when_it_names_a_different_directory_plainly() {
+        let canon = Path::new("/real/app");
+        let paths = |given: &str| project_paths(Path::new(given), canon);
+        assert_eq!(paths("/real/app/"), [canon]);
+        assert_eq!(paths("/link/./app/"), [canon, Path::new("/link/app")]);
+        assert_eq!(paths("/link/x/../app"), [canon]);
+        assert_eq!(paths(""), [canon]);
+        let relative = paths("some-link");
+        assert_eq!(
+            relative[1],
+            std::env::current_dir().unwrap().join("some-link")
+        );
+    }
+
+    #[test]
+    fn an_empty_slug_never_lists_the_projects_directory_itself() {
+        let t = tempfile::tempdir().unwrap();
+        write(&t.path().join("projects/stray.jsonl"), "");
+        assert_eq!(FsLocator.newest(&[PathBuf::new()], t.path()), None);
+    }
+
+    proptest! {
+        #[test]
+        fn lookup_by_any_given_and_canonical_path_is_total_and_stays_in_its_slug_directory(
+            given in any::<String>(),
+            canonical in any::<String>(),
+        ) {
+            let (t, d) = home();
+            write(&d.join("s1.jsonl"), "");
+            let projects = project_paths(Path::new(&given), Path::new(&canonical));
+            prop_assert!((1..=2).contains(&projects.len()));
+            if let Some(files) = FsLocator.newest(&projects, t.path()) {
+                let dir = files.main.parent().unwrap();
+                let root = t.path().join("projects");
+                prop_assert_eq!(dir.parent(), Some(root.as_path()));
+                prop_assert!(projects.iter().any(|p| dir.file_name()
+                    == Some(std::ffi::OsStr::new(&slug(p)))));
+            }
+            let _ = FsLocator.files(Path::new(&given));
+        }
     }
 
     #[test]
