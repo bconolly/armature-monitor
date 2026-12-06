@@ -68,7 +68,18 @@ pub fn spawn_plan_feed<S: PlanSource + 'static>(
         let mut every = tokio::time::interval(period);
         loop {
             every.tick().await;
-            if let Some(lane) = feed.step(clock.now_ms()) {
+            let now = clock.now_ms();
+            // Looking at and reading the files blocks, so it stays off the async workers.
+            let Ok((back, lane)) = tokio::task::spawn_blocking(move || {
+                let lane = feed.step(now);
+                (feed, lane)
+            })
+            .await
+            else {
+                return;
+            };
+            feed = back;
+            if let Some(lane) = lane {
                 state.lane(lane).await;
             }
         }
@@ -182,6 +193,55 @@ mod tests {
             panic!("expected a lane delta, got {:?}", d.event)
         };
         assert_eq!(l[0].tasks[0].state_text, "done");
+    }
+
+    /// Notes the thread of every call, so a test can see where the blocking work ran.
+    #[derive(Clone, Default)]
+    struct Threads(Arc<std::sync::Mutex<Vec<(&'static str, std::thread::ThreadId)>>>);
+
+    impl Threads {
+        fn note(&self, call: &'static str) {
+            let id = std::thread::current().id();
+            self.0.lock().unwrap().push((call, id));
+        }
+    }
+
+    impl PlanSource for Threads {
+        fn changed(&mut self) -> bool {
+            self.note("changed");
+            // One change, then quiet, so a read follows.
+            self.0.lock().unwrap().len() == 1
+        }
+
+        fn read(&mut self) -> crate::ports::PlanText {
+            self.note("read");
+            crate::ports::PlanText::default()
+        }
+    }
+
+    // A current-thread runtime: the test's thread is the only async worker.
+    #[tokio::test]
+    async fn the_source_is_never_called_on_the_async_runtime() {
+        let src = Threads::default();
+        let clock = Arc::new(crate::adapters::clock::SystemClock);
+        spawn_plan_feed(
+            spawn_state(30_000),
+            src.clone(),
+            clock,
+            Duration::from_millis(50),
+        );
+        let read_seen = || src.0.lock().unwrap().iter().any(|(c, _)| *c == "read");
+        for _ in 0..200 {
+            if read_seen() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(read_seen(), "the source was never read");
+        let here = std::thread::current().id();
+        for (call, id) in src.0.lock().unwrap().iter() {
+            assert_ne!(*id, here, "{call} ran on the async runtime");
+        }
     }
 
     proptest! {

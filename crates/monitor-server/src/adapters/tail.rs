@@ -388,6 +388,24 @@ mod tests {
         panic!("the line never reached the state");
     }
 
+    // The hook finds session files and reads progress.md, so it must not hold a worker.
+    #[tokio::test]
+    async fn the_hook_runs_off_the_async_runtime() {
+        let here = std::thread::current().id();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(run_with(
+            Follower::new(),
+            crate::app::state::spawn_state(30_000),
+            std::time::Duration::from_millis(5),
+            move |_| {
+                let _ = tx.send(std::thread::current().id());
+                None
+            },
+        ));
+        let ran_on = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await;
+        assert_ne!(ran_on.unwrap().unwrap(), here);
+    }
+
     #[test]
     fn only_a_regular_file_is_tailed_even_while_it_is_swapped() {
         for swap in [false, true] {
