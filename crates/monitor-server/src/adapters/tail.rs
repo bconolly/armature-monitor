@@ -72,8 +72,11 @@ impl TranscriptSource for FileTail {
         let (len, id) = (meta.len(), file_id(&meta));
         let rotated = self.started && (len < self.offset || id != self.id);
         if !self.started || rotated {
-            self.offset = len.saturating_sub(self.replay_cap);
-            self.align = self.offset > 0;
+            let cut = len.saturating_sub(self.replay_cap);
+            self.align = cut > 0;
+            // Entering one byte early makes a cut that lands on a line start drop only the
+            // `\n` before it, not the line.
+            self.offset = cut.saturating_sub(1);
             self.started = true;
             self.id = id;
         }
@@ -190,6 +193,7 @@ mod tests {
     };
     use crate::ports::fake::MemSource;
     use monitor_core::Event;
+    use proptest::prelude::*;
     use std::io::Write;
 
     fn append(path: &std::path::Path, bytes: &[u8]) {
@@ -256,6 +260,36 @@ mod tests {
         let mut t = FileTail::with_replay_cap(p, 7);
         // The last 7 bytes start inside the second line, which is dropped.
         assert_eq!(poll(&mut t).bytes, b"cccc\n");
+    }
+
+    #[test]
+    fn a_cut_exactly_on_a_line_start_keeps_that_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s.jsonl");
+        append(&p, b"aaaa\nbbbb\ncccc\n");
+        let mut t = FileTail::with_replay_cap(p, 10);
+        assert_eq!(poll(&mut t).bytes, b"bbbb\ncccc\n");
+    }
+
+    proptest! {
+        #[test]
+        fn every_line_starting_at_or_after_the_cut_is_kept_and_nothing_before_it(
+            lines in prop::collection::vec("[ab]{0,4}", 0..8),
+            tail in "[ab]{0,3}",
+            cap in 0u64..48,
+        ) {
+            let body: String = lines.iter().map(|l| format!("{l}\n")).chain([tail]).collect();
+            let body = body.into_bytes();
+            let dir = tempfile::tempdir().unwrap();
+            let p = dir.path().join("s.jsonl");
+            std::fs::write(&p, &body).unwrap();
+            let cut = body.len().saturating_sub(cap as usize);
+            let first_start = (cut..body.len()).find(|&i| i == 0 || body[i - 1] == b'\n');
+            let expected = first_start.map_or(&[][..], |i| &body[i..]);
+            let mut t = FileTail::with_replay_cap(p, cap);
+            prop_assert_eq!(&poll(&mut t).bytes[..], expected);
+            prop_assert!(poll(&mut t).bytes.is_empty());
+        }
     }
 
     #[test]
