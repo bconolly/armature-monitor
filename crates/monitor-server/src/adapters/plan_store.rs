@@ -519,9 +519,11 @@ mod tests {
             ],
         );
         let lead = part(&["."], &["", "..", "~", " .", "x."]);
+        // No bad tail may join the parts before it into a store name: a bare
+        // "tmp" would turn `plan.md.1` with an empty number into one.
         let tail = part(
             &[".tmp"],
-            &["", ".TMP", ".tmp~", ".tmp.bak", ".temp", ".tmp ", "tmp"],
+            &["", ".TMP", ".tmp~", ".tmp.bak", ".temp", ".tmp ", "-tmp"],
         );
         (lead, file, pid, seq, tail).prop_map(|(l, f, p, n, t)| {
             let ok = l.1 && f.1 && p.1 && n.1 && t.1;
@@ -925,6 +927,23 @@ mod tests {
             assert_eq!(r, Err(StoreError::Unsafe), "link: {link}");
             decoy.assert_untouched_and_restore();
             assert_eq!(store.read_marker(), Ok(None));
+        }
+    }
+
+    #[test]
+    fn temp_names_are_told_from_look_alikes() {
+        for ours in [".plan.md.1.1.tmp", ".APPROVED.4294967295.0.tmp"] {
+            assert!(is_temp_name(ours), "{ours}");
+        }
+        for other in [
+            ".plan.md.1.1-tmp",
+            ".plan.md.1.1tmp",
+            ".plan.md.1.1..tmp",
+            ".plan.md.1.tmp",
+            ".plan.md.0.1.tmp",
+            ".plan.md.01.1.tmp",
+        ] {
+            assert!(!is_temp_name(other), "{other}");
         }
     }
 
