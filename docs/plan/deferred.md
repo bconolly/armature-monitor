@@ -144,14 +144,14 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T22-sec-1 | T22 | crates/monitor-core/src/gate/nonce.rs:35 NonceBook derives Debug and would print the nonce id if logged; hand-write a redacting Debug before T25 | security-reviewer | fixed in T25 |
 | T22-sec-2 | T22 | crates/monitor-core/src/gate/nonce.rs issue accepts any id string; the server must issue at least 128-bit OS-RNG ids and reject short ones | security-reviewer | fixed in T25 |
 | T22-sec-3 | T22 | crates/monitor-core/src/gate/nonce.rs expiry trusts the caller's now; use a monotonic clock in T25 | security-reviewer | fixed in T25 |
-| T23-code-1 | T23 | crates/monitor-server/src/adapters/plan_store.rs:108 file mode is masked by the umask so a 0664 doc is rewritten as 0644; set_permissions after open and test 0664 | code-reviewer | planned in T57 |
+| T23-code-1 | T23 | crates/monitor-server/src/adapters/plan_store.rs:108 file mode is masked by the umask so a 0664 doc is rewritten as 0644; set_permissions after open and test 0664 | code-reviewer | fixed in T57 |
 | T23-code-2 | T23 | crates/monitor-server/src/adapters/plan_store.rs:83 open follows links and blocks if the file is swapped for a FIFO after the check; open with O_NOFOLLOW and O_NONBLOCK and check the handle | code-reviewer | fixed in T49 |
-| T23-code-3 | T23 | crates/monitor-server/src/adapters/plan_store.rs:113 docs/plan swapped for a link between check_dir and rename can redirect the write; use openat or recheck before rename and document the window | code-reviewer | planned in T57 |
+| T23-code-3 | T23 | crates/monitor-server/src/adapters/plan_store.rs:113 docs/plan swapped for a link between check_dir and rename can redirect the write; use openat or recheck before rename and document the window | code-reviewer | fixed in T57 |
 | T23-code-4 | T23 | crates/monitor-server/src/adapters/plan_store.rs:251 the allow-list property restates the implementation and rarely generates a real name; use a literal oracle and mix the five names in | code-reviewer | planned in T64 |
 | T23-sec-1 | T23 | crates/monitor-server/src/adapters/plan_store.rs read_file FIFO swap blocks under the store mutex and stalls all writes; same fix as T23-code-2 | security-reviewer | fixed in T49 |
-| T23-sec-2 | T23 | crates/monitor-server/src/adapters/plan_store.rs path-based operations after check_dir leave a same-user directory swap window; directory-relative calls would close it | security-reviewer | planned in T57 |
-| T23-sec-3 | T23 | crates/monitor-server/src/adapters/plan_store.rs a crash between temp create and rename leaves a full-content temp file in docs/plan; sweep at startup | security-reviewer | planned in T57 |
-| T23-sec-4 | T23 | crates/monitor-server/src/adapters/plan_store.rs present and list read and hash up to 10 MiB to test existence; use lstat once routes poll them | security-reviewer | planned in T57 |
+| T23-sec-2 | T23 | crates/monitor-server/src/adapters/plan_store.rs path-based operations after check_dir leave a same-user directory swap window; directory-relative calls would close it | security-reviewer | open |
+| T23-sec-3 | T23 | crates/monitor-server/src/adapters/plan_store.rs a crash between temp create and rename leaves a full-content temp file in docs/plan; sweep at startup | security-reviewer | fixed in T57 |
+| T23-sec-4 | T23 | crates/monitor-server/src/adapters/plan_store.rs present and list read and hash up to 10 MiB to test existence; use lstat once routes poll them | security-reviewer | fixed in T57 |
 | T24-code-1 | T24 | crates/monitor-server/src/app/docs.rs:327 two property tests rarely reach the success branch or an allowed name; derive base from old and pick names from a small set | code-reviewer | planned in T64 |
 | T24-code-2 | T24 | crates/monitor-server/src/app/boot.rs:87 plan store is built once at start so docs created later 404 until restart and an Unsafe refusal is silent; create lazily and log the reason | code-reviewer | planned in T59 |
 | T24-sec-1 | T24 | docs/plan/security.md rows 49 and 53 name tests that differ from the code names get_returns_exact_bytes_unredacted and oversize_body_is_413_and_nothing_is_written | security-reviewer | planned in T44 |
@@ -276,9 +276,13 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T56-sec-4 | T56 | crates/monitor-server/src/app/gate.rs approve does not read the marker again before writing it | security-reviewer | open |
 | T56-sec-5 | T56 | crates/monitor-core/src/gate/tick.rs headings inside list items or blockquotes are not treated as doubtful | security-reviewer | open |
 | T56-sec-6 | T56 | crates/monitor-core/src/gate/tick.rs an indented underline after the approval line turns it into a heading but it is still ticked | security-reviewer | open |
-| T49-code-1 | T49 | crates/monitor-server/src/adapters/plan_store.rs:173 compare_and_write takes the file mode by path after reading through the handle | code-reviewer | open |
+| T49-code-1 | T49 | crates/monitor-server/src/adapters/plan_store.rs:173 compare_and_write takes the file mode by path after reading through the handle | code-reviewer | fixed in T57 |
 | T49-sec-1 | T49 | crates/monitor-server/src/adapters/fs_open.rs would open a device node at a watched path, which needs root to plant | security-reviewer | open |
 | T49-sec-2 | T49 | crates/monitor-server/src/adapters/fs_open.rs a non-blocking open of a pipe can release a blocked same-user writer | security-reviewer | open |
 | T49-sec-3 | T49 | crates/monitor-server/src/adapters directory swap after its check could be closed with held directory handles | security-reviewer | open |
 | T49-sec-4 | T49 | crates/monitor-server/src/adapters/fs_open.rs read_capped accepts hard-linked files unlike the plan store | security-reviewer | open |
 | SH-fix1-sec-1 | SH-fix1 | crates/monitor-core/src/code_view.rs one_sided relies on the body cap alone to bound its line count | security-reviewer | open |
+| T57-code-1 | T57 | crates/monitor-server/src/adapters/plan_store.rs:688 swap test comment claims the checked directory is unchanged but a temp file stays until the next start | code-reviewer | open |
+| T57-sec-1 | T57 | crates/monitor-server/src/adapters/plan_store.rs write_marker reads the existing marker mode by path | security-reviewer | open |
+| T57-sec-2 | T57 | crates/monitor-server/src/adapters/plan_store.rs a failed directory sync after rename returns an error with no audit line though the file changed | security-reviewer | open |
+| T57-sec-3 | T57 | crates/monitor-server/src/adapters/plan_store.rs startup sweep could spare the temp file of a running second monitor | security-reviewer | open |
