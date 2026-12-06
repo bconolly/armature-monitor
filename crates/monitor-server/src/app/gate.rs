@@ -13,12 +13,13 @@ use monitor_core::gate::tick::{
     approval_line_number, approval_line_ticked, tick_plan_approved, TickError, Ticked,
 };
 use monitor_core::gate::{
-    gate_from_read, ApprovalDate, BlobHash, GateState, Marker, NonceBook, MIN_ID_LEN,
+    gate_from_read, nonce_age_ms, ApprovalDate, BlobHash, ClockPair, GateState, Marker, NonceBook,
+    NonceError, Redeemed, MIN_ID_LEN,
 };
 use serde_json::{json, Value};
 
 use crate::app::docs::{from_store_error, Reply};
-use crate::ports::{AuditLine, AuditLog, Clock, Doc, Entropy, PlanStore, StoreError};
+use crate::ports::{AuditLine, AuditLog, Clock, Doc, Entropy, GateSource, PlanStore, StoreError};
 
 /// Largest request body either gate route reads.
 pub const MAX_BODY_BYTES: usize = 4096;
@@ -39,7 +40,10 @@ pub struct GateService {
 /// What the gate mutex guards. Held for the whole of a dialog or an approval, so two approvals
 /// cannot interleave and a nonce is spent before any write.
 struct Inner {
+    /// Its times are ages: a nonce is issued at 0 and redeemed at its age.
     nonces: NonceBook,
+    /// Both clocks when the outstanding nonce was issued.
+    issued: ClockPair,
     entropy: Box<dyn Entropy + Send>,
 }
 
@@ -123,9 +127,9 @@ struct GateRead {
     marker_error: Option<StoreError>,
 }
 
-fn read_gate(store: &dyn PlanStore) -> Result<GateRead, StoreError> {
-    let plan = store.read(PLAN)?;
-    let marker = store.read_marker();
+fn read_gate<S: GateSource + ?Sized>(source: &S) -> Result<GateRead, StoreError> {
+    let plan = source.plan_doc()?;
+    let marker = source.marker_bytes();
     let ticked = approval_line_ticked(&plan.bytes);
     let gate = gate_from_read(Some(&plan.hash), ticked, &marker);
     Ok(GateRead {
@@ -137,8 +141,21 @@ fn read_gate(store: &dyn PlanStore) -> Result<GateRead, StoreError> {
 
 /// The gate state from disk alone. A plan that cannot be read is `Hidden`: nothing to approve.
 /// A marker that cannot be read is `Unreadable`.
-pub fn gate_from_disk(store: &dyn PlanStore) -> GateState {
-    read_gate(store).map_or(GateState::Hidden, |r| r.gate)
+pub fn gate_from_disk<S: GateSource + ?Sized>(source: &S) -> GateState {
+    read_gate(source).map_or(GateState::Hidden, |r| r.gate)
+}
+
+/// The end of a request refused before the transaction began.
+fn unredeemed(reply: Reply, spent: bool) -> (Reply, Step) {
+    let failed = Step::START.apply(Outcome::Failed(Failure::Refused));
+    let ended = match failed {
+        Ok(f) if spent => f.apply(Outcome::NonceConsumed),
+        other => other,
+    };
+    match ended {
+        Ok(end) => (reply, end),
+        Err(_) => (internal("internal"), Step::START),
+    }
 }
 
 struct Approved {
@@ -159,6 +176,10 @@ impl GateService {
             clock,
             inner: Mutex::new(Inner {
                 nonces: NonceBook::new(),
+                issued: ClockPair {
+                    mono_ms: 0,
+                    wall_ms: 0,
+                },
                 entropy,
             }),
         }
@@ -166,6 +187,13 @@ impl GateService {
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn clocks(&self) -> ClockPair {
+        ClockPair {
+            mono_ms: self.clock.monotonic_ms(),
+            wall_ms: self.clock.now_ms(),
+        }
     }
 
     /// The gate state, always from disk: plan hash, approval line and marker bytes.
@@ -214,13 +242,14 @@ impl GateService {
             return internal("entropy");
         }
         let id = hex(&raw);
-        let now = self.clock.monotonic_ms();
-        let issued = inner
+        let now = self.clocks();
+        let issue = inner
             .nonces
-            .issue(id.clone(), plan.hash, approved.clone(), now);
-        if issued.is_err() {
+            .issue(id.clone(), plan.hash, approved.clone(), 0);
+        if issue.is_err() {
             return internal("internal");
         }
+        inner.issued = now;
         reply(
             200,
             json!({
@@ -237,12 +266,17 @@ impl GateService {
         self.approve_traced(body).0
     }
 
-    /// `POST /api/gate/approve`, returning the step the transaction ended on as well. Every
-    /// path ends on a terminal step: `Done`, or `FailedConsumed` after any failure.
+    /// `POST /api/gate/approve`, returning the step the transaction ended on as well. A path
+    /// that spent the nonce ends on a terminal step, `Done` or `FailedConsumed`; a request that
+    /// spent none ends on `Failed`.
     pub fn approve_traced(&self, body: &[u8]) -> (Reply, Step) {
         let mut inner = self.lock();
         let mut step = Step::START;
-        match self.attempt(&mut inner.nonces, &mut step, body) {
+        let result = match self.redeem(&mut inner, body) {
+            Ok(redeemed) => self.attempt(&mut step, &redeemed),
+            Err((reply, spent)) => return unredeemed(reply, spent),
+        };
+        match result {
             Ok(done) => match step.apply(Outcome::NonceConsumed) {
                 Ok(end) => {
                     self.audit.record(AuditLine(format!(
@@ -273,19 +307,20 @@ impl GateService {
         }
     }
 
-    /// Steps 1 to 5 of the approval. The nonce is spent by `redeem` before anything is read or
-    /// written, so no failure after it can leave it usable; the step machine records that.
-    fn attempt(
-        &self,
-        nonces: &mut NonceBook,
-        step: &mut Step,
-        body: &[u8],
-    ) -> Result<Approved, Refusal> {
+    /// Spends the nonce before anything is read or written, so no later failure can leave it
+    /// usable. A refusal says whether a nonce was spent all the same.
+    fn redeem(&self, inner: &mut Inner, body: &[u8]) -> Result<Redeemed, (Reply, bool)> {
         let (nonce, hash) = parse_approve(body)
-            .ok_or_else(|| refused(reply(400, json!({ "error": "bad_body" }))))?;
-        let redeemed = nonces
-            .redeem(&nonce, &hash, self.clock.monotonic_ms())
-            .map_err(|_| refused(reason(409, "nonce_invalid")))?;
+            .ok_or_else(|| (reply(400, json!({ "error": "bad_body" })), false))?;
+        let age = nonce_age_ms(inner.issued, self.clocks());
+        inner.nonces.redeem(&nonce, &hash, age).map_err(|e| {
+            let spent = e == NonceError::HashMismatch;
+            (reason(409, "nonce_invalid"), spent)
+        })
+    }
+
+    /// Steps 1 to 5 of the approval, after the nonce is spent.
+    fn attempt(&self, step: &mut Step, redeemed: &Redeemed) -> Result<Approved, Refusal> {
         // Read before anything is written, so a missing date cannot leave a ticked plan.
         let date = self
             .clock
@@ -307,10 +342,14 @@ impl GateService {
             date,
             hash: written.clone(),
         };
-        self.store.write_marker(&marker).map_err(|e| Refusal {
-            failure: Failure::MarkerWrite,
-            reply: from_store_error(&e),
-        })?;
+        // As the dialog does, nothing is written over a marker that cannot be read.
+        self.store
+            .read_marker()
+            .and_then(|_| self.store.write_marker(&marker))
+            .map_err(|e| Refusal {
+                failure: Failure::MarkerWrite,
+                reply: from_store_error(&e),
+            })?;
         advance(step, Outcome::MarkerWritten)?;
         Ok(Approved {
             date,
@@ -354,7 +393,7 @@ impl GateService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::{AuditLine, Doc, EntropyError, StoreError};
+    use crate::ports::{AuditLine, Doc, EntropyError, ReadOnlyGate, StoreError};
     use monitor_core::gate::approval::Failure;
     use monitor_core::gate::{ApprovalDate, BlobHash, Marker, NONCE_TTL_MS};
     use proptest::prelude::*;
@@ -398,6 +437,7 @@ mod tests {
         log: Mutex<Vec<&'static str>>,
         fail_plan_write: AtomicBool,
         fail_marker_write: AtomicBool,
+        fail_marker_read: AtomicBool,
         /// Writes the marker with another day than it was given.
         skew_marker_date: AtomicBool,
         /// Lands just before the next compare, as an agent's edit would.
@@ -468,6 +508,9 @@ mod tests {
             Ok(BlobHash::of_blob(bytes))
         }
         fn read_marker(&self) -> Result<Option<Vec<u8>>, StoreError> {
+            if self.fail_marker_read.load(Ordering::SeqCst) {
+                return Err(StoreError::Unsafe);
+            }
             Ok(self.marker())
         }
         fn write_marker(&self, m: &Marker) -> Result<(), StoreError> {
@@ -495,14 +538,14 @@ mod tests {
         }
     }
 
-    /// Wall time is pinned at 0 and never read for expiry; only the monotonic reading moves.
     struct Clk {
+        wall: AtomicU64,
         mono: AtomicU64,
         has_date: AtomicBool,
     }
     impl Clock for Clk {
         fn now_ms(&self) -> u64 {
-            0
+            self.wall.load(Ordering::SeqCst)
         }
         fn monotonic_ms(&self) -> u64 {
             self.mono.load(Ordering::SeqCst)
@@ -547,6 +590,7 @@ mod tests {
         let disk = Disk::with_plan(plan);
         let audit = Arc::new(Capture::default());
         let clock = Arc::new(Clk {
+            wall: AtomicU64::new(1_000_000),
             mono: AtomicU64::new(1_000),
             has_date: AtomicBool::new(true),
         });
@@ -727,7 +771,7 @@ mod tests {
             (again.status, &again.body["reason"]),
             (409, &json!("nonce_invalid"))
         );
-        assert!(matches!(step, Step::FailedConsumed(_)));
+        assert_eq!(step, Step::Failed(Failure::Refused));
         assert_eq!(r.disk.writes(), writes);
     }
 
@@ -798,6 +842,52 @@ mod tests {
         let (n, h) = r.open();
         r.clock.mono.fetch_add(NONCE_TTL_MS - 1, Ordering::SeqCst);
         assert_eq!(r.approve(&n, &h).0.status, 200);
+    }
+
+    #[test]
+    fn a_nonce_slept_past_its_life_is_expired_though_the_monotonic_clock_stood_still() {
+        let r = rig(PLAN);
+        let (n, h) = r.open();
+        r.clock.wall.fetch_add(NONCE_TTL_MS, Ordering::SeqCst);
+        assert_eq!(r.approve(&n, &h).0.body["reason"], "nonce_invalid");
+        assert!(r.disk.writes().is_empty());
+        let (n, h) = r.open();
+        r.clock.wall.fetch_add(NONCE_TTL_MS - 1, Ordering::SeqCst);
+        assert_eq!(r.approve(&n, &h).0.status, 200);
+    }
+
+    #[test]
+    fn the_trace_records_a_consumed_nonce_only_when_one_was() {
+        let r = rig(PLAN);
+        let (n, h) = r.open();
+        let unspent = Step::Failed(Failure::Refused);
+        assert_eq!(r.svc.approve_traced(b"not json").1, unspent);
+        assert_eq!(r.approve(&"0".repeat(32), &h).1, unspent);
+        let spent = Step::FailedConsumed(Failure::Refused);
+        assert_eq!(r.approve(&n, &BlobHash::of_blob(b"no")).1, spent);
+        // Already spent: nothing is consumed a second time.
+        assert_eq!(r.approve(&n, &h).1, unspent);
+    }
+
+    #[test]
+    fn a_marker_that_cannot_be_read_at_approval_is_not_written_over() {
+        let r = rig(PLAN);
+        let (n, h) = r.open();
+        r.disk.fail_marker_read.store(true, Ordering::SeqCst);
+        let (reply, step) = r.approve(&n, &h);
+        assert_ne!(reply.status, 200);
+        assert_eq!(step, Step::FailedConsumed(Failure::MarkerWrite));
+        assert_eq!((r.disk.writes(), r.disk.marker()), (vec!["plan"], None));
+    }
+
+    #[test]
+    fn the_read_only_view_gives_the_gate_the_service_gives() {
+        let r = rig(PLAN);
+        let view = ReadOnlyGate::new(r.disk.clone());
+        assert_eq!(gate_from_disk(&view), GateState::ReviewAndApprove);
+        let (n, h) = r.open();
+        r.approve(&n, &h);
+        assert!(approved(gate_from_disk(&view)));
     }
 
     #[test]
@@ -881,7 +971,7 @@ mod tests {
         ] {
             let (reply, step) = r.svc.approve_traced(b.to_string().as_bytes());
             assert_eq!(reply.status, 400, "{b}");
-            assert!(step.is_terminal());
+            assert_eq!(step, Step::Failed(Failure::Refused));
         }
         assert_eq!(r.svc.approve_traced(b"not json").0.status, 400);
         assert!(r.disk.writes().is_empty());
@@ -977,6 +1067,7 @@ mod tests {
         WrongHash,
         BadNonce,
         Expired,
+        Slept,
         NoDate,
     }
 
@@ -990,6 +1081,7 @@ mod tests {
             Just(Fault::WrongHash),
             Just(Fault::BadNonce),
             Just(Fault::Expired),
+            Just(Fault::Slept),
             Just(Fault::NoDate),
         ]
     }
@@ -1016,10 +1108,13 @@ mod tests {
                 Fault::WrongHash => hash = BlobHash::of_blob(b"not it"),
                 Fault::BadNonce => nonce = "0".repeat(32),
                 Fault::Expired => { r.clock.mono.fetch_add(NONCE_TTL_MS, Ordering::SeqCst); }
+                Fault::Slept => { r.clock.wall.fetch_add(NONCE_TTL_MS, Ordering::SeqCst); }
                 Fault::NoDate => r.clock.has_date.store(false, Ordering::SeqCst),
             }
             let (reply, step) = r.approve(&nonce, &hash);
-            prop_assert!(step.is_terminal(), "{f:?} ended at {step:?}");
+            // Redeem returns Ok or HashMismatch unless the id is unknown or expired.
+            let spent = !matches!(f, Fault::BadNonce | Fault::Expired | Fault::Slept);
+            prop_assert_eq!(step.is_terminal(), spent, "{:?} ended at {:?}", f, step);
             let marker_written = r.disk.writes().contains(&"marker");
             prop_assert_eq!(step == Step::Done, reply.status == 200);
             prop_assert_eq!(step.marker_reached(), marker_written);
@@ -1036,11 +1131,27 @@ mod tests {
         }
 
         #[test]
+        fn a_nonce_expires_by_whichever_clock_ran_longer(
+            mono in 0..2 * NONCE_TTL_MS,
+            wall in -(2 * NONCE_TTL_MS as i64)..2 * NONCE_TTL_MS as i64,
+        ) {
+            let r = rig(PLAN);
+            let (n, h) = r.open();
+            r.clock.mono.fetch_add(mono, Ordering::SeqCst);
+            // The wall clock may also be set back.
+            r.clock.wall.store(1_000_000u64.saturating_add_signed(wall), Ordering::SeqCst);
+            let expired = mono >= NONCE_TTL_MS || wall >= NONCE_TTL_MS as i64;
+            let (reply, step) = r.approve(&n, &h);
+            prop_assert_eq!(reply.status == 200, !expired);
+            prop_assert_eq!(step.is_terminal(), !expired);
+        }
+
+        #[test]
         fn approve_never_panics_on_arbitrary_bodies(bytes in prop::collection::vec(any::<u8>(), 0..300)) {
             let r = rig(PLAN);
             let (reply, step) = r.svc.approve_traced(&bytes);
             prop_assert!(matches!(reply.status, 400 | 409));
-            prop_assert!(step.is_terminal());
+            prop_assert_eq!(step, Step::Failed(Failure::Refused));
             prop_assert!(r.disk.writes().is_empty());
         }
 
@@ -1050,7 +1161,7 @@ mod tests {
             let body = json!({"nonce": nonce, "hash": hash, extra: [null, {"a": 1}]});
             let (reply, step) = r.svc.approve_traced(body.to_string().as_bytes());
             prop_assert!(matches!(reply.status, 400 | 409));
-            prop_assert!(step.is_terminal());
+            prop_assert_eq!(step, Step::Failed(Failure::Refused));
             prop_assert!(r.disk.writes().is_empty());
         }
     }

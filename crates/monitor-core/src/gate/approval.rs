@@ -16,7 +16,7 @@ pub enum Step {
     PlanUnchanged,
     MarkerWritten,
     Done,
-    /// A step failed; the nonce is still live and must be consumed next.
+    /// A step failed. The trace ends here when the failure came before any nonce was spent.
     Failed(Failure),
     /// The nonce is consumed after a failure, so a retry needs a fresh dialog.
     FailedConsumed(Failure),

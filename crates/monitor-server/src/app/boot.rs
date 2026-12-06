@@ -24,7 +24,7 @@ use crate::app::plan::spawn_plan_feed;
 use crate::app::state::{spawn_state, spawn_ticker};
 use crate::cli::Cli;
 use crate::http::static_files::Diag;
-use crate::ports::{AuditLog, BrowserOpener, PlanStore, StoreError};
+use crate::ports::{AuditLog, BrowserOpener, PlanStore, ReadOnlyGate, StoreError};
 
 const RESCAN_EVERY: Duration = Duration::from_secs(1);
 const PLAN_POLL: Duration = Duration::from_millis(250);
@@ -128,10 +128,10 @@ pub async fn start(
         Box::new(OsEntropy),
     ));
     let state = spawn_state(cli.active_window_secs.saturating_mul(1000));
-    // Read-only: the feed holds a closure over the store's reads, not the approval service.
+    // The feed holds the store narrowed to its two reads, and no approval service.
     // Each poll also looks again for a plan directory that was not there before.
-    let read = plan.clone();
-    spawn_gate_feed(state.clone(), move || gate_from_disk(&*read), GATE_POLL);
+    let read = ReadOnlyGate::new(plan.clone());
+    spawn_gate_feed(state.clone(), move || gate_from_disk(&read), GATE_POLL);
     spawn_ticker(state.clone(), Arc::new(SystemClock), Duration::from_secs(1));
     spawn_plan_feed(
         state.clone(),
@@ -491,6 +491,7 @@ mod tests {
             ("x-monitor-token", token.as_str()),
             ("origin", origin.as_str()),
             ("content-type", "application/json"),
+            ("sec-fetch-site", "same-origin"),
         ];
         let call = |method, path| request(addr, method, path, &host, &h, b"{}");
         assert_eq!(call("GET", "/api/docs").await.status, 404);

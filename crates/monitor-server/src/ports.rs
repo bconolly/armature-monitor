@@ -3,6 +3,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Source of random bytes; the real one is the OS RNG, tests use a fixed one.
 pub trait Entropy {
@@ -17,7 +18,8 @@ pub struct EntropyError;
 pub trait Clock: Send + Sync {
     fn now_ms(&self) -> u64;
     /// Milliseconds since an arbitrary start that never go backwards, even when the wall clock
-    /// is set back. Nonce expiry runs on this, so a clock change cannot revive a nonce.
+    /// is set back. Nonce expiry takes the longer of this and `now_ms`, so setting the wall
+    /// clock back cannot extend a nonce, and neither can sleep, which this may not count.
     fn monotonic_ms(&self) -> u64;
     /// Today in the machine's local time zone, for the approval marker. `None` when the local
     /// date cannot be read or is outside `dd/mm/yyyy`.
@@ -236,4 +238,38 @@ pub trait PlanStore: Send + Sync {
     /// Raw marker bytes, `None` when there is no marker.
     fn read_marker(&self) -> Result<Option<Vec<u8>>, StoreError>;
     fn write_marker(&self, marker: &monitor_core::gate::Marker) -> Result<(), StoreError>;
+}
+
+/// What the gate display needs from the plan directory: reads only.
+pub trait GateSource: Send + Sync {
+    fn plan_doc(&self) -> Result<Doc, StoreError>;
+    fn marker_bytes(&self) -> Result<Option<Vec<u8>>, StoreError>;
+}
+
+impl<S: PlanStore + ?Sized> GateSource for S {
+    fn plan_doc(&self) -> Result<Doc, StoreError> {
+        self.read("plan.md")
+    }
+    fn marker_bytes(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        self.read_marker()
+    }
+}
+
+/// A store narrowed to `GateSource`, for a holder that must not be able to write.
+#[derive(Clone)]
+pub struct ReadOnlyGate(Arc<dyn PlanStore>);
+
+impl ReadOnlyGate {
+    pub fn new(store: Arc<dyn PlanStore>) -> Self {
+        Self(store)
+    }
+}
+
+impl GateSource for ReadOnlyGate {
+    fn plan_doc(&self) -> Result<Doc, StoreError> {
+        self.0.plan_doc()
+    }
+    fn marker_bytes(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        self.0.marker_bytes()
+    }
 }
