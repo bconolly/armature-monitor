@@ -1,7 +1,8 @@
 //! `GET /ws`: the live view socket. Server to client only.
 //!
 //! The browser token travels in `Sec-WebSocket-Protocol` as `monitor.<token>`
-//! so it never appears in a URL. The first message is a snapshot, then deltas;
+//! so it never appears in a URL. The offer must also name plain `monitor`, the
+//! only protocol ever answered. The first message is a snapshot, then deltas;
 //! after a broadcast lag a fresh snapshot replaces the missed deltas.
 
 use std::fmt;
@@ -23,6 +24,8 @@ use crate::app::state::{StateHandle, Subscription};
 use crate::http::guard::{Guard, OriginRule, Presented};
 
 pub const MAX_SOCKETS: usize = 8;
+/// The one protocol the server answers with.
+const PROTOCOL: &str = "monitor";
 const TOKEN_PREFIX: &str = "monitor.";
 /// A client that stops reading cannot hold a slot longer than this per message.
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -66,7 +69,7 @@ fn offered(headers: &HeaderMap) -> (Option<&str>, bool) {
     for v in headers.get_all(header::SEC_WEBSOCKET_PROTOCOL) {
         let Ok(v) = v.to_str() else { continue };
         for p in v.split(',').map(str::trim) {
-            plain |= p == "monitor";
+            plain |= p == PROTOCOL;
             if entry.is_none() && p.starts_with(TOKEN_PREFIX) {
                 entry = Some(p);
             }
@@ -89,7 +92,8 @@ async fn upgrade(
             .map(str::as_bytes),
     };
     // Browsers always send Origin on a socket upgrade, so a missing one is refused.
-    if st.guard.check(&presented, OriginRule::Exact).is_err() {
+    // Without the plain name the only protocol to answer with would be the token.
+    if st.guard.check(&presented, OriginRule::Exact).is_err() || !plain {
         return StatusCode::FORBIDDEN.into_response();
     }
     let ws = match ws {
@@ -99,14 +103,8 @@ async fn upgrade(
     let Ok(permit) = Arc::clone(&st.slots).try_acquire_owned() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    // Answer with the plain name when it was offered, so the token is not echoed.
-    let chosen = if plain {
-        "monitor".to_string()
-    } else {
-        entry.unwrap_or_default().to_string()
-    };
     let state = st.state.clone();
-    ws.protocols([chosen])
+    ws.protocols([PROTOCOL])
         .max_message_size(MAX_INBOUND_BYTES)
         .max_frame_size(MAX_INBOUND_BYTES)
         .on_upgrade(move |socket| serve(socket, state, permit))
@@ -176,8 +174,10 @@ mod tests {
     use crate::app::state::{spawn_state_with, StateHandle};
     use futures_util::{SinkExt, StreamExt};
     use monitor_core::{Edit, Event};
+    use proptest::prelude::*;
     use serde_json::Value;
     use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::{Error, Message};
 
@@ -192,7 +192,7 @@ mod tests {
         let listener = crate::http::bind_loopback(0).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let state = spawn_state_with(30_000, backlog);
-        let app = router(Guard::new(port, TOKEN), state.clone());
+        let app = router(Guard::new(port, TOKEN).expect("token"), state.clone());
         tokio::spawn(async move { axum::serve(listener, app).await });
         Server { port, state }
     }
@@ -223,7 +223,7 @@ mod tests {
         );
         h.insert(
             "Sec-WebSocket-Protocol",
-            format!("monitor.{TOKEN}").parse().unwrap(),
+            format!("monitor, monitor.{TOKEN}").parse().unwrap(),
         );
         tweak(h);
         let (ws, resp) = tokio_tungstenite::connect_async(req).await?;
@@ -326,6 +326,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_offer_without_the_plain_name_is_refused() {
+        let s = start(1024).await;
+        let r = connect_with(s.port, |h| {
+            h.insert(
+                "Sec-WebSocket-Protocol",
+                format!("monitor.{TOKEN}").parse().unwrap(),
+            );
+        })
+        .await;
+        assert_eq!(status(r), 403);
+    }
+
+    /// One raw upgrade with the given protocol header lines; returns the response head.
+    async fn upgrade_head(port: u16, offers: &[String]) -> String {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let mut req = format!(
+            "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n\
+             Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        );
+        for offer in offers {
+            req.push_str(&format!("Sec-WebSocket-Protocol: {offer}\r\n"));
+        }
+        req.push_str("\r\n");
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            let mut chunk = [0u8; 512];
+            let n = s.read(&mut chunk).await.unwrap();
+            assert!(n > 0, "closed before the head ended");
+            head.extend_from_slice(&chunk[..n]);
+        }
+        let end = head.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        String::from_utf8_lossy(&head[..end]).into_owned()
+    }
+
+    fn protocol_item() -> impl Strategy<Value = String> {
+        prop_oneof![
+            Just("monitor".to_string()),
+            Just(format!("monitor.{TOKEN}")),
+            Just(format!("monitor.{TOKEN}x")),
+            Just(TOKEN.to_string()),
+            Just("monitor.wrong".to_string()),
+            "[a-zA-Z0-9._-]{0,20}",
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn no_offer_gets_a_token_bearing_protocol_echoed(
+            lines in prop::collection::vec(prop::collection::vec(protocol_item(), 0..4), 0..3),
+        ) {
+            let offers: Vec<String> = lines.iter().map(|l| l.join(", ")).collect();
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let head = rt.block_on(async {
+                let s = start(8).await;
+                upgrade_head(s.port, &offers).await
+            });
+            prop_assert!(!head.contains(TOKEN), "{head}");
+
+            let items: Vec<&str> = lines.iter().flatten().map(String::as_str).collect();
+            let valid = format!("monitor.{TOKEN}");
+            let first_token = items.iter().find(|p| p.starts_with("monitor."));
+            let accepted = items.contains(&"monitor") && first_token == Some(&valid.as_str());
+            let status = if accepted { "HTTP/1.1 101" } else { "HTTP/1.1 403" };
+            prop_assert!(head.starts_with(status), "{head}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_foreign_missing_or_wrong_host_or_origin_is_refused() {
         let s = start(1024).await;
         let foreign = connect_with(s.port, |h| {
@@ -355,7 +427,7 @@ mod tests {
         .await;
         let shown = format!("{r:?}");
         assert!(!shown.contains(TOKEN), "{shown}");
-        let st = WsState::new(Guard::new(1, TOKEN), s.state.clone());
+        let st = WsState::new(Guard::new(1, TOKEN).expect("token"), s.state.clone());
         assert!(!format!("{st:?}").contains(TOKEN));
     }
 

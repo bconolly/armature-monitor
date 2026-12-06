@@ -186,7 +186,10 @@ mod tests {
         let addr = l.local_addr().unwrap();
         serve(
             l,
-            router(Guard::new(addr.port(), TOKEN), Some(Arc::new(svc))),
+            router(
+                Guard::new(addr.port(), TOKEN).expect("token"),
+                Some(Arc::new(svc)),
+            ),
         );
         Rig {
             dir,
@@ -406,7 +409,10 @@ mod tests {
     async fn without_a_plan_directory_the_dialog_is_closed() {
         let l = crate::http::bind_loopback(0).await.unwrap();
         let addr = l.local_addr().unwrap();
-        serve(l, router(Guard::new(addr.port(), TOKEN), None));
+        serve(
+            l,
+            router(Guard::new(addr.port(), TOKEN).expect("token"), None),
+        );
         let host = format!("127.0.0.1:{}", addr.port());
         let origin = format!("http://127.0.0.1:{}", addr.port());
         let h = [

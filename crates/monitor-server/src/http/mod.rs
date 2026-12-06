@@ -38,12 +38,16 @@ pub fn app(
     plan: Option<Arc<dyn PlanStore>>,
     gate: Option<Arc<GateService>>,
 ) -> Router {
-    let guard = Guard::new(port, launch.token());
-    ws::router(guard, state)
-        .merge(docs::router(Guard::new(port, launch.token()), plan))
-        .merge(gate::router(Guard::new(port, launch.token()), gate))
+    let guard = || launch_guard(port, &launch);
+    ws::router(guard(), state)
+        .merge(docs::router(guard(), plan))
+        .merge(gate::router(guard(), gate))
         .merge(static_files::router(launch, port, diag))
         .layer(axum::middleware::map_response(security_headers))
+}
+
+fn launch_guard(port: u16, launch: &Launch) -> Guard {
+    Guard::new(port, launch.token()).expect("a launch token is never empty")
 }
 
 async fn security_headers(mut res: Response) -> Response {

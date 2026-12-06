@@ -2,7 +2,7 @@
 //! HTTP layer only asks it to redeem).
 
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use subtle::ConstantTimeEq;
 
@@ -14,7 +14,8 @@ const SECRET_BYTES: usize = 32;
 /// `Debug` is written by hand so neither secret can reach a log.
 pub struct Launch {
     token: String,
-    code: Mutex<Option<String>>,
+    code: String,
+    used: AtomicBool,
 }
 
 impl fmt::Debug for Launch {
@@ -27,7 +28,8 @@ impl Launch {
     pub fn new(entropy: &mut dyn Entropy) -> Result<Self, EntropyError> {
         Ok(Launch {
             token: random_hex(entropy)?,
-            code: Mutex::new(Some(random_hex(entropy)?)),
+            code: random_hex(entropy)?,
+            used: AtomicBool::new(false),
         })
     }
 
@@ -37,35 +39,28 @@ impl Launch {
 
     /// The URL to print for the owner; `None` once the code has been used.
     pub fn launch_url(&self, port: u16) -> Option<String> {
-        let code = self.lock();
-        code.as_ref()
-            .map(|c| format!("http://127.0.0.1:{port}/?launch={c}"))
+        (!self.used()).then(|| format!("http://127.0.0.1:{port}/?launch={}", self.code))
     }
 
-    /// True once the code has been redeemed.
-    pub fn is_burned(&self) -> bool {
-        self.lock().is_none()
+    /// True if `presented` is the launch code and it has already been redeemed.
+    pub fn is_spent(&self, presented: &[u8]) -> bool {
+        self.is_code(presented) && self.used()
     }
 
     /// Returns the token if `presented` is the launch code, and burns the code.
-    /// A wrong guess does not burn it. The check and the burn share one lock,
-    /// so concurrent callers cannot both succeed.
+    /// A wrong guess does not burn it. The burn is one atomic swap, so
+    /// concurrent callers cannot both succeed.
     pub fn redeem(&self, presented: &[u8]) -> Option<&str> {
-        let mut code = self.lock();
-        let matches = code
-            .as_ref()
-            .is_some_and(|c| bool::from(c.as_bytes().ct_eq(presented)));
-        if matches {
-            *code = None;
-            Some(&self.token)
-        } else {
-            None
-        }
+        let first = self.is_code(presented) && !self.used.swap(true, Ordering::SeqCst);
+        first.then_some(self.token.as_str())
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<String>> {
-        // A poisoned lock still holds a valid Option, so keep serving.
-        self.code.lock().unwrap_or_else(|e| e.into_inner())
+    fn is_code(&self, presented: &[u8]) -> bool {
+        bool::from(self.code.as_bytes().ct_eq(presented))
+    }
+
+    fn used(&self) -> bool {
+        self.used.load(Ordering::SeqCst)
     }
 }
 
@@ -155,6 +150,18 @@ mod tests {
     }
 
     #[test]
+    fn only_the_redeemed_code_counts_as_spent() {
+        let l = launch();
+        let code = code_of(&l);
+        assert!(!l.is_spent(code.as_bytes()));
+        l.redeem(code.as_bytes());
+        assert!(l.is_spent(code.as_bytes()));
+        assert!(!l.is_spent(b"nope"));
+        assert!(!l.is_spent(b""));
+        assert!(!l.is_spent(l.token().as_bytes()));
+    }
+
+    #[test]
     fn entropy_failure_is_an_error_not_a_weak_token() {
         assert!(Launch::new(&mut Broken).is_err());
     }
@@ -219,6 +226,20 @@ mod tests {
             prop_assert!(accepted <= 1);
             let expected = attempts.iter().position(|a| a.is_none());
             prop_assert_eq!(first_real, expected);
+        }
+
+        #[test]
+        fn spent_means_burned_and_equal_to_the_code(
+            burn in any::<bool>(),
+            guess in prop_oneof![Just(None), prop::collection::vec(any::<u8>(), 0..80).prop_map(Some)],
+        ) {
+            let l = launch();
+            let code = code_of(&l);
+            if burn {
+                l.redeem(code.as_bytes());
+            }
+            let bytes = guess.as_deref().unwrap_or(code.as_bytes());
+            prop_assert_eq!(l.is_spent(bytes), burn && bytes == code.as_bytes());
         }
 
         #[test]

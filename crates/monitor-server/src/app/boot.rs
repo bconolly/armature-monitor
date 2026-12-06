@@ -276,7 +276,7 @@ mod tests {
             .insert("Origin", format!("http://{host}").parse().unwrap());
         req.headers_mut().insert(
             "Sec-WebSocket-Protocol",
-            format!("monitor.{token}").parse().unwrap(),
+            format!("monitor, monitor.{token}").parse().unwrap(),
         );
         let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
         let seen = tokio::time::timeout(Duration::from_secs(5), async {
@@ -316,7 +316,7 @@ mod tests {
             .insert("Origin", format!("http://{host}").parse().unwrap());
         req.headers_mut().insert(
             "Sec-WebSocket-Protocol",
-            format!("monitor.{token}").parse().unwrap(),
+            format!("monitor, monitor.{token}").parse().unwrap(),
         );
         let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -398,7 +398,7 @@ mod tests {
             .insert("Origin", format!("http://{host}").parse().unwrap());
         req.headers_mut().insert(
             "Sec-WebSocket-Protocol",
-            format!("monitor.{token}").parse().unwrap(),
+            format!("monitor, monitor.{token}").parse().unwrap(),
         );
         let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
         // No approval line is ticked and there is no marker, so the gate asks for a review.

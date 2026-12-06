@@ -24,17 +24,25 @@ pub enum Denied {
     Token,
 }
 
+/// A guard with no token would accept an empty one, so it cannot be built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EmptyToken;
+
 pub struct Guard {
-    port: u16,
+    /// `127.0.0.1:<port>` and `localhost:<port>`.
+    authorities: [String; 2],
     token: Vec<u8>,
 }
 
 impl Guard {
-    pub fn new(port: u16, token: &str) -> Self {
-        Guard {
-            port,
-            token: token.as_bytes().to_vec(),
+    pub fn new(port: u16, token: &str) -> Result<Self, EmptyToken> {
+        if token.is_empty() {
+            return Err(EmptyToken);
         }
+        Ok(Guard {
+            authorities: ["127.0.0.1", "localhost"].map(|name| format!("{name}:{port}")),
+            token: token.as_bytes().to_vec(),
+        })
     }
 
     /// Exact `127.0.0.1:<port>` or `localhost:<port>`; the DNS rebinding check.
@@ -65,14 +73,9 @@ impl Guard {
     }
 
     fn matches_authority(&self, value: &[u8], scheme: &[u8]) -> bool {
-        let Some(rest) = value.strip_prefix(scheme) else {
-            return false;
-        };
-        ["127.0.0.1", "localhost"].iter().any(|name| {
-            rest.strip_prefix(name.as_bytes())
-                .and_then(|r| r.strip_prefix(b":"))
-                .is_some_and(|p| p == self.port.to_string().as_bytes())
-        })
+        value
+            .strip_prefix(scheme)
+            .is_some_and(|rest| self.authorities.iter().any(|a| a.as_bytes() == rest))
     }
 }
 
@@ -84,7 +87,12 @@ mod tests {
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
     fn guard() -> Guard {
-        Guard::new(4000, TOKEN)
+        Guard::new(4000, TOKEN).expect("token")
+    }
+
+    #[test]
+    fn an_empty_token_is_refused_at_construction() {
+        assert_eq!(Guard::new(4000, "").err(), Some(EmptyToken));
     }
 
     fn ok_request() -> Presented<'static> {
@@ -256,7 +264,7 @@ mod tests {
                 } else { b }
             });
             let (host, origin) = (swap(host), swap(origin));
-            let g = Guard::new(port, TOKEN);
+            let g = Guard::new(port, TOKEN).expect("token");
             let p = Presented {
                 host: host.as_deref(),
                 origin: origin.as_deref(),
@@ -272,7 +280,7 @@ mod tests {
             token in prop::option::of(prop::collection::vec(any::<u8>(), 0..300)),
             port in any::<u16>(),
         ) {
-            let g = Guard::new(port, TOKEN);
+            let g = Guard::new(port, TOKEN).expect("token");
             let p = Presented { host: host.as_deref(), origin: origin.as_deref(), token: token.as_deref() };
             let _ = g.check(&p, OriginRule::Exact);
             let _ = g.check(&p, OriginRule::AbsentOrExact);

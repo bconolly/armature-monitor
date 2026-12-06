@@ -2,7 +2,8 @@
 //! foreign origin fails preflight on every JSON request.
 
 pub const CONTENT_SECURITY_POLICY: &str =
-    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'none'";
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
+     frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 pub const SECURITY_HEADERS: [(&str, &str); 3] = [
     ("content-security-policy", CONTENT_SECURITY_POLICY),
@@ -27,6 +28,14 @@ mod tests {
         assert!(csp.contains("default-src 'self'"));
         assert!(csp.contains("script-src 'self' 'wasm-unsafe-eval'"));
         assert!(csp.contains("frame-ancestors 'none'"));
+    }
+
+    #[test]
+    fn csp_forbids_a_base_element_and_form_submission() {
+        let csp = value("content-security-policy").expect("csp");
+        // `default-src` does not cover either directive.
+        assert!(csp.contains("base-uri 'none'"), "{csp}");
+        assert!(csp.contains("form-action 'none'"), "{csp}");
     }
 
     #[test]

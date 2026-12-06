@@ -162,7 +162,7 @@ mod tests {
         let store = FsPlanStore::new(dir.path(), audit.clone()).unwrap();
         let l = crate::http::bind_loopback(0).await.unwrap();
         let addr = l.local_addr().unwrap();
-        let guard = Guard::new(addr.port(), TOKEN);
+        let guard = Guard::new(addr.port(), TOKEN).expect("token");
         serve(l, router(guard, Some(Arc::new(store))));
         Rig {
             dir,
@@ -392,7 +392,10 @@ mod tests {
     async fn without_a_plan_directory_every_route_is_404() {
         let l = crate::http::bind_loopback(0).await.unwrap();
         let addr = l.local_addr().unwrap();
-        serve(l, router(Guard::new(addr.port(), TOKEN), None));
+        serve(
+            l,
+            router(Guard::new(addr.port(), TOKEN).expect("token"), None),
+        );
         let host = format!("127.0.0.1:{}", addr.port());
         let origin = format!("http://{host}");
         let h = [("x-monitor-token", TOKEN), ("origin", origin.as_str())];
