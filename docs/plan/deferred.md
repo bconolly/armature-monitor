@@ -155,8 +155,8 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T24-code-1 | T24 | crates/monitor-server/src/app/docs.rs:327 two property tests rarely reach the success branch or an allowed name; derive base from old and pick names from a small set | code-reviewer | planned in T64 |
 | T24-code-2 | T24 | crates/monitor-server/src/app/boot.rs:87 plan store is built once at start so docs created later 404 until restart and an Unsafe refusal is silent; create lazily and log the reason | code-reviewer | fixed in T59 |
 | T24-sec-1 | T24 | docs/plan/security.md rows 49 and 53 name tests that differ from the code names get_returns_exact_bytes_unredacted and oversize_body_is_413_and_nothing_is_written | security-reviewer | planned in T44 |
-| T24-sec-2 | T24 | crates/monitor-server/src/http/docs.rs Path extractor runs before the guard so a bad percent-encoding answers 400 before 403 | security-reviewer | planned in T60 |
-| T24-sec-3 | T24 | crates/monitor-server/src/http/docs.rs optionally refuse Sec-Fetch-Site cross-site on GET when Origin is absent as defence in depth | security-reviewer | planned in T60 |
+| T24-sec-2 | T24 | crates/monitor-server/src/http/docs.rs Path extractor runs before the guard so a bad percent-encoding answers 400 before 403 | security-reviewer | fixed in T60 |
+| T24-sec-3 | T24 | crates/monitor-server/src/http/docs.rs optionally refuse Sec-Fetch-Site cross-site on GET when Origin is absent as defence in depth | security-reviewer | fixed in T60 |
 | T24-sec-4 | T24 | crates/monitor-server/src/http/docs.rs put_needs_a_json_content_type has dead h.clear test code | security-reviewer | planned in T64 |
 | T46-code-2 | T46 | crates/monitor-core/src/gate/approval.rs:303 crash property asserts the store flag not step.marker_reached; assert on the model and add a pure next_action | code-reviewer | planned in T64 |
 | T46-sec-1 | T46 | crates/monitor-core/src/gate/tick.rs find_approval ignores fenced code blocks so a fenced approval line or heading counts as live; track fence state and test | security-reviewer | fixed in T56 |
@@ -166,15 +166,15 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T46-sec-5 | T46 | docs/plan/plan.md line 106 T46 row says Review and approve after a crash with no previous marker but D-8 option b gives Plan changed; correct the wording at the next plan re-approval | security-reviewer | planned in T44 |
 | T46-sec-6 | T46 | crates/monitor-server approve handler must drive Step until is_terminal on every exit path so a failure never leaves the nonce live; use one function returning only terminal steps | security-reviewer | fixed in T25 |
 | T46-sec-7 | T46 | crates/monitor-server approve handler must take the nonce out of its slot atomically at validation before any write so concurrent requests cannot both validate it | security-reviewer | fixed in T25 |
-| T25-code-1 | T25 | crates/monitor-server/src/app/gate.rs:245 NonceConsumed is fed on every path even when a bad body or unknown nonce consumed nothing, so the step trace overstates; feed it only after redeem Ok or HashMismatch or fix the comments | code-reviewer | planned in T60 |
+| T25-code-1 | T25 | crates/monitor-server/src/app/gate.rs:245 NonceConsumed is fed on every path even when a bad body or unknown nonce consumed nothing, so the step trace overstates; feed it only after redeem Ok or HashMismatch or fix the comments | code-reviewer | fixed in T60 |
 | T25-code-2 | T25 | crates/monitor-server/src/app/gate.rs:1001 the approve property does not check marker line 2 against the hash of the disk plan on the AlreadyTicked path | code-reviewer | planned in T64 |
 | T25-sec-1 | T25 | Cargo.lock before merge confirm jiff-core 0.1.8 is published by the jiff maintainer on crates.io and run cargo audit and cargo tree -e features -i jiff-core | security-reviewer | planned in T67 |
-| T25-sec-2 | T25 | crates/monitor-server/src/adapters/clock.rs Instant stops while a Mac sleeps so a nonce can outlive ten wall minutes; also check a boot-time clock if strict expiry matters | security-reviewer | planned in T60 |
-| T25-sec-3 | T25 | crates/monitor-server/src/http/gate.rs POST /api/gate/dialog does not check Sec-Fetch-Site; add the same check as approve for consistency | security-reviewer | planned in T60 |
+| T25-sec-2 | T25 | crates/monitor-server/src/adapters/clock.rs Instant stops while a Mac sleeps so a nonce can outlive ten wall minutes; also check a boot-time clock if strict expiry matters | security-reviewer | fixed in T60 |
+| T25-sec-3 | T25 | crates/monitor-server/src/http/gate.rs POST /api/gate/dialog does not check Sec-Fetch-Site; add the same check as approve for consistency | security-reviewer | fixed in T60 |
 | T26-code-1 | T26 | docs/plan/architecture.md:50 wire kind list lacks gate_state and the gate feed 1 s poll through gate_from_disk; update the doc and record the extra T26 files | code-reviewer | planned in T44 |
 | T26-code-2 | T26 | crates/monitor-core/src/gate/marker.rs:6 derived Deserialize on ApprovalDate bypasses ApprovalDate::new validation; use try_from and test an out-of-range date | code-reviewer | fixed in T56 |
 | T26-code-3 | T26 | crates/monitor-client/src/gate.rs:155 after a successful approval focus returns to the gate button which is then replaced so focus falls to body; focus the status text or defer to T37 | code-reviewer | planned in T37 |
-| T26-sec-1 | T26 | crates/monitor-server/src/app/boot.rs the gate feed closure captures the whole PlanStore including write methods; pass a narrower read-only trait | security-reviewer | planned in T60 |
+| T26-sec-1 | T26 | crates/monitor-server/src/app/boot.rs the gate feed closure captures the whole PlanStore including write methods; pass a narrower read-only trait | security-reviewer | fixed in T60 |
 | T26-sec-2 | T26 | crates/monitor-client/src/gate.rs a late approval reply from a closed dialog is applied to a newly opened one; tag requests with a dialog generation | security-reviewer | planned in T62 |
 | T26-sec-3 | T26 | docs/plan/security.md row 44 names no_approval_on_open_cancel_esc but the tests are opening_the_dialog_sends_no_approval_and_puts_focus_on_cancel and cancel_and_esc_send_nothing_and_return_focus_to_the_gate_button; align | security-reviewer | planned in T44 |
 | T27-code-1 | T27 | crates/monitor-core/src/editor.rs:246 a pending background Refresh survives edit and save so a late read can replace the saved text with the old text; clear pending Refresh on Save and test it | code-reviewer | planned in T62 |
@@ -273,7 +273,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T56-code-3 | T56 | crates/monitor-client/src/gate.rs owner asked: a refusal caused by a fence, heading or lone CR should say why instead of saying there is no approval line | developer | open |
 | T56-sec-2 | T56 | crates/monitor-core/src/gate/tick.rs an approval line inside an HTML comment or block still counts as live | security-reviewer | open |
 | T56-sec-3 | T56 | web/dist does not know the Unreadable gate state, so the shipped page keeps the last gate until the rebuild after T62 | security-reviewer | open |
-| T56-sec-4 | T56 | crates/monitor-server/src/app/gate.rs approve does not read the marker again before writing it | security-reviewer | open |
+| T56-sec-4 | T56 | crates/monitor-server/src/app/gate.rs approve does not read the marker again before writing it | security-reviewer | fixed in T60 |
 | T56-sec-5 | T56 | crates/monitor-core/src/gate/tick.rs headings inside list items or blockquotes are not treated as doubtful | security-reviewer | open |
 | T56-sec-6 | T56 | crates/monitor-core/src/gate/tick.rs an indented underline after the approval line turns it into a heading but it is still ticked | security-reviewer | open |
 | T49-code-1 | T49 | crates/monitor-server/src/adapters/plan_store.rs:173 compare_and_write takes the file mode by path after reading through the handle | code-reviewer | fixed in T57 |
@@ -298,3 +298,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | SH-fix2-code-1 | SH-fix2 | crates/monitor-server/src/adapters/fs_open.rs:315 the swap count assertion in the new test cannot fail because the racing loop already guarantees it | code-reviewer | open |
 | SH-fix2-code-2 | SH-fix2 | crates/monitor-server/src/adapters/fs_open.rs:310 the 100 ms sleep appears to do nothing and its comment at line 300 describes an ordering it does not force | code-reviewer | open |
 | SH-fix2-sec-1 | SH-fix2 | crates/monitor-server/src/adapters/fs_open.rs the new test sleeps 3 s twice, leaving less headroom under its 20 s limit on a slow runner | security-reviewer | open |
+| T60-code-1 | T60 | crates/monitor-server/src/app/gate.rs:345 the marker is re-read after plan.md is ticked, so an unreadable marker leaves the plan ticked with no marker; read it before any write too | code-reviewer | open |
+| T60-sec-1 | T60 | crates/monitor-server/src/app/gate.rs checking the marker before the tick would avoid the half-done state | security-reviewer | open |
+| T60-sec-2 | T60 | docs/plan/security.md some STRIDE evidence test names do not match the code, including no_approval_on_open_cancel_esc and oversize_body_413 | security-reviewer | open |
+| T60-sec-3 | T60 | crates/monitor-server/src/http/docs.rs an Origin-less docs read with no Sec-Fetch-Site header is still accepted; the token is the control there by design | security-reviewer | open |
