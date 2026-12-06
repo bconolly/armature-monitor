@@ -153,7 +153,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T23-sec-3 | T23 | crates/monitor-server/src/adapters/plan_store.rs a crash between temp create and rename leaves a full-content temp file in docs/plan; sweep at startup | security-reviewer | fixed in T57 |
 | T23-sec-4 | T23 | crates/monitor-server/src/adapters/plan_store.rs present and list read and hash up to 10 MiB to test existence; use lstat once routes poll them | security-reviewer | fixed in T57 |
 | T24-code-1 | T24 | crates/monitor-server/src/app/docs.rs:327 two property tests rarely reach the success branch or an allowed name; derive base from old and pick names from a small set | code-reviewer | planned in T64 |
-| T24-code-2 | T24 | crates/monitor-server/src/app/boot.rs:87 plan store is built once at start so docs created later 404 until restart and an Unsafe refusal is silent; create lazily and log the reason | code-reviewer | planned in T59 |
+| T24-code-2 | T24 | crates/monitor-server/src/app/boot.rs:87 plan store is built once at start so docs created later 404 until restart and an Unsafe refusal is silent; create lazily and log the reason | code-reviewer | fixed in T59 |
 | T24-sec-1 | T24 | docs/plan/security.md rows 49 and 53 name tests that differ from the code names get_returns_exact_bytes_unredacted and oversize_body_is_413_and_nothing_is_written | security-reviewer | planned in T44 |
 | T24-sec-2 | T24 | crates/monitor-server/src/http/docs.rs Path extractor runs before the guard so a bad percent-encoding answers 400 before 403 | security-reviewer | planned in T60 |
 | T24-sec-3 | T24 | crates/monitor-server/src/http/docs.rs optionally refuse Sec-Fetch-Site cross-site on GET when Origin is absent as defence in depth | security-reviewer | planned in T60 |
@@ -186,7 +186,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T28-code-3 | T28 | crates/monitor-server/tests/browser_s3.rs:399 the old-marker case passes immediately because the page already shows Plan changed; move the gate to another state first | code-reviewer | planned in T65 |
 | T28-code-4 | T28 | crates/monitor-server/tests/browser_s3.rs:253 resource-timing counts may miss an in-flight request; settle before counting | code-reviewer | planned in T65 |
 | T28-sec-1 | T28 | crates/monitor-server/src/app/gate_feed.rs gate_from_disk maps a read error on APPROVED to Hidden so snapshot and push disagree; show a distinct error state | security-reviewer | fixed in T56 |
-| T28-sec-2 | T28 | crates/monitor-server/src/app/boot.rs a plan directory created after boot never gets a gate or editor until restart; re-check on a watcher event | security-reviewer | planned in T59 |
+| T28-sec-2 | T28 | crates/monitor-server/src/app/boot.rs a plan directory created after boot never gets a gate or editor until restart; re-check on a watcher event | security-reviewer | fixed in T59 |
 | T28-sec-3 | T28 | crates/monitor-server/tests/common/rig.rs ARMATURE_PROOF_DIR lets a run write screenshots anywhere; keep documented as owner-set only | security-reviewer | planned in T52 |
 | T28-sec-4 | T28 | crates/monitor-server/tests/browser_s3.rs the git hash-object cross-check panics when git is missing; skip with a message | security-reviewer | planned in T52 |
 | T29-code-1 | T29 | docs/dev/webgpu-proof.md:82 ten more crates in Cargo.lock overstates growth since bitflags indexmap and log are already locked; recount when T32 lands | code-reviewer | planned in T32 |
@@ -290,3 +290,6 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T58-sec-1 | T58 | docs/plan/security.md rows 48 and 53 name tests that do not exist | security-reviewer | open |
 | T58-sec-2 | T58 | crates/monitor-server/src/adapters/session.rs the link path slug folder could later hold another project's sessions if the link is repointed | security-reviewer | open |
 | T58-sec-3 | T58 | crates/monitor-server/src/adapters/session.rs a deleted followed session shows nothing new until restart | security-reviewer | open |
+| T59-sec-1 | T59 | docs/plan/security.md the hook-to-gate STRIDE row names test hook_cannot_reach_gate which does not exist under crates/; add the test or rename the reference | security-reviewer | open |
+| T59-sec-2 | T59 | crates/monitor-server/src/app/docs.rs while the plan directory is missing every gate poll runs canonicalize and stat holding the store lock; negligible cost | security-reviewer | open |
+| T59-sec-3 | T59 | crates/monitor-server/src/app/docs.rs an opened store is kept for the run; a later link swap relies on the per-operation checks in the plan store | security-reviewer | open |

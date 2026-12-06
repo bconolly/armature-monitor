@@ -62,3 +62,4 @@
 | SH-fix1 | done | 1 | base: bff14af64cb64789bd63cea7501b6d63e72e9a96, cause: T20, head: 7035622d72731444ed9994f75e0a10b24285396d, code: PASS, sec: PASS, 1 deferred, closed: sec-1@1d, msg: "Fix now (Recommended)" msg: "Widen it (Recommended)" |
 | T57 | done | 1 | base: 7f9c357896a187ecdb2fd1f42c9fdf716be0ce7f, head: a72158c0c1ffa4daba0dc5b52aab9db1f6ab5ec1, code: PASS, sec: PASS, 4 deferred, closed: code-1@1d, sec-1@1d, sec-2@1d, sec-3@1d, msg: "Approve (Recommended)" msg: "No age limit (Recommended)" msg: "Keep exact mode" |
 | T58 | done | 1 | base: 892732e9017eea1b837bfc734e528835ee695462, head: a10936adef3449bd110e2f79f77098bd7b0f80ab, code: PASS, sec: PASS, 4 deferred, closed: code-1@1d, sec-1@1d, sec-2@1d, sec-3@1d, msg: "Keep as built" msg: "Approve (Recommended)" |
+| T59 | done | 1 | base: 4d1b939fb59dd8421133ea5823dfc2731838342d, head: 9da63b0f0cc2b0a131c35dca491f1309897445a9, code: PASS, sec: PASS, 3 deferred, closed: sec-1@1d, sec-2@1d, sec-3@1d |
