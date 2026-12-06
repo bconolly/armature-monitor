@@ -1,10 +1,12 @@
 //! The documents service: validation and mapping between the plan store and
 //! the HTTP shapes. Documents travel as exact bytes, never redacted (D-2).
 
-use monitor_core::gate::BlobHash;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use monitor_core::gate::{BlobHash, Marker};
 use serde_json::{json, Value};
 
-use crate::ports::{is_allowed_doc_name, PlanStore, StoreError};
+use crate::ports::{is_allowed_doc_name, Doc, PlanStore, StoreError};
 
 /// Largest request body a `PUT` may carry.
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -24,6 +26,100 @@ fn error(status: u16, code: &str) -> Reply {
     reply(status, json!({ "error": code }))
 }
 
+type Open = Box<dyn Fn() -> Result<Arc<dyn PlanStore>, StoreError> + Send + Sync>;
+type Report = Box<dyn Fn(&str) + Send + Sync>;
+
+#[derive(Default)]
+struct Slot {
+    store: Option<Arc<dyn PlanStore>>,
+    refused: Option<StoreError>,
+}
+
+/// A plan store that is opened when first needed and possible, so a `docs/plan`
+/// created after start is served. Until then it answers as if there is none.
+pub struct LazyStore {
+    open: Open,
+    report: Report,
+    slot: Mutex<Slot>,
+}
+
+impl LazyStore {
+    pub fn new(
+        open: impl Fn() -> Result<Arc<dyn PlanStore>, StoreError> + Send + Sync + 'static,
+        report: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            open: Box::new(open),
+            report: Box::new(report),
+            slot: Mutex::default(),
+        }
+    }
+
+    /// Every caller shares one opened store, as its mutex is what serialises writes, so the
+    /// slot stays locked while opening. A refusal is reported when it changes, not on every
+    /// look.
+    fn store(&self) -> Result<Arc<dyn PlanStore>, StoreError> {
+        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(store) = &slot.store {
+            return Ok(store.clone());
+        }
+        match (self.open)() {
+            Ok(store) => {
+                slot.store = Some(store.clone());
+                Ok(store)
+            }
+            Err(e) => {
+                if slot.refused.as_ref() != Some(&e) {
+                    (self.report)(&refusal(&e));
+                    slot.refused = Some(e);
+                }
+                Err(StoreError::Missing)
+            }
+        }
+    }
+}
+
+/// Fixed words and an error kind only, never a path or an OS message.
+fn refusal(e: &StoreError) -> String {
+    match e {
+        StoreError::Io(std::io::ErrorKind::NotFound) => "no docs/plan directory yet".into(),
+        StoreError::Unsafe => {
+            "docs/plan refused: a link, not a directory, or outside the project".into()
+        }
+        StoreError::Io(kind) => format!("docs/plan refused: cannot read it ({kind})"),
+        _ => "docs/plan refused".into(),
+    }
+}
+
+impl PlanStore for LazyStore {
+    fn ready(&self) -> bool {
+        self.store().is_ok()
+    }
+    fn present(&self) -> bool {
+        self.store().is_ok_and(|s| s.present())
+    }
+    fn list(&self) -> Vec<&'static str> {
+        self.store().map_or_else(|_| Vec::new(), |s| s.list())
+    }
+    fn read(&self, name: &str) -> Result<Doc, StoreError> {
+        self.store()?.read(name)
+    }
+    fn compare_and_write(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        base: &BlobHash,
+    ) -> Result<BlobHash, StoreError> {
+        self.store()?.compare_and_write(name, bytes, base)
+    }
+    fn read_marker(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        self.store()?.read_marker()
+    }
+    fn write_marker(&self, marker: &Marker) -> Result<(), StoreError> {
+        self.store()?.write_marker(marker)
+    }
+}
+
 /// One status per store failure. Bodies carry a short code, never a path or an
 /// OS message.
 pub(crate) fn from_store_error(e: &StoreError) -> Reply {
@@ -39,7 +135,7 @@ pub(crate) fn from_store_error(e: &StoreError) -> Reply {
 
 /// `GET /api/docs`: the allow-listed documents that exist, with their hashes.
 pub fn list(store: Option<&dyn PlanStore>) -> Reply {
-    let Some(store) = store else {
+    let Some(store) = store.filter(|s| s.ready()) else {
         return error(404, "no_plan_directory");
     };
     let docs: Vec<Value> = store
@@ -55,7 +151,7 @@ pub fn list(store: Option<&dyn PlanStore>) -> Reply {
 
 /// `GET /api/docs/{name}`: the exact bytes as text, with their hash.
 pub fn get(store: Option<&dyn PlanStore>, name: &str) -> Reply {
-    let Some(store) = store else {
+    let Some(store) = store.filter(|s| s.ready()) else {
         return error(404, "no_plan_directory");
     };
     match store.read(name) {
@@ -74,7 +170,7 @@ pub fn get(store: Option<&dyn PlanStore>, name: &str) -> Reply {
 /// `PUT /api/docs/{name}` with `{content, base_hash}`. The name is checked
 /// before the body is looked at.
 pub fn put(store: Option<&dyn PlanStore>, name: &str, body: &[u8]) -> Reply {
-    let Some(store) = store else {
+    let Some(store) = store.filter(|s| s.ready()) else {
         return error(404, "no_plan_directory");
     };
     if !is_allowed_doc_name(name) {
@@ -108,12 +204,10 @@ fn parse_put(body: &[u8]) -> Option<(String, BlobHash)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::{Doc, StoreError};
-    use monitor_core::gate::{BlobHash, Marker};
     use proptest::prelude::*;
     use serde_json::json;
     use std::collections::BTreeMap;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     /// An in-memory store with the same compare rule as the real one.
     #[derive(Default)]
@@ -303,6 +397,77 @@ mod tests {
             // Errors carry a short code only, never a path or an OS message.
             assert!(r.body["error"].is_string(), "{e:?}");
             assert!(!r.body.to_string().contains('/'), "{e:?}");
+        }
+    }
+
+    /// A lazy store whose openings follow `script`: `None` succeeds, `Some(e)` refuses.
+    fn scripted(script: Vec<Option<StoreError>>) -> (LazyStore, Arc<Mutex<Vec<String>>>) {
+        let reports: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = reports.clone();
+        let script = Mutex::new(script.into_iter());
+        let lazy = LazyStore::new(
+            move || match script.lock().unwrap().next().expect("opened again") {
+                None => Ok(Arc::new(Mem::with("plan.md", b"p")) as Arc<dyn PlanStore>),
+                Some(e) => Err(e),
+            },
+            move |why| seen.lock().unwrap().push(why.to_string()),
+        );
+        (lazy, reports)
+    }
+
+    #[test]
+    fn a_refused_store_answers_like_no_store_until_it_opens() {
+        let missing = StoreError::Io(std::io::ErrorKind::NotFound);
+        let (lazy, reports) = scripted(vec![Some(StoreError::Unsafe); 3]);
+        assert_eq!(list(Some(&lazy)).body["error"], "no_plan_directory");
+        assert_eq!(get(Some(&lazy), "plan.md").status, 404);
+        assert_eq!(put(Some(&lazy), "plan.md", b"{}").status, 404);
+        assert_eq!(reports.lock().unwrap().len(), 1);
+
+        // Every read and write says nothing is there, never why.
+        let (lazy, _) = scripted(vec![Some(missing); 6]);
+        let hash = BlobHash::of_blob(b"p");
+        let marker = Marker {
+            date: monitor_core::gate::ApprovalDate::new(2, 12, 2026).unwrap(),
+            hash: hash.clone(),
+        };
+        assert!(!lazy.present() && lazy.list().is_empty());
+        assert_eq!(lazy.read("plan.md"), Err(StoreError::Missing));
+        let write = lazy.compare_and_write("plan.md", b"n", &hash);
+        assert_eq!(write, Err(StoreError::Missing));
+        assert_eq!(lazy.read_marker(), Err(StoreError::Missing));
+        assert_eq!(lazy.write_marker(&marker), Err(StoreError::Missing));
+    }
+
+    fn any_refusal() -> impl Strategy<Value = Option<StoreError>> {
+        prop_oneof![
+            Just(Some(StoreError::Unsafe)),
+            Just(Some(StoreError::Io(std::io::ErrorKind::NotFound))),
+            Just(Some(StoreError::Io(std::io::ErrorKind::PermissionDenied))),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        // The script panics if asked past its end, so a reopen after success fails here.
+        #[test]
+        fn a_store_opens_once_and_a_reason_is_reported_only_when_it_changes(
+            refusals in prop::collection::vec(any_refusal(), 0..20),
+        ) {
+            let mut script = refusals.clone();
+            script.push(None);
+            let (lazy, reports) = scripted(script);
+            for _ in &refusals {
+                prop_assert!(!lazy.ready());
+            }
+            for _ in 0..3 {
+                prop_assert!(lazy.ready());
+                prop_assert_eq!(lazy.list(), vec!["plan.md"]);
+            }
+            let mut changes = refusals;
+            changes.dedup();
+            prop_assert_eq!(reports.lock().unwrap().len(), changes.len());
         }
     }
 

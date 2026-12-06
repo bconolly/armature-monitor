@@ -216,6 +216,10 @@ pub trait AuditLog: Send + Sync {
 /// Storage for the plan documents and the approval marker. The methods block
 /// on disk IO, so async callers run them on a blocking thread.
 pub trait PlanStore: Send + Sync {
+    /// There is a plan directory behind this store.
+    fn ready(&self) -> bool {
+        true
+    }
     /// `plan.md` exists as a safe regular file.
     fn present(&self) -> bool;
     /// The allow-listed names that exist, in allow-list order.
