@@ -267,8 +267,18 @@ mod tests {
             .strip_prefix("| S")
             .and_then(|rest| rest.split_once(" |"))
             .and_then(|(id, _)| id.split_once("-fix"))
-            .is_some_and(|(slice, n)| digits(slice) && digits(n));
+            .is_some_and(|(slice, n)| (slice == "H" || digits(slice)) && digits(n));
         fix_row || (line.starts_with("| T") && !line.starts_with("| Task"))
+    }
+
+    #[test]
+    fn the_task_line_helper_counts_fix_rows_of_numbered_and_hardening_slices() {
+        for id in ["SH-fix1", "S4-fix1"] {
+            assert!(is_task_line(&format!("| {id} | done | 1 | x |")), "{id}");
+        }
+        for id in ["SHx-fix1", "SH-fix", "S-fix1"] {
+            assert!(!is_task_line(&format!("| {id} | done | 1 | x |")), "{id}");
+        }
     }
 
     #[test]
