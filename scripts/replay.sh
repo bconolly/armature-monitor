@@ -17,11 +17,15 @@ pause="${3:-2}"
 # The replay empties transcript files under CLAUDE_HOME, so never aim it at a real one.
 mkdir -p "$home"
 home="$(cd "$home" && pwd -P)"
-user_home="$(cd "${HOME:-/nonexistent}" 2>/dev/null && pwd -P || true)"
-if [ -n "$user_home" ] && { [ "$home" = "$user_home" ] || [ "$home" = "$user_home/.claude" ]; }; then
-  echo "replay: refusing $home: that is your real Claude home. Use a scratch directory." >&2
-  exit 2
-fi
+# Resolve every candidate with pwd -P, so a symlinked ~/.claude is compared by its target.
+resolve() { (cd "$1" 2>/dev/null && pwd -P) || true; }
+user_home="$(resolve "${HOME:-/nonexistent}")"
+for real in "$user_home" "$(resolve "${CLAUDE_CONFIG_DIR:-/nonexistent}")" "$(resolve "${user_home:-/nonexistent}/.claude")"; do
+  if [ -n "$real" ] && [ "$home" = "$real" ]; then
+    echo "replay: refusing $home: that is your real Claude home. Use a scratch directory." >&2
+    exit 2
+  fi
+done
 
 project="$(cd "$project" && pwd -P)"
 slug="$(printf '%s' "$project" | sed 's/[^A-Za-z0-9]/-/g')"

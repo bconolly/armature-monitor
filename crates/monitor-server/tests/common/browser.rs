@@ -78,12 +78,15 @@ pub struct Browser {
 impl Drop for Browser {
     fn drop(&mut self) {
         // Chrome's helper processes share its group; kill the group so none are orphaned.
+        // A child already reaped has a pid that may be reused, so only signal a live one.
         #[cfg(unix)]
-        let _ = Command::new("kill")
-            .args(["-KILL", "--"])
-            .arg(format!("-{}", self.child.id()))
-            .stderr(Stdio::null())
-            .status();
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = Command::new("kill")
+                .args(["-KILL", "--"])
+                .arg(format!("-{}", self.child.id()))
+                .stderr(Stdio::null())
+                .status();
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -114,6 +117,9 @@ impl Browser {
         let profile = tempfile::tempdir().unwrap();
         let mut cmd = Command::new(chrome);
         // Its own process group, so Drop can signal the helpers with the main process.
+        // Trade-off: Chrome is then outside the test's group, so a group signal to a killed
+        // test run (Ctrl-C, nextest timeout) does not reach it and Drop does not run; such
+        // a run can leave headless Chrome behind until its temp profile is cleaned up.
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let child = cmd
@@ -159,6 +165,11 @@ impl Browser {
             std::thread::sleep(Duration::from_millis(50));
         }
         None
+    }
+
+    /// The main Chrome process id, which is also its process group id.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
     }
 
     /// Opens a new tab at `url` and returns it, ready to query.

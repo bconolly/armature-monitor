@@ -459,5 +459,30 @@ fn shelf_solidity_is_judged_in_sampled_pixels() {
     // A 0.5 scale screenshot samples 50 x 5 pixels under the sleeper, all shelf coloured.
     let under = json!({"counts": [250], "lowest": -1, "height": 5, "area": 250});
     let sleeper = json!({"counts": [0], "lowest": 48, "height": 50, "area": 2500});
-    assert_eq!(judge_shelf(&[sleeper, under]), Ok(()));
+    let above = json!({"counts": [0], "lowest": -1, "height": 5, "area": 250});
+    let found = [sleeper.clone(), under.clone(), above.clone(), under];
+    assert_eq!(judge_shelf(&found), Ok(()));
+
+    // A strip that is only 200 of 250 shelf pixels is not solid under the sleeper.
+    let thin = json!({"counts": [200], "lowest": -1, "height": 5, "area": 250});
+    let err = judge_shelf(&[sleeper, thin.clone(), above, thin]).unwrap_err();
+    assert!(err.contains("no shelf under sleeper 0"), "{err}");
+}
+
+#[test]
+fn dropping_the_browser_kills_its_whole_process_group() {
+    let browser = chrome_or_skip!();
+    let pid = browser.pid();
+    let alive = |pid: u32| {
+        std::process::Command::new("kill")
+            .args(["-0", "--"])
+            .arg(format!("-{pid}"))
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(alive(pid), "group {pid} should be running before the drop");
+    drop(browser);
+    assert!(!alive(pid), "group {pid} outlived the Browser");
 }
