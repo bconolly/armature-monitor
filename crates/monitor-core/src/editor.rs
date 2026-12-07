@@ -87,7 +87,7 @@ pub struct View {
     pub text: String,
     /// Only while the diff is on show (Reviewed, Saving).
     pub diff: Vec<DiffLine>,
-    pub notice: Option<&'static str>,
+    pub notice: Option<String>,
     pub can_pick: bool,
     pub can_edit: bool,
     pub can_review: bool,
@@ -110,6 +110,36 @@ struct Doc {
     /// The hash the bytes on disk had when read: what Save compares against.
     base: String,
     disk: String,
+    ends: Endings,
+}
+
+/// How the file on disk ends its lines. The page's textarea turns CRLF into LF, so an
+/// all-CRLF file is edited as LF and written back as CRLF; a file that mixes endings
+/// cannot be written back byte for byte and is shown read-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Endings {
+    Lf,
+    Crlf,
+    Mixed,
+}
+
+fn endings_of(text: &str) -> Endings {
+    let (cr, crlf) = (text.matches('\r').count(), text.matches("\r\n").count());
+    if cr == 0 {
+        Endings::Lf
+    } else if cr == crlf && text.matches('\n').count() == crlf {
+        Endings::Crlf
+    } else {
+        Endings::Mixed
+    }
+}
+
+fn to_lf(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+fn to_crlf(text: &str) -> String {
+    to_lf(text).replace('\n', "\r\n")
 }
 
 #[derive(Debug, Clone)]
@@ -136,6 +166,7 @@ impl Default for Editor {
 }
 
 const CONFLICT: &str = "The file changed on disk. Your text is kept below. Use Reload from disk to read the new version; Save stays disabled until then.";
+const MIXED: &str = "This file mixes line endings, so it is shown read-only: saving here would rewrite them. Edit it in another editor.";
 const CUT_DIFF: &str =
     "The changes are too long and are not shown in full. Check the whole text before you save.";
 
@@ -192,7 +223,13 @@ impl Editor {
                 None
             }
             Event::Edit(text) if self.can_edit() => {
-                let disk = &self.doc.as_ref()?.disk;
+                let doc = self.doc.as_ref()?;
+                let disk = &doc.disk;
+                let text = if doc.ends == Endings::Crlf {
+                    to_lf(&text)
+                } else {
+                    text
+                };
                 if self.state != State::Conflict {
                     self.state = if text == *disk {
                         State::Clean
@@ -212,9 +249,18 @@ impl Editor {
                 let doc = self.doc.as_ref()?;
                 self.state = State::Saving;
                 self.notice = None;
+                // A read still out was asked for before this save; its reply must not replace
+                // the text that is being saved.
+                if matches!(self.pending, Some(Pending::Refresh | Pending::Reload)) {
+                    self.pending = None;
+                }
+                let content = match doc.ends {
+                    Endings::Crlf => to_crlf(&self.text),
+                    _ => self.text.clone(),
+                };
                 Some(Request::Put {
                     name: doc.name.clone(),
-                    content: self.text.clone(),
+                    content,
                     base_hash: doc.base.clone(),
                 })
             }
@@ -231,7 +277,8 @@ impl Editor {
             self.pending,
             Some(Pending::Open(_) | Pending::Reload | Pending::List)
         );
-        self.doc.is_some() && self.state != State::Saving && !reading
+        let read_only = self.doc.as_ref().is_some_and(|d| d.ends == Endings::Mixed);
+        self.doc.is_some() && self.state != State::Saving && !reading && !read_only
     }
 
     fn can_reload(&self) -> bool {
@@ -260,11 +307,18 @@ impl Editor {
                         None => return,
                     },
                 };
-                self.text.clone_from(&l.content);
+                let ends = endings_of(&l.content);
+                let content = if ends == Endings::Crlf {
+                    to_lf(&l.content)
+                } else {
+                    l.content
+                };
+                self.text.clone_from(&content);
                 self.doc = Some(Doc {
                     name,
                     base: l.hash,
-                    disk: l.content,
+                    disk: content,
+                    ends,
                 });
                 self.state = State::Clean;
                 self.notice = None;
@@ -311,19 +365,24 @@ impl Editor {
             (Some(d), State::Reviewed | State::Saving) => diff(&d.disk, &self.text),
             _ => Diff::default(),
         };
+        let mut notices: Vec<&str> = Vec::new();
+        if self.state == State::Conflict {
+            notices.push(CONFLICT);
+        }
+        notices.extend(self.notice);
+        if omitted > 0 {
+            notices.push(CUT_DIFF);
+        }
+        if self.doc.as_ref().is_some_and(|d| d.ends == Endings::Mixed) {
+            notices.push(MIXED);
+        }
         View {
             docs: self.docs.clone(),
             current: self.doc.as_ref().map(|d| d.name.clone()),
             state: self.state,
             text: self.text.clone(),
             diff,
-            notice: if self.state == State::Conflict {
-                Some(CONFLICT)
-            } else {
-                // A failed save's notice comes first; otherwise the owner is
-                // told that rows are missing from what they are reviewing.
-                self.notice.or((omitted > 0).then_some(CUT_DIFF))
-            },
+            notice: (!notices.is_empty()).then(|| notices.join(" ")),
             can_pick: self.pending.is_none() && self.state == State::Clean,
             can_edit: self.can_edit(),
             can_review: self.state == State::Dirty,

@@ -305,3 +305,150 @@ fn a_review_diff_cut_short_says_so() {
     assert!(v.notice.expect("a notice").contains("not shown in full"));
     assert_eq!(reviewed().view().notice, None, "a whole diff needs none");
 }
+
+#[test]
+fn a_save_drops_a_refresh_still_out_so_a_late_read_cannot_undo_it() {
+    let mut e = open();
+    assert_eq!(e.step(Event::Pushed), Some(Request::Read("plan.md".into())));
+    e.step(Event::Edit("new\n".into()));
+    e.step(Event::Review);
+    e.step(Event::Save);
+    e.step(Event::Saved(Ok(H2.into())));
+    // The read that was out before the save now arrives with the old disk text.
+    e.step(loaded("old\n", H1));
+    assert_eq!((e.state(), e.text()), (State::Clean, "new\n"));
+    // The next save is still based on the hash the save returned.
+    e.step(Event::Edit("x\n".into()));
+    e.step(Event::Review);
+    match e.step(Event::Save) {
+        Some(Request::Put { base_hash, .. }) => assert_eq!(base_hash, H2),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_failed_reload_in_a_conflict_is_shown_beside_the_conflict() {
+    let mut e = reviewed();
+    e.step(Event::Save);
+    e.step(Event::Saved(Err(SaveError::Conflict)));
+    e.step(Event::Reload);
+    e.step(Event::Loaded(Err(LoadError::Refused)));
+    assert_eq!(e.state(), State::Conflict);
+    let n = e.view().notice.expect("a notice");
+    assert!(
+        n.contains("changed on disk") && n.contains("could not be read"),
+        "{n}"
+    );
+}
+
+#[test]
+fn a_failed_save_and_a_cut_diff_are_both_shown() {
+    let mut e = open();
+    e.step(Event::Edit("y\n".repeat(crate::diff::MAX_ROWS_OUT + 1)));
+    e.step(Event::Review);
+    e.step(Event::Save);
+    e.step(Event::Saved(Err(SaveError::Failed)));
+    let n = e.view().notice.expect("a notice");
+    assert!(
+        n.contains("save failed") && n.contains("not shown in full"),
+        "{n}"
+    );
+}
+
+fn crlf_open(content: &str) -> Editor {
+    let mut e = Editor::default();
+    e.step(Event::Start);
+    e.step(Event::Listed(DOCS.iter().map(|d| d.to_string()).collect()));
+    e.step(Event::Open("plan.md".into()));
+    e.step(loaded(content, H1));
+    e
+}
+
+#[test]
+fn an_all_crlf_document_is_edited_as_lf_and_saved_with_crlf() {
+    let mut e = crlf_open("a\r\nb\r\n");
+    assert_eq!((e.state(), e.text()), (State::Clean, "a\nb\n"));
+    // Opening and typing back to the same text is not a change.
+    e.step(Event::Edit("a\nb\nc\n".into()));
+    e.step(Event::Review);
+    let v = e.view();
+    assert_eq!(
+        v.diff
+            .iter()
+            .filter(|l| l.kind != crate::diff::DiffKind::Context)
+            .count(),
+        1
+    );
+    match e.step(Event::Save) {
+        Some(Request::Put { content, .. }) => assert_eq!(content, "a\r\nb\r\nc\r\n"),
+        other => panic!("{other:?}"),
+    }
+    e.step(Event::Saved(Ok(H2.into())));
+    assert_eq!(e.state(), State::Clean);
+}
+
+#[test]
+fn a_document_with_mixed_endings_is_read_only_with_a_notice() {
+    for content in ["a\r\nb\n", "a\rb\n", "a\r\nb\r"] {
+        let mut e = crlf_open(content);
+        let v = e.view();
+        assert!(!v.can_edit, "{content:?}");
+        assert!(v.notice.expect("notice").contains("line endings"));
+        e.step(Event::Edit("zzz".into()));
+        assert_eq!(e.state(), State::Clean);
+        assert_eq!(e.step(Event::Save), None);
+    }
+    // Plain LF and a document with no line end are editable.
+    for content in ["a\nb\n", "ab", ""] {
+        assert!(crlf_open(content).view().can_edit, "{content:?}");
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Whatever the owner types into an all-CRLF document, every line end of the
+    /// saved bytes is CRLF.
+    #[test]
+    fn a_saved_crlf_document_keeps_crlf_on_every_line(
+        lines in prop::collection::vec("[a-z ]{0,6}", 1..6),
+        typed in "[a-z\n]{1,20}",
+    ) {
+        let disk = lines.iter().map(|l| format!("{l}\r\n")).collect::<String>();
+        prop_assume!(typed.replace('\n', "\r\n") != disk);
+        let mut e = crlf_open(&disk);
+        e.step(Event::Edit(typed));
+        e.step(Event::Review);
+        if let Some(Request::Put { content, .. }) = e.step(Event::Save) {
+            prop_assert!(content.matches('\n').count() == content.matches("\r\n").count());
+            prop_assert!(content.matches('\r').count() == content.matches("\r\n").count());
+        }
+    }
+
+    /// A read that was out when Save was pressed never replaces the saved text.
+    #[test]
+    fn no_earlier_read_replaces_text_after_a_save(
+        events in prop::collection::vec(event(), 0..60),
+    ) {
+        let mut e = open();
+        let mut reading_before_put = false;
+        let mut reading = false;
+        for ev in events {
+            let was_loaded = matches!(ev, Event::Loaded(_));
+            let text = e.text().to_string();
+            match e.step(ev) {
+                Some(Request::Read(_)) => { reading = true; reading_before_put = false; }
+                Some(Request::Put { .. }) => reading_before_put = reading,
+                None => {}
+                _ => {}
+            }
+            if was_loaded {
+                if reading_before_put {
+                    prop_assert_eq!(e.text(), text.as_str());
+                }
+                reading = false;
+                reading_before_put = false;
+            }
+        }
+    }
+}

@@ -40,11 +40,12 @@ pub enum Input {
     GateClick {
         trusted: bool,
     },
-    Loaded(Result<Opened, LoadError>),
+    /// The dialog generation the request was made under, and its answer.
+    Loaded(u64, Result<Opened, LoadError>),
     ApproveClick {
         trusted: bool,
     },
-    Approved(Result<String, ApproveError>),
+    Approved(u64, Result<String, ApproveError>),
     /// Cancel, Esc, or the dialog closing by any other route.
     Dismissed,
 }
@@ -68,6 +69,9 @@ enum Phase {
 
 pub struct Gate {
     state: GateState,
+    /// Counts the dialogs asked for. A reply carries the number it was asked under, so an
+    /// answer to a dialog the owner has since closed cannot act on the next one.
+    generation: u64,
     phase: Phase,
     notice: Option<String>,
     drawn: RefCell<Option<String>>,
@@ -77,6 +81,7 @@ impl Default for Gate {
     fn default() -> Self {
         Self {
             state: GateState::Hidden,
+            generation: 0,
             phase: Phase::Closed,
             notice: None,
             drawn: RefCell::new(None),
@@ -115,17 +120,28 @@ impl Gate {
         request
     }
 
+    /// The generation of the newest dialog request; the page tags its replies with it.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     fn step(&mut self, input: Input) -> (Option<Request>, Vec<Effect>) {
+        if let Input::Loaded(g, _) | Input::Approved(g, _) = &input {
+            if *g != self.generation {
+                return (None, Vec::new());
+            }
+        }
         match (input, &mut self.phase) {
             (Input::State(s), _) => self.state = s,
             (Input::GateClick { trusted: true }, Phase::Closed)
                 if label(self.state).control == Control::Button =>
             {
                 self.notice = None;
+                self.generation += 1;
                 self.phase = Phase::Loading;
                 return (Some(Request::Dialog), Vec::new());
             }
-            (Input::Loaded(Ok(info)), Phase::Loading) => {
+            (Input::Loaded(_, Ok(info)), Phase::Loading) => {
                 self.phase = Phase::Open {
                     info,
                     busy: false,
@@ -133,7 +149,7 @@ impl Gate {
                 };
                 return (None, vec![Effect::Show, Effect::FocusCancel]);
             }
-            (Input::Loaded(Err(e)), Phase::Loading) => {
+            (Input::Loaded(_, Err(e)), Phase::Loading) => {
                 self.phase = Phase::Closed;
                 self.notice = Some(match e {
                     LoadError::NothingToApprove => {
@@ -152,8 +168,8 @@ impl Gate {
                 };
                 return (Some(request), Vec::new());
             }
-            (Input::Approved(Ok(_)), Phase::Open { .. }) => return self.close(),
-            (Input::Approved(Err(e)), Phase::Open { busy, stale, .. }) => {
+            (Input::Approved(_, Ok(_)), Phase::Open { .. }) => return self.close(),
+            (Input::Approved(_, Err(e)), Phase::Open { busy, stale, .. }) => {
                 *busy = false;
                 *stale = Some(match e {
                     ApproveError::Stale => STALE.to_string(),
@@ -286,7 +302,7 @@ mod tests {
             g.handle(&page, Input::GateClick { trusted: true }),
             Some(Request::Dialog)
         );
-        assert_eq!(g.handle(&page, Input::Loaded(Ok(opened()))), None);
+        assert_eq!(g.handle(&page, Input::Loaded(1, Ok(opened()))), None);
         (g, page)
     }
 
@@ -373,7 +389,7 @@ mod tests {
         g.handle(&page, Input::State(review()));
         assert_eq!(g.handle(&page, Input::GateClick { trusted: false }), None);
         assert_eq!(
-            g.handle(&page, Input::Loaded(Ok(opened()))),
+            g.handle(&page, Input::Loaded(1, Ok(opened()))),
             None,
             "a reply nobody asked for opens nothing"
         );
@@ -444,7 +460,7 @@ mod tests {
         let (mut g, page) = open_dialog();
         g.handle(&page, Input::ApproveClick { trusted: true });
         assert_eq!(
-            g.handle(&page, Input::Approved(Err(ApproveError::Stale))),
+            g.handle(&page, Input::Approved(1, Err(ApproveError::Stale))),
             None
         );
         assert!(page.text_of(NOTE_ID).contains("reopen"));
@@ -461,7 +477,7 @@ mod tests {
         let (mut g, page) = open_dialog();
         g.handle(&page, Input::ApproveClick { trusted: true });
         page.clear_log();
-        g.handle(&page, Input::Approved(Ok("02/12/2026".into())));
+        g.handle(&page, Input::Approved(1, Ok("02/12/2026".into())));
         assert_eq!(page.log(), ["close_modal", "focus gate-button"]);
     }
 
@@ -471,7 +487,7 @@ mod tests {
         let mut g = Gate::default();
         g.handle(&page, Input::State(review()));
         g.handle(&page, Input::GateClick { trusted: true });
-        g.handle(&page, Input::Loaded(Err(LoadError::NothingToApprove)));
+        g.handle(&page, Input::Loaded(1, Err(LoadError::NothingToApprove)));
         assert!(page.log().is_empty());
         let kids = page.gate_children();
         assert_eq!(kids.len(), 2, "the button and a notice");
@@ -497,6 +513,56 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_reply_from_a_closed_dialog_never_touches_the_next_one() {
+        let (mut g, page) = open_dialog();
+        let first = g.generation();
+        g.handle(&page, Input::ApproveClick { trusted: true });
+        g.handle(&page, Input::Dismissed);
+        assert_eq!(
+            g.handle(&page, Input::GateClick { trusted: true }),
+            Some(Request::Dialog)
+        );
+        assert_ne!(g.generation(), first);
+        // The old dialog's approval answer arrives while the new one is loading, then open.
+        g.handle(&page, Input::Approved(first, Ok("02/12/2026".into())));
+        g.handle(&page, Input::Loaded(g.generation(), Ok(opened())));
+        page.clear_log();
+        g.handle(&page, Input::Approved(first, Ok("02/12/2026".into())));
+        g.handle(&page, Input::Approved(first, Err(ApproveError::Stale)));
+        g.handle(
+            &page,
+            Input::Loaded(first, Err(LoadError::NothingToApprove)),
+        );
+        assert!(page.log().is_empty(), "{:?}", page.log());
+        assert!(!page.disabled(APPROVE_ID), "the new dialog is untouched");
+        assert!(page.text_of(NOTE_ID).is_empty());
+    }
+
+    #[test]
+    fn a_late_dialog_reply_does_not_open_a_dialog_the_owner_dismissed() {
+        let page = Page::new();
+        let mut g = Gate::default();
+        g.handle(&page, Input::State(review()));
+        g.handle(&page, Input::GateClick { trusted: true });
+        let old = g.generation();
+        g.handle(&page, Input::Loaded(old, Err(LoadError::NothingToApprove)));
+        g.handle(&page, Input::GateClick { trusted: true });
+        g.handle(&page, Input::Loaded(old, Ok(opened())));
+        assert!(page.log().is_empty(), "the second request is still out");
+    }
+
+    #[test]
+    fn a_refusal_for_a_fence_or_heading_or_lone_cr_names_those_causes() {
+        let m = parse_dialog_reply(422, r#"{"reason":"approval_line_missing"}"#);
+        let Err(LoadError::Refused(m)) = m else {
+            panic!()
+        };
+        for word in ["heading", "code fence", "carriage return"] {
+            assert!(m.contains(word), "{m}");
+        }
+    }
+
     fn any_input() -> impl Strategy<Value = Input> {
         prop_oneof![
             Just(Input::State(GateState::Hidden)),
@@ -504,12 +570,12 @@ mod tests {
             Just(Input::State(GateState::PlanChanged)),
             Just(Input::State(GateState::Unreadable)),
             any::<bool>().prop_map(|trusted| Input::GateClick { trusted }),
-            Just(Input::Loaded(Ok(opened()))),
-            Just(Input::Loaded(Err(LoadError::NothingToApprove))),
+            (0u64..3).prop_map(|g| Input::Loaded(g, Ok(opened()))),
+            (0u64..3).prop_map(|g| Input::Loaded(g, Err(LoadError::NothingToApprove))),
             any::<bool>().prop_map(|trusted| Input::ApproveClick { trusted }),
-            Just(Input::Approved(Ok("02/12/2026".into()))),
-            Just(Input::Approved(Err(ApproveError::Stale))),
-            Just(Input::Approved(Err(ApproveError::Failed))),
+            (0u64..3).prop_map(|g| Input::Approved(g, Ok("02/12/2026".into()))),
+            (0u64..3).prop_map(|g| Input::Approved(g, Err(ApproveError::Stale))),
+            (0u64..3).prop_map(|g| Input::Approved(g, Err(ApproveError::Failed))),
             Just(Input::Dismissed),
         ]
     }

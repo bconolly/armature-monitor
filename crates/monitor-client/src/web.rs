@@ -104,20 +104,25 @@ struct GatePage {
 /// own `close` event arriving while it is being closed) finds the gate busy and is dropped:
 /// it would only report a close the gate already knows about.
 fn dispatch(page: &Rc<GatePage>, input: Input) {
-    let request = match page.gate.try_borrow_mut() {
-        Ok(mut g) => g.handle(&*page.dom, input),
+    let (request, generation) = match page.gate.try_borrow_mut() {
+        Ok(mut g) => (g.handle(&*page.dom, input), g.generation()),
         Err(_) => return,
     };
     match request {
-        Some(Request::Dialog) => post(page, "/api/gate/dialog", "{}".to_string(), |s, b| {
-            Input::Loaded(parse_dialog_reply(s, b))
-        }),
+        Some(Request::Dialog) => post(
+            page,
+            "/api/gate/dialog",
+            "{}".to_string(),
+            generation,
+            |g, s, b| Input::Loaded(g, parse_dialog_reply(s, b)),
+        ),
         Some(Request::Approve { nonce, hash }) => {
             post(
                 page,
                 "/api/gate/approve",
                 approve_body(&nonce, &hash),
-                |s, b| Input::Approved(parse_approve_reply(s, b)),
+                generation,
+                |g, s, b| Input::Approved(g, parse_approve_reply(s, b)),
             );
         }
         None => {}
@@ -126,11 +131,17 @@ fn dispatch(page: &Rc<GatePage>, input: Input) {
 
 /// A same-origin JSON POST with the page token. A network failure is reported as status 0, which
 /// the reply parsers treat as a refusal.
-fn post(page: &Rc<GatePage>, path: &str, body: String, done: fn(u16, &str) -> Input) {
+fn post(
+    page: &Rc<GatePage>,
+    path: &str,
+    body: String,
+    generation: u64,
+    done: fn(u64, u16, &str) -> Input,
+) {
     let page = page.clone();
     let token = page.token.clone();
     call(&token, "POST", path, Some(body), move |s, b| {
-        dispatch(&page, done(s, b))
+        dispatch(&page, done(generation, s, b))
     });
 }
 
@@ -268,6 +279,12 @@ fn wire_editor(page: &Rc<EditorPage>) {
         let name = e
             .target()
             .and_then(|t| t.dyn_into::<Element>().ok())
+            // The click may land on padding or a child of the button.
+            .and_then(|el| {
+                el.closest(&format!("[{}]", editor::DOC_ATTR))
+                    .ok()
+                    .flatten()
+            })
             .and_then(|el| el.get_attribute(editor::DOC_ATTR));
         if let Some(name) = name {
             edispatch(&p, editor::Event::Open(name));

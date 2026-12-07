@@ -77,7 +77,7 @@ impl EditorUi {
             }
         }
         if let Some(n) = dom.by_id(NOTE_ID) {
-            dom.set_text(&n, v.notice.unwrap_or_default());
+            dom.set_text(&n, v.notice.as_deref().unwrap_or_default());
         }
         self.draw_diff(dom, v);
     }

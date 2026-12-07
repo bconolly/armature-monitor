@@ -5,3 +5,5 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc c517d38563caa76e3803036feacd0360aa0989e42b5dfa80cf5c701722a564d1 # shrinks to events = [Listed(["plan.md"]), Open("plan.md"), Loaded(Ok(Loaded { content: "", hash: "2222222222222222222222222222222222222222" })), Loaded(Ok(Loaded { content: "", hash: "1111111111111111111111111111111111111111" })), Edit("old\n"), Review, Save]
+cc 43a88fb38909eaccb14ed00f6b8a201d4d932e2d7f36e644b6a7e6406cfcc079 # shrinks to lines = [""], typed = "\n\n"
+cc cdc5e332bdf27320096c05e3db9167bfd84242f0119ea85ffef9d05c6e37caac # shrinks to events = [Edit(""), Review, Reload, Save, Loaded(Ok(Loaded { content: "old\n", hash: "1111111111111111111111111111111111111111" }))]
