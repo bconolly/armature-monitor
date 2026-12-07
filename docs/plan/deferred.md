@@ -118,9 +118,9 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T17-sec-1 | T17 | crates/monitor-server/src/adapters/watch.rs read_capped opens without O_NOFOLLOW or O_NONBLOCK so a swapped FIFO blocks the plan feed; add both flags | security-reviewer | fixed in T49 |
 | T17-sec-2 | T17 | crates/monitor-server/src/app/plan.rs PlanFeed::step does blocking filesystem calls inside a tokio task; move changed and read into spawn_blocking, same for the progress reader | security-reviewer | fixed in T58 |
 | T17-sec-3 | T17 | crates/monitor-server/src/adapters/watch.rs only the file itself is checked for links, a symlinked docs or docs/plan directory is followed; consistent with the trust model | security-reviewer | fixed in T49 |
-| T18-code-1 | T18 | crates/monitor-core/src/diff.rs:250 never_panics uses a regex that excludes newlines so it only diffs single lines; generate multi-line input | code-reviewer | planned in T64 |
-| T18-code-2 | T18 | crates/monitor-core/src/diff.rs:237 no property checks old_no and new_no sequences; add the invariant to round_trip | code-reviewer | planned in T64 |
-| T18-code-3 | T18 | crates/monitor-core/src/diff.rs:228 hostile max-size test does not assert the LCS path ran; assert a Context row and the line count | code-reviewer | planned in T64 |
+| T18-code-1 | T18 | crates/monitor-core/src/diff.rs:250 never_panics uses a regex that excludes newlines so it only diffs single lines; generate multi-line input | code-reviewer | fixed in T64 |
+| T18-code-2 | T18 | crates/monitor-core/src/diff.rs:237 no property checks old_no and new_no sequences; add the invariant to round_trip | code-reviewer | fixed in T64 |
+| T18-code-3 | T18 | crates/monitor-core/src/diff.rs:228 hostile max-size test does not assert the LCS path ran; assert a Context row and the line count | code-reviewer | fixed in T64 |
 | T18-code-4 | T18 | crates/monitor-core/src/diff.rs:4 an empty old text renders a phantom removed empty line and a trailing newline a phantom context row; may be intended | code-reviewer | fixed in T51 |
 | T18-sec-1 | T18 | crates/monitor-core/src/diff.rs whole_replace has no row cap beyond the input caps; bound the emitted rows | security-reviewer | fixed in T51 |
 | T18-sec-2 | T18 | crates/monitor-core/src/diff.rs add a test that the caller redacts before diffing when it lands; planned for T20 review | security-reviewer | fixed in T20 |
@@ -140,25 +140,25 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T21-code-2 | T21 | web/style.css:12 inactive tab label and chip are about 2.6:1 on the white page background, below AC-27; fix in T38 | code-reviewer | planned in T38 |
 | T21-code-3 | T21 | crates/monitor-server/tests/browser_s2.rs:136 a 4 s activity window may expire before the chip is read on a slow runner; use 6 to 8 s | code-reviewer | planned in T65 |
 | T22-code-1 | T22 | crates/monitor-core/src/gate/nonce.rs:46 issue overwrites the outstanding nonce so Superseded is never produced; drop the variant or record it and test the transition | code-reviewer | fixed in T25 |
-| T22-code-2 | T22 | crates/monitor-core/src/gate/state.rs:190 and marker.rs:137 proptest generators rarely form a valid marker so the Approved and reformat branches are weakly covered; mix structured inputs | code-reviewer | planned in T64 |
+| T22-code-2 | T22 | crates/monitor-core/src/gate/state.rs:190 and marker.rs:137 proptest generators rarely form a valid marker so the Approved and reformat branches are weakly covered; mix structured inputs | code-reviewer | fixed in T64 |
 | T22-sec-1 | T22 | crates/monitor-core/src/gate/nonce.rs:35 NonceBook derives Debug and would print the nonce id if logged; hand-write a redacting Debug before T25 | security-reviewer | fixed in T25 |
 | T22-sec-2 | T22 | crates/monitor-core/src/gate/nonce.rs issue accepts any id string; the server must issue at least 128-bit OS-RNG ids and reject short ones | security-reviewer | fixed in T25 |
 | T22-sec-3 | T22 | crates/monitor-core/src/gate/nonce.rs expiry trusts the caller's now; use a monotonic clock in T25 | security-reviewer | fixed in T25 |
 | T23-code-1 | T23 | crates/monitor-server/src/adapters/plan_store.rs:108 file mode is masked by the umask so a 0664 doc is rewritten as 0644; set_permissions after open and test 0664 | code-reviewer | fixed in T57 |
 | T23-code-2 | T23 | crates/monitor-server/src/adapters/plan_store.rs:83 open follows links and blocks if the file is swapped for a FIFO after the check; open with O_NOFOLLOW and O_NONBLOCK and check the handle | code-reviewer | fixed in T49 |
 | T23-code-3 | T23 | crates/monitor-server/src/adapters/plan_store.rs:113 docs/plan swapped for a link between check_dir and rename can redirect the write; use openat or recheck before rename and document the window | code-reviewer | fixed in T57 |
-| T23-code-4 | T23 | crates/monitor-server/src/adapters/plan_store.rs:251 the allow-list property restates the implementation and rarely generates a real name; use a literal oracle and mix the five names in | code-reviewer | planned in T64 |
+| T23-code-4 | T23 | crates/monitor-server/src/adapters/plan_store.rs:251 the allow-list property restates the implementation and rarely generates a real name; use a literal oracle and mix the five names in | code-reviewer | fixed in T64 |
 | T23-sec-1 | T23 | crates/monitor-server/src/adapters/plan_store.rs read_file FIFO swap blocks under the store mutex and stalls all writes; same fix as T23-code-2 | security-reviewer | fixed in T49 |
 | T23-sec-2 | T23 | crates/monitor-server/src/adapters/plan_store.rs path-based operations after check_dir leave a same-user directory swap window; directory-relative calls would close it | security-reviewer | open |
 | T23-sec-3 | T23 | crates/monitor-server/src/adapters/plan_store.rs a crash between temp create and rename leaves a full-content temp file in docs/plan; sweep at startup | security-reviewer | fixed in T57 |
 | T23-sec-4 | T23 | crates/monitor-server/src/adapters/plan_store.rs present and list read and hash up to 10 MiB to test existence; use lstat once routes poll them | security-reviewer | fixed in T57 |
-| T24-code-1 | T24 | crates/monitor-server/src/app/docs.rs:327 two property tests rarely reach the success branch or an allowed name; derive base from old and pick names from a small set | code-reviewer | planned in T64 |
+| T24-code-1 | T24 | crates/monitor-server/src/app/docs.rs:327 two property tests rarely reach the success branch or an allowed name; derive base from old and pick names from a small set | code-reviewer | fixed in T64 |
 | T24-code-2 | T24 | crates/monitor-server/src/app/boot.rs:87 plan store is built once at start so docs created later 404 until restart and an Unsafe refusal is silent; create lazily and log the reason | code-reviewer | fixed in T59 |
 | T24-sec-1 | T24 | docs/plan/security.md rows 49 and 53 name tests that differ from the code names get_returns_exact_bytes_unredacted and oversize_body_is_413_and_nothing_is_written | security-reviewer | planned in T44 |
 | T24-sec-2 | T24 | crates/monitor-server/src/http/docs.rs Path extractor runs before the guard so a bad percent-encoding answers 400 before 403 | security-reviewer | fixed in T60 |
 | T24-sec-3 | T24 | crates/monitor-server/src/http/docs.rs optionally refuse Sec-Fetch-Site cross-site on GET when Origin is absent as defence in depth | security-reviewer | fixed in T60 |
-| T24-sec-4 | T24 | crates/monitor-server/src/http/docs.rs put_needs_a_json_content_type has dead h.clear test code | security-reviewer | planned in T64 |
-| T46-code-2 | T46 | crates/monitor-core/src/gate/approval.rs:303 crash property asserts the store flag not step.marker_reached; assert on the model and add a pure next_action | code-reviewer | planned in T64 |
+| T24-sec-4 | T24 | crates/monitor-server/src/http/docs.rs put_needs_a_json_content_type has dead h.clear test code | security-reviewer | fixed in T64 |
+| T46-code-2 | T46 | crates/monitor-core/src/gate/approval.rs:303 crash property asserts the store flag not step.marker_reached; assert on the model and add a pure next_action | code-reviewer | fixed in T64 |
 | T46-sec-1 | T46 | crates/monitor-core/src/gate/tick.rs find_approval ignores fenced code blocks so a fenced approval line or heading counts as live; track fence state and test | security-reviewer | fixed in T56 |
 | T46-sec-2 | T46 | crates/monitor-core/src/gate/tick.rs a lookalike or zero-width suffixed line can render as a second identical looking approval box; show the one-byte diff location in the dialog | security-reviewer | fixed in T26 |
 | T46-sec-3 | T46 | crates/monitor-core/src/gate/approval.rs Step variants are public so a caller can build MarkerWritten directly; check in the T25 review that only apply is used | security-reviewer | fixed in T25 |
@@ -167,7 +167,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T46-sec-6 | T46 | crates/monitor-server approve handler must drive Step until is_terminal on every exit path so a failure never leaves the nonce live; use one function returning only terminal steps | security-reviewer | fixed in T25 |
 | T46-sec-7 | T46 | crates/monitor-server approve handler must take the nonce out of its slot atomically at validation before any write so concurrent requests cannot both validate it | security-reviewer | fixed in T25 |
 | T25-code-1 | T25 | crates/monitor-server/src/app/gate.rs:245 NonceConsumed is fed on every path even when a bad body or unknown nonce consumed nothing, so the step trace overstates; feed it only after redeem Ok or HashMismatch or fix the comments | code-reviewer | fixed in T60 |
-| T25-code-2 | T25 | crates/monitor-server/src/app/gate.rs:1001 the approve property does not check marker line 2 against the hash of the disk plan on the AlreadyTicked path | code-reviewer | planned in T64 |
+| T25-code-2 | T25 | crates/monitor-server/src/app/gate.rs:1001 the approve property does not check marker line 2 against the hash of the disk plan on the AlreadyTicked path | code-reviewer | fixed in T64 |
 | T25-sec-1 | T25 | Cargo.lock before merge confirm jiff-core 0.1.8 is published by the jiff maintainer on crates.io and run cargo audit and cargo tree -e features -i jiff-core | security-reviewer | planned in T67 |
 | T25-sec-2 | T25 | crates/monitor-server/src/adapters/clock.rs Instant stops while a Mac sleeps so a nonce can outlive ten wall minutes; also check a boot-time clock if strict expiry matters | security-reviewer | fixed in T60 |
 | T25-sec-3 | T25 | crates/monitor-server/src/http/gate.rs POST /api/gate/dialog does not check Sec-Fetch-Site; add the same check as approve for consistency | security-reviewer | fixed in T60 |
@@ -282,7 +282,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T49-sec-3 | T49 | crates/monitor-server/src/adapters directory swap after its check could be closed with held directory handles | security-reviewer | open |
 | T49-sec-4 | T49 | crates/monitor-server/src/adapters/fs_open.rs read_capped accepts hard-linked files unlike the plan store | security-reviewer | open |
 | SH-fix1-sec-1 | SH-fix1 | crates/monitor-core/src/code_view.rs one_sided relies on the body cap alone to bound its line count | security-reviewer | fixed in T51 |
-| T57-code-1 | T57 | crates/monitor-server/src/adapters/plan_store.rs:688 swap test comment claims the checked directory is unchanged but a temp file stays until the next start | code-reviewer | open |
+| T57-code-1 | T57 | crates/monitor-server/src/adapters/plan_store.rs:688 swap test comment claims the checked directory is unchanged but a temp file stays until the next start | code-reviewer | fixed in T64 |
 | T57-sec-1 | T57 | crates/monitor-server/src/adapters/plan_store.rs write_marker reads the existing marker mode by path | security-reviewer | open |
 | T57-sec-2 | T57 | crates/monitor-server/src/adapters/plan_store.rs a failed directory sync after rename returns an error with no audit line though the file changed | security-reviewer | open |
 | T57-sec-3 | T57 | crates/monitor-server/src/adapters/plan_store.rs startup sweep could spare the temp file of a running second monitor | security-reviewer | open |
@@ -302,7 +302,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T60-sec-1 | T60 | crates/monitor-server/src/app/gate.rs checking the marker before the tick would avoid the half-done state | security-reviewer | open |
 | T60-sec-2 | T60 | docs/plan/security.md some STRIDE evidence test names do not match the code, including no_approval_on_open_cancel_esc and oversize_body_413 | security-reviewer | open |
 | T60-sec-3 | T60 | crates/monitor-server/src/http/docs.rs an Origin-less docs read with no Sec-Fetch-Site header is still accepted; the token is the control there by design | security-reviewer | open |
-| T51-code-1 | T51 | crates/monitor-core/src/diff.rs:341 with one side empty the rows cannot show a trailing-newline difference, so diff of empty to a and to a with newline give the same rows; document the limit or change the rule | code-reviewer | open |
+| T51-code-1 | T51 | crates/monitor-core/src/diff.rs:341 with one side empty the rows cannot show a trailing-newline difference, so diff of empty to a and to a with newline give the same rows; document the limit or change the rule | code-reviewer | fixed in T64 |
 | T51-sec-1 | T51 | crates/monitor-core/src/editor.rs view hides the cut-diff warning while a failed-save notice shows; show both | security-reviewer | fixed in T62 |
 | T61-sec-1 | T61 | crates/monitor-core/src/code_view.rs RowCache guards stale rows with a fixed-key 64-bit hash; comparing old and new text for equality would remove a crafted-collision display error | security-reviewer | open |
 | T61-sec-2 | T61 | crates/monitor-server/src/http/static_files.rs asset responses carry no Cache-Control header; they hold no secrets | security-reviewer | open |
@@ -316,3 +316,5 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T52-sec-4 | T52 | docs/plan/security.md the Status column still reads open on rows whose evidence now exists | security-reviewer | open |
 | T52-sec-5 | T52 | scripts/replay.sh the guard refuses an exact real home but still accepts an ancestor of it or a path inside it such as the projects folder | security-reviewer | open |
 | T63-sec-1 | T63 | docs/plan/security.md the transcript disclosure row names test planted_secret_never_in_dom which does not exist; the equivalent checks are assert_no_secret in e2e.rs and fixture_yields_the_developer_edits_and_no_secret | security-reviewer | open |
+| T64-sec-1 | T64 | crates/monitor-core/src/gate/approval.rs Step::next_action is public but only tests use it; if the server approve driver is ever built on it, re-check it matches apply and the plan is ticked before the marker is written | security-reviewer | open |
+| T64-sec-2 | T64 | crates/monitor-core/src/diff.rs the module doc note on the trailing newline limit runs onto one long line; style only | security-reviewer | open |
