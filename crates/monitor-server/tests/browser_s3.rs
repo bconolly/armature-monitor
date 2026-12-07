@@ -30,6 +30,16 @@ macro_rules! chrome_or_skip {
     };
 }
 
+/// The hash cross-check needs git itself; without it the test skips with a message.
+macro_rules! git_or_skip {
+    () => {
+        if Command::new("git").arg("--version").output().is_err() {
+            eprintln!("SKIP browser_s3: git not found, the hash cross-check needs it");
+            return;
+        }
+    };
+}
+
 /// Git's own blob hash of some bytes; the oracle the marker is checked against. Used
 /// here only: the monitor never shells out to git.
 fn git_hash_stdin(bytes: &[u8]) -> String {
@@ -157,6 +167,7 @@ fn is_date(s: &str) -> bool {
 
 #[tokio::test]
 async fn gate_runs_from_hidden_through_approval_and_back_to_plan_changed() {
+    git_or_skip!();
     let browser = chrome_or_skip!();
     let rig = Rig::start_with_plan_dir();
     let mut page = browser.open(&rig.launch_url()).await;
@@ -383,6 +394,7 @@ async fn a_crash_after_the_plan_write_never_reads_approved() {
 
 #[tokio::test]
 async fn a_ticked_plan_with_no_marker_or_an_old_one_reads_plan_changed_never_approved() {
+    git_or_skip!();
     let browser = chrome_or_skip!();
     let rig = Rig::start_with_plan_dir();
     let mut page = browser.open(&rig.launch_url()).await;

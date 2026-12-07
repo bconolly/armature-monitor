@@ -70,7 +70,7 @@ impl Rig {
             .unwrap();
             agents.push((id.to_string(), file));
         }
-        let mut child = Command::new(env!("CARGO_BIN_EXE_armature-monitor"))
+        let child = Command::new(env!("CARGO_BIN_EXE_armature-monitor"))
             .args(["--port", "0", "--active-window"])
             .arg(active_window_secs.to_string())
             .arg("--project")
@@ -81,23 +81,30 @@ impl Rig {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let out = child.stdout.take().unwrap();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            let _ = BufReader::new(out).read_line(&mut line);
-            let _ = tx.send(line);
-        });
-        let line = rx.recv_timeout(Duration::from_secs(20)).unwrap();
-        // "armature-monitor: open http://127.0.0.1:PORT/?launch=CODE"
-        let url = line.trim().rsplit(' ').next().unwrap().to_string();
-        Rig {
+        // The guard exists before anything can panic, so a failed wait still kills the child.
+        let mut rig = Rig {
             dir,
             child,
             agents,
             project,
-            url,
-        }
+            url: String::new(),
+        };
+        let out = rig.child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut lines = BufReader::new(out).lines();
+            if let Some(Ok(first)) = lines.next() {
+                let _ = tx.send(first);
+            }
+            // Keep reading to the end so a later server write never hits a closed pipe.
+            for _ in lines {}
+        });
+        let line = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the server printed no launch line in 20 s");
+        // "armature-monitor: open http://127.0.0.1:PORT/?launch=CODE"
+        rig.url = line.trim().rsplit(' ').next().unwrap().to_string();
+        rig
     }
 
     /// The one-shot launch URL. The code works once, so a rig serves one page load.

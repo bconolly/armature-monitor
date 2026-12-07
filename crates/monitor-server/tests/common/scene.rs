@@ -45,6 +45,9 @@ pub async fn has_adapter(page: &mut Page) -> bool {
     false
 }
 
+/// Where screenshots go: the rig's temp dir, or `ARMATURE_PROOF_DIR` when the owner sets it.
+/// That variable is for the owner's own shell only; it lets a run write anywhere, so CI and
+/// scripts must not take it from untrusted input.
 pub fn proof_dir(rig: &Rig) -> PathBuf {
     let out = std::env::var_os("ARMATURE_PROOF_DIR")
         .map(PathBuf::from)

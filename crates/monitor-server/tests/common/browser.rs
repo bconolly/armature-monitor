@@ -17,8 +17,20 @@ const LAUNCH_ATTEMPTS: u32 = 4;
 
 /// `CHROME` first, then the usual install locations. `None` means skip.
 fn find_chrome() -> Option<PathBuf> {
-    if let Some(c) = std::env::var_os("CHROME") {
-        return Some(PathBuf::from(c));
+    resolve_chrome(std::env::var_os("CHROME"))
+}
+
+/// An explicit path that is not a file is a mistake to report, not a reason to skip: a
+/// skip would let a typo pass every browser test.
+pub fn resolve_chrome(explicit: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    if let Some(c) = explicit {
+        let path = PathBuf::from(c);
+        assert!(
+            path.is_file(),
+            "CHROME={} is not a file; unset it to search the usual places",
+            path.display()
+        );
+        return Some(path);
     }
     [
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -65,6 +77,13 @@ pub struct Browser {
 
 impl Drop for Browser {
     fn drop(&mut self) {
+        // Chrome's helper processes share its group; kill the group so none are orphaned.
+        #[cfg(unix)]
+        let _ = Command::new("kill")
+            .args(["-KILL", "--"])
+            .arg(format!("-{}", self.child.id()))
+            .stderr(Stdio::null())
+            .status();
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -93,11 +112,21 @@ impl Browser {
 
     fn try_launch(chrome: &Path, flags: &[LaunchFlag]) -> Option<Browser> {
         let profile = tempfile::tempdir().unwrap();
-        let child = Command::new(chrome)
+        let mut cmd = Command::new(chrome);
+        // Its own process group, so Drop can signal the helpers with the main process.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        let child = cmd
             .args([
                 "--headless=new",
                 "--remote-debugging-port=0",
                 "--no-first-run",
+            ])
+            // Keep Chrome offline: no update, component or ping traffic during a test.
+            .args([
+                "--disable-background-networking",
+                "--disable-component-update",
+                "--no-pings",
             ])
             .args(["--no-default-browser-check", "--window-size=1280,900"])
             .args(flags.iter().map(|f| f.arg()))
@@ -123,8 +152,9 @@ impl Browser {
                     return Some(b);
                 }
             }
-            if matches!(b.child.try_wait(), Ok(Some(_))) {
-                return None; // exited at once; Drop reaps it
+            if let Ok(Some(status)) = b.child.try_wait() {
+                eprintln!("Chrome exited at once with {status}");
+                return None; // Drop reaps it
             }
             std::thread::sleep(Duration::from_millis(50));
         }
