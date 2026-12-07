@@ -474,12 +474,35 @@ mod tests {
     proptest! {
         #[test]
         fn put_never_panics_and_only_answers_known_statuses(
-            name in "\\PC{0,24}",
-            bytes in prop::collection::vec(any::<u8>(), 0..400),
+            name in prop_oneof![
+                3 => prop::sample::select(vec!["plan.md", "intent.md", "ux.md", "progress.md", "../plan.md"])
+                    .prop_map(str::to_owned),
+                1 => "\\PC{0,24}",
+            ],
+            structured in any::<bool>(),
+            current_base in any::<bool>(),
+            text in "\\PC{0,40}",
+            noise in prop::collection::vec(any::<u8>(), 0..400),
         ) {
             let m = Mem::with("plan.md", b"old");
+            // Half the bodies are well formed, so the write branch is reached.
+            let bytes = if structured {
+                let base = BlobHash::of_blob(if current_base { b"old" } else { b"other" });
+                body(&text, base.as_str())
+            } else {
+                noise
+            };
             let r = put(Some(&m), &name, &bytes);
             prop_assert!(matches!(r.status, 200 | 400 | 403 | 404 | 409 | 413));
+            if structured && name == "plan.md" {
+                prop_assert_eq!(r.status, if current_base { 200 } else { 409 });
+            }
+            if structured && name == "intent.md" {
+                prop_assert_eq!(r.status, 404);
+            }
+            if !crate::ports::is_allowed_doc_name(&name) {
+                prop_assert_eq!(r.status, 403);
+            }
         }
 
         #[test]
@@ -496,8 +519,11 @@ mod tests {
         #[test]
         fn a_write_succeeds_if_and_only_if_base_is_current(
             old in prop::collection::vec(any::<u8>(), 0..40),
-            base_of in prop::collection::vec(any::<u8>(), 0..40),
+            other in prop::collection::vec(any::<u8>(), 0..40),
+            use_old in any::<bool>(),
         ) {
+            // Half the bases derive from `old`, so a match is not left to chance.
+            let base_of = if use_old { old.clone() } else { other };
             let m = Mem::with("plan.md", &old);
             let base = BlobHash::of_blob(&base_of);
             let r = put(Some(&m), "plan.md", &body("n", base.as_str()));

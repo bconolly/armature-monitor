@@ -669,8 +669,23 @@ mod tests {
 
     proptest! {
         #[test]
-        fn allow_list_accepts_exactly_the_five_names(s in "\\PC{0,24}") {
-            prop_assert_eq!(is_allowed_doc_name(&s), DOC_NAMES.contains(&s.as_str()));
+        fn allow_list_accepts_exactly_the_five_names(
+            s in prop_oneof![
+                3 => prop::sample::select(vec![
+                    "plan.md", "intent.md", "ux.md", "architecture.md", "security.md",
+                ])
+                .prop_map(str::to_owned),
+                2 => "(plan|intent|ux|architecture|security)(\\.md|\\.MD|\\.m|\\.mdx|/|)",
+                2 => "\\PC{0,24}",
+            ],
+        ) {
+            // A literal oracle, written apart from the constant under test.
+            let want = matches!(
+                s.as_str(),
+                "plan.md" | "intent.md" | "ux.md" | "architecture.md" | "security.md"
+            );
+            prop_assert_eq!(is_allowed_doc_name(&s), want);
+            prop_assert_eq!(DOC_NAMES.contains(&s.as_str()), want);
         }
 
         #[test]
@@ -685,7 +700,8 @@ mod tests {
 
         // Model: name -> bytes, with the plan directory swapped mid-write. The
         // write must land in the directory that was compared, or fail and leave
-        // that directory and the replacement as they were.
+        // the replacement as it was and every document of the checked directory
+        // unchanged (a temp file may stay there until the next start sweeps it).
         #[test]
         fn compare_and_write_holds_with_the_directory_swapped_before_the_rename(
             ops in proptest::collection::vec(

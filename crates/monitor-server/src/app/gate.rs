@@ -1121,6 +1121,17 @@ mod tests {
             if approved(r.svc.gate_state()) {
                 prop_assert!(marker_written && step == Step::Done);
             }
+            if step == Step::Done {
+                // Line 2 of the marker is the hash of the plan on disk, ticked or not.
+                let marker = String::from_utf8(r.disk.marker().expect("marker written")).unwrap();
+                let line2 = marker.split('\n').nth(1).unwrap().to_owned();
+                let disk_hash = BlobHash::of_blob(&r.disk.plan());
+                prop_assert_eq!(line2.as_str(), disk_hash.as_str());
+                if start == TICKED {
+                    // Nothing to tick: the plan is not rewritten.
+                    prop_assert_eq!(r.disk.writes(), vec!["marker"]);
+                }
+            }
             // A second try with the same nonce never writes again.
             // A wrong nonce spends nothing, so the real one is still unspent in that case.
             if retry && !matches!(f, Fault::BadNonce) {

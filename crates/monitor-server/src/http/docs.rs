@@ -362,7 +362,7 @@ mod tests {
             .await;
             assert_eq!(res.status, 415, "{ct:?}");
         }
-        let mut h = r.headers(&[("content-type", "Application/JSON; charset=utf-8")]);
+        let h = r.headers(&[("content-type", "Application/JSON; charset=utf-8")]);
         let res = request(
             r.addr,
             "PUT",
@@ -373,7 +373,6 @@ mod tests {
         )
         .await;
         assert_eq!(res.status, 200);
-        h.clear();
         assert_eq!(r.plan_on_disk(), b"n");
     }
 
