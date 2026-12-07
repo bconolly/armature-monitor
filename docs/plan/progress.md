@@ -68,3 +68,4 @@
 | T60 | done | 1 | base: f8ace0ba387ec8b243ad9ed8086f8635f1e300bb, head: 33f225f2fae4bf929efbe11e82b1057a381fe54d, code: PASS, sec: PASS, 4 deferred, closed: code-1@1d, sec-1@1d, sec-2@1d, sec-3@1d |
 | T51 | done | 2 | base: ab6b85aa5440b23ca6af2c8b74010fc12524bdc1, head: e336ba6bfcf85ec6d4727cd819fbcb15ac4b26b9, code: PASS, sec: PASS, 2 deferred, closed: code-1@2f, code-2@1d, sec-1@1d, msg: "Approve (Recommended)" msg: "Fix CR-1, defer rest (Recommended)" |
 | T61 | done | 1 | base: 7a93ffe9bf46cc9a1380bb7f1b4197937a11148b, head: 21ce09cf45e3193e235afd8f9dfb961d7b04a6cc, code: PASS, sec: PASS, 2 deferred, closed: sec-1@1d, sec-2@1d |
+| T62 | done | 2 | base: 5882a2e3ab2e83586638925c7b4a34971d3f6d36, head: 612a6ed0f1b4a0567aa195aa0a4da0cb0c624720, code: PASS, sec: PASS, 3 deferred, closed: code-1@2f, code-2@2f, code-3@2f, sec-1@1d, sec-2@1d, sec-3@1d |
