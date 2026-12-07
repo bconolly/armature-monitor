@@ -85,22 +85,27 @@ async fn shot(page: &mut Page, rig: &Rig, name: &str) {
     assert_eq!(&std::fs::read(&png).unwrap()[1..4], b"PNG");
 }
 
-/// Requests the page has made whose URL contains `path`, read once the count has
-/// stopped moving so a request still in flight is not missed.
+/// Counts the page's XHRs at `send`, in a list the page itself keeps, so a request still in
+/// flight is counted (Resource Timing only lists finished ones). Call once the page is up.
+async fn track_requests(page: &mut Page) {
+    page.eval(
+        "(() => { window.__sent = []; const o = XMLHttpRequest.prototype.open, s = XMLHttpRequest.prototype.send; \
+         XMLHttpRequest.prototype.open = function (m, u) { this.__u = String(u); return o.apply(this, arguments); }; \
+         XMLHttpRequest.prototype.send = function () { window.__sent.push(this.__u); return s.apply(this, arguments); }; \
+         return true; })()",
+    )
+    .await;
+}
+
+/// Requests sent since `track_requests` whose URL contains `path`. The short pause lets an
+/// event handler queued by the last click or key run before the count is read.
 async fn requests(page: &mut Page, path: &str) -> u64 {
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let js = format!(
-        "performance.getEntriesByType('resource').filter(e => e.name.includes({})).length",
+        "window.__sent.filter(u => u.includes({})).length",
         json!(path)
     );
-    let mut last = page.eval(&js).await.as_u64().unwrap();
-    let mut steady = 0;
-    while steady < 3 {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        let now = page.eval(&js).await.as_u64().unwrap();
-        steady = if now == last { steady + 1 } else { 0 };
-        last = now;
-    }
-    last
+    page.eval(&js).await.as_u64().unwrap()
 }
 
 async fn gate_text(page: &mut Page) -> String {
@@ -181,6 +186,7 @@ async fn gate_runs_from_hidden_through_approval_and_back_to_plan_changed() {
     let rig = Rig::start_with_plan_dir();
     let mut page = browser.open(&rig.launch_url()).await;
     page.wait_for_text("Connected").await;
+    track_requests(&mut page).await;
 
     // AC-14: no plan.md, no control in the DOM and no space kept for it.
     let hidden = page

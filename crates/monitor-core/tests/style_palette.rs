@@ -5,13 +5,19 @@ use monitor_core::palette::{TokenKind, CODE_BG, STAGE_BG};
 
 const CSS: &str = include_str!("../../../web/style.css");
 
-/// The declaration block of the first rule whose selector is exactly `sel`.
-fn block<'a>(sel: &str) -> &'a str {
-    let start = CSS
-        .lines()
-        .find(|l| l.starts_with(&format!("{sel} {{")))
-        .unwrap_or_else(|| panic!("no rule for {sel}"));
-    start
+/// Every line of `css` that opens a rule whose selector is exactly `sel`. Panics when
+/// there is none, so a renamed selector cannot pass by matching nothing.
+fn rules<'a>(css: &'a str, sel: &str) -> Vec<&'a str> {
+    let open = format!("{sel} {{");
+    let found: Vec<_> = css.lines().filter(|l| l.starts_with(&open)).collect();
+    assert!(!found.is_empty(), "no rule for {sel}");
+    found
+}
+
+/// True when every rule for `sel` declares `prop` as `value`, so a later rule that
+/// overrides the colour is caught as well as a wrong first one.
+fn every_rule_declares(css: &str, sel: &str, prop: &str, value: &str) -> bool {
+    rules(css, sel).iter().all(|r| has_decl(r, prop, value))
 }
 
 /// `#rgb` written out as `#rrggbb`, lower case.
@@ -37,10 +43,15 @@ fn has_decl(rule: &str, prop: &str, value: &str) -> bool {
 fn every_token_colour_matches_the_palette() {
     for k in TokenKind::ALL {
         let name = format!("{k:?}").to_ascii_lowercase();
-        let rule = block(&format!("#code .tok-{name}"));
         assert!(
-            has_decl(rule, "color", &k.colour().hex()),
-            "{name}: {rule} vs {}",
+            every_rule_declares(
+                CSS,
+                &format!("#code .tok-{name}"),
+                "color",
+                &k.colour().hex()
+            ),
+            "{name}: {:?} vs {}",
+            rules(CSS, &format!("#code .tok-{name}")),
             k.colour().hex()
         );
     }
@@ -48,16 +59,16 @@ fn every_token_colour_matches_the_palette() {
 
 #[test]
 fn code_and_stage_backgrounds_match_the_palette() {
-    let code = block("#code .code");
     assert!(
-        has_decl(code, "background", &CODE_BG.hex()),
-        "{code} vs {}",
+        every_rule_declares(CSS, "#code .code", "background", &CODE_BG.hex()),
+        "{:?} vs {}",
+        rules(CSS, "#code .code"),
         CODE_BG.hex()
     );
-    let stage = block("#stage canvas");
     assert!(
-        has_decl(stage, "background", &STAGE_BG.hex()),
-        "{stage} vs {}",
+        every_rule_declares(CSS, "#stage canvas", "background", &STAGE_BG.hex()),
+        "{:?} vs {}",
+        rules(CSS, "#stage canvas"),
         STAGE_BG.hex()
     );
 }
@@ -68,4 +79,20 @@ fn the_matcher_rejects_a_wrong_colour() {
     assert!(has_decl("#x { color: #eeeeee; }", "color", "#eeeeee"));
     assert!(!has_decl("#x { color: #eeeeef; }", "color", "#eeeeee"));
     assert!(!has_decl("#x { background: #eeeeee; }", "color", "#eeeeee"));
+}
+
+#[test]
+fn a_later_overriding_rule_is_caught() {
+    let ok = "#a .b { color: #eee; }\n";
+    assert!(every_rule_declares(ok, "#a .b", "color", "#eeeeee"));
+    let overridden = "#a .b { color: #eee; }\n@media (x) {\n}\n#a .b { color: #111; }\n";
+    assert!(!every_rule_declares(
+        overridden, "#a .b", "color", "#eeeeee"
+    ));
+}
+
+#[test]
+#[should_panic(expected = "no rule for #a .c")]
+fn a_missing_selector_panics() {
+    rules("#a .b { color: #eee; }\n", "#a .c");
 }
