@@ -85,13 +85,22 @@ async fn shot(page: &mut Page, rig: &Rig, name: &str) {
     assert_eq!(&std::fs::read(&png).unwrap()[1..4], b"PNG");
 }
 
-/// Requests the page has made whose URL contains `path`.
+/// Requests the page has made whose URL contains `path`, read once the count has
+/// stopped moving so a request still in flight is not missed.
 async fn requests(page: &mut Page, path: &str) -> u64 {
     let js = format!(
         "performance.getEntriesByType('resource').filter(e => e.name.includes({})).length",
         json!(path)
     );
-    page.eval(&js).await.as_u64().unwrap()
+    let mut last = page.eval(&js).await.as_u64().unwrap();
+    let mut steady = 0;
+    while steady < 3 {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let now = page.eval(&js).await.as_u64().unwrap();
+        steady = if now == last { steady + 1 } else { 0 };
+        last = now;
+    }
+    last
 }
 
 async fn gate_text(page: &mut Page) -> String {
@@ -380,13 +389,13 @@ async fn a_crash_after_the_plan_write_never_reads_approved() {
         .eval("document.getElementById('gate-note').innerText")
         .await;
     assert!(note.as_str().unwrap().contains("not accepted"), "{note}");
-    assert!(!gate_text(&mut page).await.starts_with("Plan approved"));
 
     // With the fault gone, the ticked plan and no marker read Plan changed, never Approved.
     std::fs::remove_file(marker_path(&rig)).unwrap();
     rig.write_plan(TICKED); // same bytes: wakes the watcher
     page.click("#gate-cancel").await;
     page.wait_for_text("Plan changed: re-approve").await;
+    assert_eq!(gate_text(&mut page).await, "Plan changed: re-approve");
     assert!(!page.text().await.contains("Plan approved 0"));
     // The refused approval is the one failed request Chrome logs.
     assert_console_errors(&mut page, &["/api/gate/approve"]).await;
@@ -405,7 +414,10 @@ async fn a_ticked_plan_with_no_marker_or_an_old_one_reads_plan_changed_never_app
     page.wait_for_text("Plan changed: re-approve").await;
     assert_eq!(gate_text(&mut page).await, "Plan changed: re-approve");
 
-    // Or the previous marker, whose hash cannot be the ticked plan's.
+    // Or the previous marker, whose hash cannot be the ticked plan's. Move the gate to
+    // another state first so waiting for Plan changed proves a fresh push.
+    rig.write_plan(PLAN);
+    page.wait_for_text("Review and approve plan").await;
     let old = git_hash_stdin(PLAN.as_bytes());
     std::fs::write(marker_path(&rig), format!("01/12/2026\n{old}\n")).unwrap();
     rig.write_plan(&format!("{TICKED}x\n"));

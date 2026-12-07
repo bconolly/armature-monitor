@@ -170,8 +170,9 @@ const CONTRAST_JS: &str = r#"(() => {
 #[tokio::test]
 async fn code_panel_shows_tabs_chip_signs_and_readable_colour() {
     let browser = chrome_or_skip!();
-    // A short window so the chip can be seen to go away when the agent goes quiet.
-    let rig = Rig::start_with(4, &[]);
+    // A short window so the chip can be seen to go away when the agent goes quiet, long
+    // enough that a slow runner still reads it before it expires.
+    let rig = Rig::start_with(8, &[]);
     let mut page = browser.open(&rig.launch_url()).await;
     page.wait_for_text("Connected").await;
     rig.append_text("starting");
@@ -387,8 +388,10 @@ async fn roster_labels_and_the_polite_live_region_announce_a_state_change_once()
     assert_eq!(canvas, json!(true));
     // The same state again adds nothing.
     rig.append_text("still building");
-    // Nothing on the page shows this line, so give the update time to arrive and be ignored.
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    // Updates reach the page in order, so once a later edit is drawn the same-state line
+    // before it has been handled (and ignored).
+    rig.append_edit_by(common::rig::DEV_ID, "src/after.rs", "x", "fn after() {}");
+    page.wait_for_text("src/after.rs").await;
     let count = page
         .eval("document.querySelectorAll('#announcer p').length")
         .await;

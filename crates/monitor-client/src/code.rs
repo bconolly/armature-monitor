@@ -243,6 +243,40 @@ mod tests {
             .count()
     }
 
+    /// Typing rows currently in the panel (the fake keeps cleared nodes).
+    fn live_typing(dom: &FakeDom) -> usize {
+        let Some(&pane) = dom.children_of(1).get(1) else {
+            return 0;
+        };
+        dom.children_of(pane)
+            .iter()
+            .filter(|r| {
+                dom.attr_of(**r, "class")
+                    .is_some_and(|c| c.contains("typing"))
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_chip_only_change_redraws_without_typing() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Tick { now_ms: 1 });
+        s.apply(&edit("1", "a.rs", Some("Developer"), "", "one"));
+        let before = build(&s);
+        s.apply(&Event::Activity {
+            agent: "Developer".into(),
+            ts_ms: 1,
+        });
+        let after = build(&s);
+        assert_ne!(before.tabs, after.tabs, "the chip changed");
+        assert_eq!(before.rows, after.rows, "the rows did not");
+        let (dom, panel) = (FakeDom::with_containers(), CodePanel::default());
+        panel.draw(&dom, &1, &before);
+        assert_eq!(live_typing(&dom), 1, "first draw animates");
+        panel.draw(&dom, &1, &after);
+        assert_eq!(live_typing(&dom), 0, "unchanged rows do not replay typing");
+    }
+
     #[test]
     fn a_tick_redraw_does_not_replay_typing_and_only_new_rows_animate() {
         let mut s = Snapshot::default();
