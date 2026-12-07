@@ -82,13 +82,13 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T13-sec-2 | T13 | docs/plan/security.md:5 says the token is held in sessionStorage but the client keeps it only in the page meta tag; on reload the launch code is burned so the Reload to reconnect message dead-ends; align the plan text or the message | security-reviewer | planned in T44 |
 | T13-sec-3 | T13 | web/dist/monitor_client_bg.wasm checked-in build output is embedded in the binary and nothing in CI rebuilds and diffs it against source; add a CI rebuild-and-diff step | security-reviewer | fixed in T68 |
 | T13-sec-4 | T13 | crates/monitor-client/src/net.rs MAX_FRAME_BYTES is checked after the browser has buffered the frame so it bounds parsing only; acceptable for a same-origin authenticated source | security-reviewer | fixed in T61 |
-| T14-sec-1 | T14 | scripts/verify-s1.sh the replay PID stays in pids after wait so cleanup could signal a recycled PID; remove it after wait | security-reviewer | planned in T52 |
-| T14-sec-2 | T14 | scripts/verify-s1.sh the headless Chrome call has no timeout; a hung Chrome stalls the script | security-reviewer | planned in T52 |
-| T14-sec-3 | T14 | scripts/replay.sh empties transcript files under any CLAUDE_HOME passed in; add a guard or usage warning against a real ~/.claude | security-reviewer | planned in T52 |
+| T14-sec-1 | T14 | scripts/verify-s1.sh the replay PID stays in pids after wait so cleanup could signal a recycled PID; remove it after wait | security-reviewer | fixed in T52 |
+| T14-sec-2 | T14 | scripts/verify-s1.sh the headless Chrome call has no timeout; a hung Chrome stalls the script | security-reviewer | fixed in T52 |
+| T14-sec-3 | T14 | scripts/replay.sh empties transcript files under any CLAUDE_HOME passed in; add a guard or usage warning against a real ~/.claude | security-reviewer | fixed in T52 |
 | T14-sec-4 | T14 | docs/plan/security.md the STRIDE test column could name the e2e tests that now prove no planted secret reaches the DOM | security-reviewer | planned in T44 |
-| T14-sec-5 | T14 | docs/proof/s1-dom.txt shows an HTML entity because tags are stripped by regex rather than decoded; cosmetic | security-reviewer | planned in T52 |
-| T14-sec-6 | T14 | scripts/verify-s1.sh the retry loop stops as soon as the page contains asleep anywhere; per-agent checks follow so no security weight | security-reviewer | planned in T52 |
-| T14-sec-7 | T14 | scripts/verify-s1.sh killed servers are not waited on; the trap kills them again anyway | security-reviewer | planned in T52 |
+| T14-sec-5 | T14 | docs/proof/s1-dom.txt shows an HTML entity because tags are stripped by regex rather than decoded; cosmetic | security-reviewer | fixed in T52 |
+| T14-sec-6 | T14 | scripts/verify-s1.sh the retry loop stops as soon as the page contains asleep anywhere; per-agent checks follow so no security weight | security-reviewer | fixed in T52 |
+| T14-sec-7 | T14 | scripts/verify-s1.sh killed servers are not waited on; the trap kills them again anyway | security-reviewer | fixed in T52 |
 | T2-code-1 | T2 | crates/monitor-core/src/progress.rs:229 the safe-charset property uses any::<String>() so it rarely reaches the id check; build the row around an arbitrary id cell | code-reviewer | planned in T63 |
 | T2-code-2 | T2 | crates/monitor-core/src/progress.rs:189 a test counts rows in the live docs/plan/progress.md and will fail on the first legitimate <slice>-fix<n> row; count rows as the shell does or use the fixture test | code-reviewer | planned in T63 |
 | T2-code-3 | T2 | crates/monitor-core/src/progress.rs:24 trim_matches on pipes and Unicode whitespace splits rows differently from progress-check.sh for a row that starts with two pipes; strip one pipe each side | code-reviewer | fixed in T54 |
@@ -96,16 +96,16 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T2-sec-2 | T2 | crates/monitor-core/src/progress.rs owner_accepted is set by any msg quote substring in an agent-writable file; label it as claimed in the UI | security-reviewer | fixed in T54 |
 | T2-sec-3 | T2 | crates/monitor-server/src/adapters/progress.rs symlink_metadata then open race; open with O_NOFOLLOW and fstat | security-reviewer | fixed in T49 |
 | T2-sec-4 | T2 | crates/monitor-core/src/progress.rs the slice skip is case and whitespace sensitive; cosmetic | security-reviewer | fixed in T54 |
-| T15-code-1 | T15 | crates/monitor-server/tests/common/rig.rs:64 a failed wait on the server launch line leaks the server child; build the Rig guard before waiting | code-reviewer | planned in T52 |
+| T15-code-1 | T15 | crates/monitor-server/tests/common/rig.rs:64 a failed wait on the server launch line leaks the server child; build the Rig guard before waiting | code-reviewer | fixed in T52 |
 | T15-code-2 | T15 | crates/monitor-server/tests/common/browser.rs:247 console_errors misses errors that arrive after the last command; drain before returning | code-reviewer | fixed in T21 |
-| T15-code-3 | T15 | crates/monitor-server/tests/common/browser.rs:64 a bad CHROME path prints skip and passes, and an instantly exiting Chrome waits 15 s with no cause; panic on a bad explicit path and check try_wait | code-reviewer | planned in T52 |
+| T15-code-3 | T15 | crates/monitor-server/tests/common/browser.rs:64 a bad CHROME path prints skip and passes, and an instantly exiting Chrome waits 15 s with no cause; panic on a bad explicit path and check try_wait | code-reviewer | fixed in T52 |
 | T15-code-4 | T15 | crates/monitor-server/tests/common/rig.rs:80 Rig lacks a project path accessor, a write_progress helper and a multi-agent setup that T17 and T21 need | code-reviewer | fixed in T21 |
-| T15-code-5 | T15 | crates/monitor-server/tests/browser_smoke.rs:41 the comment says End but the test presses Home | code-reviewer | planned in T52 |
+| T15-code-5 | T15 | crates/monitor-server/tests/browser_smoke.rs:41 the comment says End but the test presses Home | code-reviewer | fixed in T52 |
 | T15-code-6 | T15 | web/index.html the S1 page 404s on favicon.ico so Chrome logs a console error and the smoke test filters it; add a data icon link | code-reviewer | fixed in T61 |
-| T15-sec-1 | T15 | crates/monitor-server/tests/common/rig.rs:64 server child is not killed if the launch line wait panics before Rig is built | security-reviewer | planned in T52 |
-| T15-sec-2 | T15 | crates/monitor-server/tests/common/rig.rs the reader thread drops the server stdout after the first line so a later server write could fail with EPIPE; keep draining | security-reviewer | planned in T52 |
-| T15-sec-3 | T15 | crates/monitor-server/tests/common/browser.rs add --disable-background-networking, --disable-component-update and --no-pings to keep Chrome offline | security-reviewer | planned in T52 |
-| T15-sec-4 | T15 | crates/monitor-server/tests/common/browser.rs Child::kill is SIGKILL on the main Chrome process only; add a process-group kill if helpers are orphaned in CI | security-reviewer | planned in T52 |
+| T15-sec-1 | T15 | crates/monitor-server/tests/common/rig.rs:64 server child is not killed if the launch line wait panics before Rig is built | security-reviewer | fixed in T52 |
+| T15-sec-2 | T15 | crates/monitor-server/tests/common/rig.rs the reader thread drops the server stdout after the first line so a later server write could fail with EPIPE; keep draining | security-reviewer | fixed in T52 |
+| T15-sec-3 | T15 | crates/monitor-server/tests/common/browser.rs add --disable-background-networking, --disable-component-update and --no-pings to keep Chrome offline | security-reviewer | fixed in T52 |
+| T15-sec-4 | T15 | crates/monitor-server/tests/common/browser.rs Child::kill is SIGKILL on the main Chrome process only; add a process-group kill if helpers are orphaned in CI | security-reviewer | fixed in T52 |
 | T16-code-1 | T16 | crates/monitor-core/src/lane.rs:172 the lane property uses any::<String>() so it rarely has real tasks; build the plan from structured rows and assert ids appear once | code-reviewer | planned in T63 |
 | T16-code-2 | T16 | crates/monitor-core/src/plan.rs:235 the table-shaped fuzz rarely matches a header; prefix a fixed header and try an id column last | code-reviewer | planned in T63 |
 | T16-code-3 | T16 | crates/monitor-core/src/lane.rs:138 real-file tests return silently if docs/plan moves; expect the file instead | code-reviewer | planned in T63 |
@@ -187,8 +187,8 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T28-code-4 | T28 | crates/monitor-server/tests/browser_s3.rs:253 resource-timing counts may miss an in-flight request; settle before counting | code-reviewer | planned in T65 |
 | T28-sec-1 | T28 | crates/monitor-server/src/app/gate_feed.rs gate_from_disk maps a read error on APPROVED to Hidden so snapshot and push disagree; show a distinct error state | security-reviewer | fixed in T56 |
 | T28-sec-2 | T28 | crates/monitor-server/src/app/boot.rs a plan directory created after boot never gets a gate or editor until restart; re-check on a watcher event | security-reviewer | fixed in T59 |
-| T28-sec-3 | T28 | crates/monitor-server/tests/common/rig.rs ARMATURE_PROOF_DIR lets a run write screenshots anywhere; keep documented as owner-set only | security-reviewer | planned in T52 |
-| T28-sec-4 | T28 | crates/monitor-server/tests/browser_s3.rs the git hash-object cross-check panics when git is missing; skip with a message | security-reviewer | planned in T52 |
+| T28-sec-3 | T28 | crates/monitor-server/tests/common/rig.rs ARMATURE_PROOF_DIR lets a run write screenshots anywhere; keep documented as owner-set only | security-reviewer | fixed in T52 |
+| T28-sec-4 | T28 | crates/monitor-server/tests/browser_s3.rs the git hash-object cross-check panics when git is missing; skip with a message | security-reviewer | fixed in T52 |
 | T29-code-1 | T29 | docs/dev/webgpu-proof.md:82 ten more crates in Cargo.lock overstates growth since bitflags indexmap and log are already locked; recount when T32 lands | code-reviewer | planned in T32 |
 | T29-code-2 | T29 | docs/dev/webgpu-proof.md:53 the 12 to 40 percent growth range understates the top end which is about 46 percent; correct the figure | code-reviewer | open |
 | T29-sec-1 | T29 | T32 and T33 keep the CSP unchanged with no unsafe-eval and never put agent or transcript text into WGSL; only numbers cross to shaders | security-reviewer | fixed in T33 |
@@ -223,7 +223,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T35-code-4 | T35 | crates/monitor-core/src/event.rs wire_kind_of_every_variant omits Event::Tool so the server-side serde round-trip for the tool kind has no test | code-reviewer | fixed in T53 |
 | T35-code-5 | T35 | docs/plan/architecture.md not updated for the tool wire kind and AgentActivity.last_tool; needs owner confirmation to edit | code-reviewer | open |
 | S4-fix1-code-1 | S4-fix1 | crates/monitor-core/src/progress.rs:40 parser drops rows in the reviewing state so a task vanishes from the lane during review | code-reviewer | fixed in S4-fix2 |
-| S4-fix1-code-2 | S4-fix1 | crates/monitor-server/tests/common/scene.rs:215 shelf area threshold is in canvas pixels while the probe counts screenshot pixels; compare in sampled units | code-reviewer | open |
+| S4-fix1-code-2 | S4-fix1 | crates/monitor-server/tests/common/scene.rs:215 shelf area threshold is in canvas pixels while the probe counts screenshot pixels; compare in sampled units | code-reviewer | fixed in T52 |
 | S4-fix1-sec-1 | S4-fix1 | web/dist/monitor_client_bg.wasm integrity rests on the developer rebuild; keep a rebuild-and-diff check in CI or the T44 release step | security-reviewer | open |
 | S4-fix3-code-1 | S4-fix3 | crates/monitor-server/tests/browser_s4.rs:342 the typing watcher selects rows by the typing class so a different valid reduced-motion fix would time out; select added rows instead | code-reviewer | open |
 | S4-fix4-sec-1 | S4-fix4 | crates/monitor-core/src/ingest/extract.rs:343 edit bodies reach redact() with zero-width characters in place so a deliberately split secret can show whole in the code panel; drop them but keep newline, tab and CR | security-reviewer | fixed in S4-fix5 |
@@ -312,3 +312,6 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T68-code-1 | T68 | crates/monitor-core/tests/dist_integrity.rs:9 tests of repo tooling and the embedded client sit in the domain crate; move them to monitor-server tests where web/dist is embedded | code-reviewer | open |
 | T68-sec-2 | T68 | scripts/build.sh the Cargo home remap goes into RUSTFLAGS which splits on spaces, so a home path with a space would fail the build loudly | security-reviewer | open |
 | T68-sec-3 | T68 | crates/monitor-core/tests/dist_integrity.rs two guards only search the script and workflow text, the same limit as T67-sec-5 | security-reviewer | open |
+| T52-sec-3 | T52 | scripts/verify-s1.sh with_timeout kills only Chrome's main process, not its helpers; start it in its own process group and kill the group on timeout | security-reviewer | open |
+| T52-sec-4 | T52 | docs/plan/security.md the Status column still reads open on rows whose evidence now exists | security-reviewer | open |
+| T52-sec-5 | T52 | scripts/replay.sh the guard refuses an exact real home but still accepts an ancestor of it or a path inside it such as the projects folder | security-reviewer | open |
