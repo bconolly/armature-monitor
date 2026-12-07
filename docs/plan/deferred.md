@@ -81,7 +81,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T12-sec-5 | T12 | crates/monitor-server/src/adapters/session.rs claude_home and claude_home/projects are not symlink-checked; owner configuration, noted for consistency with T5-sec-2 | security-reviewer | fixed in T49 |
 | T13-sec-2 | T13 | docs/plan/security.md:5 says the token is held in sessionStorage but the client keeps it only in the page meta tag; on reload the launch code is burned so the Reload to reconnect message dead-ends; align the plan text or the message | security-reviewer | planned in T44 |
 | T13-sec-3 | T13 | web/dist/monitor_client_bg.wasm checked-in build output is embedded in the binary and nothing in CI rebuilds and diffs it against source; add a CI rebuild-and-diff step | security-reviewer | planned in T68 |
-| T13-sec-4 | T13 | crates/monitor-client/src/net.rs MAX_FRAME_BYTES is checked after the browser has buffered the frame so it bounds parsing only; acceptable for a same-origin authenticated source | security-reviewer | planned in T61 |
+| T13-sec-4 | T13 | crates/monitor-client/src/net.rs MAX_FRAME_BYTES is checked after the browser has buffered the frame so it bounds parsing only; acceptable for a same-origin authenticated source | security-reviewer | fixed in T61 |
 | T14-sec-1 | T14 | scripts/verify-s1.sh the replay PID stays in pids after wait so cleanup could signal a recycled PID; remove it after wait | security-reviewer | planned in T52 |
 | T14-sec-2 | T14 | scripts/verify-s1.sh the headless Chrome call has no timeout; a hung Chrome stalls the script | security-reviewer | planned in T52 |
 | T14-sec-3 | T14 | scripts/replay.sh empties transcript files under any CLAUDE_HOME passed in; add a guard or usage warning against a real ~/.claude | security-reviewer | planned in T52 |
@@ -101,7 +101,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T15-code-3 | T15 | crates/monitor-server/tests/common/browser.rs:64 a bad CHROME path prints skip and passes, and an instantly exiting Chrome waits 15 s with no cause; panic on a bad explicit path and check try_wait | code-reviewer | planned in T52 |
 | T15-code-4 | T15 | crates/monitor-server/tests/common/rig.rs:80 Rig lacks a project path accessor, a write_progress helper and a multi-agent setup that T17 and T21 need | code-reviewer | fixed in T21 |
 | T15-code-5 | T15 | crates/monitor-server/tests/browser_smoke.rs:41 the comment says End but the test presses Home | code-reviewer | planned in T52 |
-| T15-code-6 | T15 | web/index.html the S1 page 404s on favicon.ico so Chrome logs a console error and the smoke test filters it; add a data icon link | code-reviewer | planned in T61 |
+| T15-code-6 | T15 | web/index.html the S1 page 404s on favicon.ico so Chrome logs a console error and the smoke test filters it; add a data icon link | code-reviewer | fixed in T61 |
 | T15-sec-1 | T15 | crates/monitor-server/tests/common/rig.rs:64 server child is not killed if the launch line wait panics before Rig is built | security-reviewer | planned in T52 |
 | T15-sec-2 | T15 | crates/monitor-server/tests/common/rig.rs the reader thread drops the server stdout after the first line so a later server write could fail with EPIPE; keep draining | security-reviewer | planned in T52 |
 | T15-sec-3 | T15 | crates/monitor-server/tests/common/browser.rs add --disable-background-networking, --disable-component-update and --no-pings to keep Chrome offline | security-reviewer | planned in T52 |
@@ -133,9 +133,9 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T20-code-3 | T20 | crates/monitor-core/src/code_view.rs:138 when old is empty a blank added line can match the single empty old line and show as context; build all Added rows directly | code-reviewer | fixed in SH-fix1 |
 | T20-code-4 | T20 | web/style.css:29 token colours and code background are copied from palette.rs with no test tying them; add a test reading the stylesheet | code-reviewer | planned in T65 |
 | T20-code-5 | T20 | crates/monitor-client/src/code.rs:108 no test for the typing branch when only the chip changes; the mutant typing true passes | code-reviewer | planned in T65 |
-| T20-sec-1 | T20 | crates/monitor-client/src/web.rs Dom set_attr should take a static str name so session data cannot reach an attribute name | security-reviewer | planned in T61 |
-| T20-sec-2 | T20 | crates/monitor-core/src/code_view.rs build reruns diff and highlighter on every render; cache per edit id | security-reviewer | planned in T61 |
-| T20-sec-3 | T20 | crates/monitor-client/src/code.rs:54 chip class built with format; keep the class a static str from monitor-core | security-reviewer | planned in T61 |
+| T20-sec-1 | T20 | crates/monitor-client/src/web.rs Dom set_attr should take a static str name so session data cannot reach an attribute name | security-reviewer | fixed in T61 |
+| T20-sec-2 | T20 | crates/monitor-core/src/code_view.rs build reruns diff and highlighter on every render; cache per edit id | security-reviewer | fixed in T61 |
+| T20-sec-3 | T20 | crates/monitor-client/src/code.rs:54 chip class built with format; keep the class a static str from monitor-core | security-reviewer | fixed in T61 |
 | T21-code-1 | T21 | crates/monitor-server/tests/browser_s2.rs:129 contrast is measured against the panel background only, not the tinted added and removed line backgrounds | code-reviewer | planned in T38 |
 | T21-code-2 | T21 | web/style.css:12 inactive tab label and chip are about 2.6:1 on the white page background, below AC-27; fix in T38 | code-reviewer | planned in T38 |
 | T21-code-3 | T21 | crates/monitor-server/tests/browser_s2.rs:136 a 4 s activity window may expire before the chip is read on a slow runner; use 6 to 8 s | code-reviewer | planned in T65 |
@@ -304,3 +304,5 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T60-sec-3 | T60 | crates/monitor-server/src/http/docs.rs an Origin-less docs read with no Sec-Fetch-Site header is still accepted; the token is the control there by design | security-reviewer | open |
 | T51-code-1 | T51 | crates/monitor-core/src/diff.rs:341 with one side empty the rows cannot show a trailing-newline difference, so diff of empty to a and to a with newline give the same rows; document the limit or change the rule | code-reviewer | open |
 | T51-sec-1 | T51 | crates/monitor-core/src/editor.rs view hides the cut-diff warning while a failed-save notice shows; show both | security-reviewer | open |
+| T61-sec-1 | T61 | crates/monitor-core/src/code_view.rs RowCache guards stale rows with a fixed-key 64-bit hash; comparing old and new text for equality would remove a crafted-collision display error | security-reviewer | open |
+| T61-sec-2 | T61 | crates/monitor-server/src/http/static_files.rs asset responses carry no Cache-Control header; they hold no secrets | security-reviewer | open |
