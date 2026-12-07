@@ -1,0 +1,57 @@
+S4 VERIFY (T35): crates/monitor-server/tests/browser_s4.rs (AC-1, 2, 3, 5, 28, 29) and
+crates/monitor-server/tests/browser_s4_fallback.rs (AC-38), shared helpers in tests/common/scene.rs. Run with
+  ARMATURE_PROOF_DIR=docs/proof cargo nextest run -p monitor-server --test browser_s4 --test browser_s4_fallback
+Real headless Chrome (Metal WebGPU adapter) against the real server. The drawing tests decode
+a compositor screenshot in the page and count pixels inside boxes computed from the client's
+own scene layout; they print SKIP when Chrome or a WebGPU adapter is missing.
+
+AC-1  scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_beam
+      One crab box per roster agent (6); each worker shows its own persona body colour and no
+      other persona's; screenshot docs/proof/s4-scene.png.
+AC-2  scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_beam
+      Pixels: sleepers are greyed (none of the bright persona colour) and show no gap under the
+      crab. Layout facts (from the client's own scene layout, not drawn pixels): sleepers are
+      under 0.75 of a worker's width, their box ends exactly on the shelf, and workers' boxes
+      are off the bench.
+      a_bench_shelf_is_drawn_directly_under_each_sleeper_with_no_gap
+      Pixels: solid shelf colour directly under each sleeper's box, the sleeper reaches down to
+      it, and the shelf's top edge is at the core layout's shelf coordinate. Contrast of at least
+      3:1 against the stage is a monitor-core test (palette).
+AC-3  scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_beam
+      Roster labels are DOM text: sleeper is exactly [name, "asleep"]; the developer, with a
+      tool, is [name, "working", "using <tool>"]; the two reviewers, which have sent text only,
+      are [name, "reviewing", "reading the diff" / "checking trust edges"].
+      The static line per persona, and its totality over any name, are monitor-core tests
+      (persona.rs); docs/proof/s4-scene.png shows the roster under the stage.
+AC-5  scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_beam
+      Samples along the line from the writing developer to the code panel corner show the
+      beam colour at over half the points (dashes leave gaps).
+AC-28 scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_beam
+      Canvas aria-hidden=true, no tabindex attribute (tabIndex -1); the live region is
+      aria-live=polite and holds "<agent> started working/reviewing" or
+      "developer started editing src/scene.rs" lines.
+      the_live_region_names_the_edited_file_redacted_and_once_per_stint
+      The edited file is announced once per stint, with a planted secret redacted and markup
+      left as text.
+AC-29 reduced_motion_schedules_no_frames_and_draws_a_solid_beam_at_once
+      prefers-reduced-motion emulated before load: no requestAnimationFrame call across state
+      changes and edits, beam solid at every sample point on two screenshots apart.
+      without_reduced_motion_the_same_session_does_run_a_frame_loop is the control (the
+      counter counts, so zero above is real).
+      reduced_motion_shows_new_code_rows_at_once_with_no_typing_animation, with
+      without_reduced_motion_new_code_rows_do_type_in as its control.
+AC-38 (browser_s4_fallback.rs) with_navigator_gpu_absent_one_banner_replaces_the_canvas_and_the_page_still_works
+      Navigator.prototype.gpu deleted before load; one non-empty role=alert, "WebGPU required",
+      in #stage; no canvas; roster, code panel, lane, gate dialog and editor driven;
+      docs/proof/s4-no-webgpu.png.
+      with_navigator_gpu_present_but_no_adapter_the_same_banner_shows
+      Chrome launched with --disable-gpu (closed LaunchFlag list in tests/common/browser.rs):
+      navigator.gpu present, requestAdapter() null, same banner and page checks.
+
+Live region wording: lines are "<agent> started working/reviewing", "<agent> started editing
+<redacted path>" or "<agent> went to sleep".
+
+Last full run (cargo nextest run --workspace --no-fail-fast, outside the sandbox):
+689 tests run, 689 passed, 0 skipped, no SKIP lines. One earlier run of the same code failed
+browser_s3::a_concurrent_write_keeps_the_owners_text_disables_save_and_reload_recovers
+(open row S4-fix5-flaky-1); it then passed 5 of 5 alone and in the run above.

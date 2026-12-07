@@ -1,0 +1,356 @@
+//! Slice S2 in a real headless Chrome against the real server: the task lane
+//! (AC-11, AC-12, AC-13) and the code panel (AC-6, AC-7, AC-8). Skips with a message
+//! when no Chrome is installed. Chrome cannot start inside a macOS sandbox.
+
+mod common;
+
+use common::browser::{Browser, Page};
+use common::rig::{Rig, SECOND_ID};
+use serde_json::json;
+
+const PLAN: &str =
+    "# Plan\n\n| Task id | Slice | AC ids | Name | Status |\n|---|---|---|---|---|\n\
+| T1 | S1 Walking skeleton | AC-1 | Parse the transcript | done |\n\
+| T2 | S1 Walking skeleton | AC-2 | Serve the page | done |\n\
+| T3 | S2 Tasks and code | AC-11 | Task lane view | planned |\n\
+| T4 | S2 Tasks and code | AC-12 | Code panel tabs | planned |\n\
+| T5 | S3 Gate | AC-14 | Approval dialog | planned |\n";
+
+const PROGRESS_A: &str = "# Progress\n\n| id | state | turn | detail |\n|---|---|---|---|\n\
+| T1 | done | 1 | ok |\n| T2 | done | 2 | ok |\n| T3 | building | 0 | base: abc |\n";
+
+const PROGRESS_B: &str = "# Progress\n\n| id | state | turn | detail |\n|---|---|---|---|\n\
+| T1 | done | 1 | ok |\n| T2 | done | 2 | ok |\n| T3 | built | 2 | base: abc, head: def |\n\
+| T4 | building | 0 | base: def |\n";
+
+const PROGRESS_REVIEWING: &str =
+    "# Progress\n\n| id | state | turn | detail |\n|---|---|---|---|\n\
+| T1 | done | 1 | ok |\n| T2 | done | 2 | ok |\n| T3 | reviewing | 2 | base: abc |\n\
+| T4 | building | 0 | base: def |\n";
+
+const RUST_OLD: &str = "let total = 1;";
+const RUST_NEW: &str = "let total = 42; // answer\nlet name = \"crab\";\nfn main() { loop {} }";
+
+macro_rules! chrome_or_skip {
+    () => {
+        match Browser::launch() {
+            Some(b) => b,
+            None => {
+                eprintln!("SKIP browser_s2: no Chrome found (set CHROME=/path/to/chrome)");
+                return;
+            }
+        }
+    };
+}
+
+/// Lane rows as (slice heading, [(name, id, state)]) read from the DOM in order.
+async fn lane_rows(page: &mut Page) -> serde_json::Value {
+    page.eval(
+        "[...document.querySelectorAll('#lane section')].map(s => [s.querySelector('h3').innerText, \
+         [...s.querySelectorAll('li')].map(li => [...li.children].map(c => c.innerText))])",
+    )
+    .await
+}
+
+#[tokio::test]
+async fn lane_lists_slices_in_plan_order_with_state_text_and_follows_progress_md() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start();
+    rig.write_plan(PLAN);
+    rig.write_progress(PROGRESS_A);
+    let mut page = browser.open(&rig.launch_url()).await;
+    page.wait_for_text("Parse the transcript").await;
+
+    // AC-11: slices in plan order, plain name first and id second.
+    // AC-12: every state is spelled out as text, including not started.
+    let rows = lane_rows(&mut page).await;
+    assert_eq!(
+        rows,
+        json!([
+            [
+                "S1 Walking skeleton",
+                [
+                    ["Parse the transcript", "T1", "done"],
+                    ["Serve the page", "T2", "done"]
+                ]
+            ],
+            [
+                "S2 Tasks and code",
+                [
+                    ["Task lane view", "T3", "building"],
+                    ["Code panel tabs", "T4", "not started"]
+                ]
+            ],
+            ["S3 Gate", [["Approval dialog", "T5", "not started"]]],
+        ]),
+        "{rows}"
+    );
+
+    // AC-13: the lane follows progress.md without a reload. The window marker would
+    // vanish on a navigation.
+    page.eval("window.__noReload = 1").await;
+    rig.write_progress(PROGRESS_B);
+    page.wait_for_text("in review, turn 2").await;
+    page.wait_for_js("document.querySelector('#lane').innerText.includes('building')")
+        .await;
+    let rows = lane_rows(&mut page).await;
+    assert_eq!(
+        rows[1][1][0],
+        json!(["Task lane view", "T3", "in review, turn 2"])
+    );
+    assert_eq!(rows[1][1][1], json!(["Code panel tabs", "T4", "building"]));
+    assert_eq!(
+        page.eval("window.__noReload").await,
+        json!(1),
+        "page reloaded"
+    );
+
+    // The plan itself changing also reaches the page.
+    rig.write_plan(&PLAN.replace("Approval dialog", "Approve the plan"));
+    page.wait_for_text("Approve the plan").await;
+    assert_eq!(page.eval("window.__noReload").await, json!(1));
+    assert_no_console_errors(&mut page).await;
+}
+
+/// AC-12 and AC-13: a task whose reviewers are running stays in the lane as text.
+#[tokio::test]
+async fn lane_shows_a_task_under_review_as_in_review_with_its_turn_and_not_done() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start();
+    rig.write_plan(PLAN);
+    rig.write_progress(PROGRESS_A);
+    let mut page = browser.open(&rig.launch_url()).await;
+    page.wait_for_text("Parse the transcript").await;
+
+    page.eval("window.__noReload = 1").await;
+    rig.write_progress(PROGRESS_REVIEWING);
+    page.wait_for_text("in review, turn 2").await;
+    let rows = lane_rows(&mut page).await;
+    assert_eq!(
+        rows[1][1][0],
+        json!(["Task lane view", "T3", "in review, turn 2"])
+    );
+    assert_eq!(page.eval("window.__noReload").await, json!(1));
+    if let Some(out) = std::env::var_os("ARMATURE_PROOF_DIR").map(std::path::PathBuf::from) {
+        std::fs::create_dir_all(&out).unwrap();
+        page.eval("document.getElementById('lane').scrollIntoView()")
+            .await;
+        page.screenshot(&out.join("s4-fix2-lane-reviewing.png"))
+            .await;
+    }
+    assert_no_console_errors(&mut page).await;
+}
+
+async fn assert_no_console_errors(page: &mut Page) {
+    // The server has no favicon, so Chrome logs one 404 for it (T15-code-6).
+    let errors: Vec<_> = page
+        .console_errors()
+        .await
+        .into_iter()
+        .filter(|e| !e.contains("/favicon.ico"))
+        .collect();
+    assert!(errors.is_empty(), "console errors: {errors:?}");
+}
+
+/// WCAG contrast of every syntax-coloured span against the panel background, computed
+/// from the browser's own styles. Returns the lowest ratio and the distinct colours.
+const CONTRAST_JS: &str = r#"(() => {
+  const lum = c => { const [r,g,b] = c.match(/\d+/g).slice(0,3).map(Number).map(v => {
+    v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+    return 0.2126*r + 0.7152*g + 0.0722*b; };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05); };
+  const bg = getComputedStyle(document.querySelector('#code .code')).backgroundColor;
+  const spans = [...document.querySelectorAll('#code .code span[class^=tok-]')];
+  const colours = new Set(spans.map(s => getComputedStyle(s).color));
+  const lowest = Math.min(...spans.map(s => ratio(getComputedStyle(s).color, bg)));
+  return { lowest, colours: colours.size, spans: spans.length, bg };
+})()"#;
+
+#[tokio::test]
+async fn code_panel_shows_tabs_chip_signs_and_readable_colour() {
+    let browser = chrome_or_skip!();
+    // A short window so the chip can be seen to go away when the agent goes quiet.
+    let rig = Rig::start_with(4, &[]);
+    let mut page = browser.open(&rig.launch_url()).await;
+    page.wait_for_text("Connected").await;
+    rig.append_text("starting");
+    page.wait_for_text("developer").await;
+    rig.append_edit_by(common::rig::DEV_ID, "src/old.rs", "x", "fn old() {}");
+    page.wait_for_text("src/old.rs").await;
+    rig.append_edit_by(common::rig::DEV_ID, "src/lib.rs", RUST_OLD, RUST_NEW);
+    page.wait_for_js("document.querySelectorAll('#code [role=tab]').length === 2")
+        .await;
+
+    // AC-6: one tab per file; the newest file's tab is selected and carries the chip
+    // with the agent's name and persona colour.
+    let tabs = page
+        .eval("[...document.querySelectorAll('#code [role=tab]')].map(t => [t.firstChild.innerText, t.getAttribute('aria-selected'), t.querySelector('.chip') ? t.querySelector('.chip').innerText : null])")
+        .await;
+    assert_eq!(
+        tabs,
+        json!([
+            ["/work/src/old.rs", "false", null],
+            ["/work/src/lib.rs", "true", "developer: writing"]
+        ]),
+        "{tabs}"
+    );
+    let ax = page.ax_nodes().await;
+    assert!(
+        ax.iter()
+            .any(|(r, n)| r == "tab" && n.contains("src/lib.rs")),
+        "{ax:?}"
+    );
+    let chip = page
+        .eval("(() => { const c = document.querySelector('#code .chip'); const s = getComputedStyle(c); return [c.className, s.color, s.borderTopColor]; })()")
+        .await;
+    assert_eq!(chip[0], json!("chip p-developer"));
+    assert_eq!(
+        chip[1],
+        json!("rgb(217, 150, 43)"),
+        "persona colour: {chip}"
+    );
+    assert_eq!(chip[2], json!("rgb(217, 150, 43)"));
+
+    // AC-7: removed and added lines carry a - or + in the gutter, besides colour.
+    let signs = page
+        .eval("[...document.querySelectorAll('#code .ln')].map(l => [l.className.replace(' typing',''), l.querySelector('s').innerText])")
+        .await;
+    let signs = signs.as_array().unwrap();
+    assert!(signs.contains(&json!(["ln del", "-"])), "{signs:?}");
+    let added = signs
+        .iter()
+        .filter(|s| s == &&json!(["ln add", "+"]))
+        .count();
+    assert_eq!(added, 3, "three new lines each carry +: {signs:?}");
+    assert!(signs.iter().all(|s| match s[0].as_str().unwrap() {
+        "ln add" => s[1] == "+",
+        "ln del" => s[1] == "-",
+        _ => s[1].as_str().unwrap().trim().is_empty(),
+    }));
+
+    // AC-8: syntax colours exist and each meets 4.5:1 on the panel background.
+    let c = page.eval(CONTRAST_JS).await;
+    assert!(c["spans"].as_u64().unwrap() >= 8, "{c}");
+    assert!(
+        c["colours"].as_u64().unwrap() >= 4,
+        "several token colours: {c}"
+    );
+    assert!(c["lowest"].as_f64().unwrap() >= 4.5, "contrast: {c}");
+
+    // The chip shows only while the agent is working: it goes when the window passes.
+    page.wait_for_js("!document.querySelector('#code .chip')")
+        .await;
+    let tabs = page
+        .eval("document.querySelectorAll('#code [role=tab]').length")
+        .await;
+    assert_eq!(tabs, json!(2), "the tabs stay after the chip goes");
+    assert_no_console_errors(&mut page).await;
+}
+
+#[tokio::test]
+async fn tasks_and_code_together_with_two_agents_leave_proof() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with(60, &[(SECOND_ID, "architect")]);
+    rig.write_plan(PLAN);
+    rig.write_progress(PROGRESS_B);
+    let mut page = browser.open(&rig.launch_url()).await;
+    page.wait_for_text("Connected").await;
+    page.wait_for_text("Code panel tabs").await;
+    rig.append_text("building");
+    rig.append_text_by(SECOND_ID, "planning");
+    page.wait_for_text("architect").await;
+    rig.append_edit_by(common::rig::DEV_ID, "src/lane.rs", RUST_OLD, RUST_NEW);
+    page.wait_for_text("src/lane.rs").await;
+    rig.append_edit_by(
+        SECOND_ID,
+        "src/design.rs",
+        "x",
+        "// notes\nfn check() { 1 }",
+    );
+    page.wait_for_js("document.querySelectorAll('#code [role=tab]').length === 2")
+        .await;
+
+    // Each working agent has the chip on its own newest file, in its own persona colour
+    // (a reviewer shows Reviewing, not Working, so it carries no chip).
+    let chips = page
+        .eval("[...document.querySelectorAll('#code .tab')].map(t => [t.firstChild.innerText, t.querySelector('.chip') && t.querySelector('.chip').innerText, t.querySelector('.chip') && t.querySelector('.chip').className])")
+        .await;
+    assert_eq!(
+        chips,
+        json!([
+            [
+                "/work/src/lane.rs",
+                "developer: writing",
+                "chip p-developer"
+            ],
+            [
+                "/work/src/design.rs",
+                "architect: writing",
+                "chip p-architect"
+            ]
+        ]),
+        "{chips}"
+    );
+
+    // Proof: a screenshot and the text of the page, with the lane and the code panel.
+    let out = std::env::var_os("ARMATURE_PROOF_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| rig.dir().to_path_buf());
+    std::fs::create_dir_all(&out).unwrap();
+    let text = page.text().await;
+    assert!(
+        text.contains("Parse the transcript") && text.contains("T3"),
+        "{text}"
+    );
+    assert!(
+        text.contains("in review, turn 2") && text.contains("src/design.rs"),
+        "{text}"
+    );
+    std::fs::write(out.join("s2-tasks-code.txt"), &text).unwrap();
+    let png = out.join("s2-tasks-code.png");
+    page.screenshot(&png).await;
+    assert_eq!(&std::fs::read(&png).unwrap()[1..4], b"PNG");
+    assert_no_console_errors(&mut page).await;
+}
+
+#[tokio::test]
+async fn roster_labels_and_the_polite_live_region_announce_a_state_change_once() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start();
+    let mut page = browser.open(&rig.launch_url()).await;
+    page.wait_for_text("Connected").await;
+    // The live region is polite, present from load and silent until an agent changes state.
+    let region = page
+        .eval("(() => { const r = document.getElementById('announcer'); return [r.getAttribute('aria-live'), r.children.length]; })()")
+        .await;
+    assert_eq!(region, json!(["polite", 0]));
+    rig.append_text("building");
+    page.wait_for_js("document.querySelectorAll('#announcer p').length === 1")
+        .await;
+    let said = page
+        .eval("[...document.querySelectorAll('#announcer p')].map(p => p.innerText)")
+        .await;
+    let said = said[0].as_str().unwrap().to_owned();
+    assert!(said.ends_with("started working"), "{said}");
+    // Each agent has a text label in the roster, and the canvas (when there is one) is hidden
+    // from assistive technology so nothing is read twice.
+    let labels = page
+        .eval("[...document.querySelectorAll('#roster li')].map(li => li.innerText)")
+        .await;
+    let first = labels[0].as_str().unwrap().to_lowercase();
+    assert!(first.contains("working"), "{labels}");
+    let canvas = page
+        .eval("[...document.querySelectorAll('#stage canvas')].every(c => c.getAttribute('aria-hidden') === 'true' && c.tabIndex < 0)")
+        .await;
+    assert_eq!(canvas, json!(true));
+    // The same state again adds nothing.
+    rig.append_text("still building");
+    // Nothing on the page shows this line, so give the update time to arrive and be ignored.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let count = page
+        .eval("document.querySelectorAll('#announcer p').length")
+        .await;
+    assert_eq!(count, json!(1));
+    assert_no_console_errors(&mut page).await;
+}

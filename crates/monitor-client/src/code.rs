@@ -1,0 +1,257 @@
+//! The code panel: file tabs, the activity chip, and the diff with gutter
+//! signs and syntax colour. What to show is decided in `monitor_core::code_view`;
+//! this module only maps it onto the DOM, and every string goes in as text.
+
+use crate::Dom;
+use monitor_core::code_view::{CodeView, Row, Tab};
+use monitor_core::diff::DiffKind;
+use monitor_core::palette::TokenKind;
+use std::cell::RefCell;
+
+pub const PANEL_ID: &str = "code";
+
+fn token_class(k: TokenKind) -> &'static str {
+    match k {
+        TokenKind::Plain => "tok-plain",
+        TokenKind::Keyword => "tok-keyword",
+        TokenKind::String => "tok-string",
+        TokenKind::Comment => "tok-comment",
+        TokenKind::Number => "tok-number",
+        TokenKind::Punct => "tok-punct",
+    }
+}
+
+fn row_class(r: &Row, typing: bool) -> &'static str {
+    match r.kind {
+        DiffKind::Added if typing => "ln add typing",
+        DiffKind::Added => "ln add",
+        DiffKind::Removed => "ln del",
+        DiffKind::Context => "ln",
+    }
+}
+
+fn with_text<D: Dom>(dom: &D, tag: &str, text: &str) -> D::Node {
+    let n = dom.create(tag);
+    dom.set_text(&n, text);
+    n
+}
+
+fn render_tab<D: Dom>(dom: &D, tab: &Tab) -> D::Node {
+    let b = dom.create("button");
+    dom.set_attr(&b, "role", "tab");
+    dom.set_attr(&b, "class", "tab");
+    dom.set_attr(
+        &b,
+        "aria-selected",
+        if tab.active { "true" } else { "false" },
+    );
+    if !tab.active {
+        dom.set_attr(&b, "tabindex", "-1");
+    }
+    dom.append(&b, with_text(dom, "span", &tab.path));
+    if let Some(c) = &tab.chip {
+        let chip = with_text(dom, "span", &format!("{}: writing", c.agent));
+        dom.set_attr(&chip, "class", &format!("chip {}", c.class));
+        dom.append(&b, chip);
+    }
+    b
+}
+
+fn render_row<D: Dom>(dom: &D, r: &Row, typing: bool) -> D::Node {
+    let line = dom.create("div");
+    dom.set_attr(&line, "class", row_class(r, typing));
+    dom.append(&line, with_text(dom, "i", &r.no));
+    dom.append(&line, with_text(dom, "s", r.sign));
+    for s in &r.spans {
+        let span = with_text(dom, "span", &s.text);
+        dom.set_attr(&span, "class", token_class(s.kind));
+        dom.append(&line, span);
+    }
+    line
+}
+
+/// Remembers the last drawn view so a redraw that changes nothing is skipped
+/// (the 1 s tick would otherwise reset scroll and focus and replay the
+/// typing-in animation) and only rows that are new get the animation.
+#[derive(Default)]
+pub struct CodePanel {
+    last: RefCell<Option<CodeView>>,
+}
+
+impl CodePanel {
+    pub fn draw<D: Dom>(&self, dom: &D, panel: &D::Node, view: &CodeView) {
+        let mut last = self.last.borrow_mut();
+        if last.as_ref() == Some(view) {
+            return;
+        }
+        render(dom, panel, view, last.as_ref());
+        *last = Some(view.clone());
+    }
+}
+
+/// Draw `view`; added rows animate unless `prev` already showed the same row.
+pub fn render<D: Dom>(dom: &D, panel: &D::Node, view: &CodeView, prev: Option<&CodeView>) {
+    dom.clear(panel);
+    if view.tabs.is_empty() {
+        return;
+    }
+    let list = dom.create("div");
+    dom.set_attr(&list, "role", "tablist");
+    for t in &view.tabs {
+        dom.append(&list, render_tab(dom, t));
+    }
+    dom.append(panel, list);
+    let pane = dom.create("div");
+    dom.set_attr(&pane, "role", "tabpanel");
+    dom.set_attr(&pane, "class", "code");
+    for r in &view.rows {
+        let typing = prev.is_none_or(|p| !p.rows.contains(r));
+        dom.append(&pane, render_row(dom, r, typing));
+    }
+    if view.more > 0 {
+        let more = with_text(dom, "div", &format!("... {} more lines", view.more));
+        dom.set_attr(&more, "class", "ln more");
+        dom.append(&pane, more);
+    }
+    dom.append(panel, pane);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::FakeDom;
+    use monitor_core::code_view::build;
+    use monitor_core::{Edit, Event, Snapshot};
+
+    fn edit(id: &str, path: &str, agent: Option<&str>, old: &str, new: &str) -> Event {
+        Event::Edit(Edit {
+            source: Default::default(),
+            id: id.into(),
+            path: path.into(),
+            agent: agent.map(Into::into),
+            old: old.into(),
+            new: new.into(),
+            ts_ms: 0,
+        })
+    }
+
+    fn drawn(s: &Snapshot) -> FakeDom {
+        let dom = FakeDom::with_containers();
+        render(&dom, &1, &build(s), None);
+        dom
+    }
+
+    #[test]
+    fn tabs_carry_roles_selection_and_the_chip_text() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Tick { now_ms: 1 });
+        s.apply(&Event::Activity {
+            agent: "Developer".into(),
+            ts_ms: 1,
+        });
+        s.apply(&edit("1", "a.rs", None, "", "x"));
+        s.apply(&edit("2", "b.rs", Some("Developer"), "", "x"));
+        let dom = drawn(&s);
+        let [list, pane] = dom.children_of(1)[..] else {
+            panic!("list and pane")
+        };
+        assert_eq!(dom.attr_of(list, "role").as_deref(), Some("tablist"));
+        assert_eq!(dom.attr_of(pane, "role").as_deref(), Some("tabpanel"));
+        let tabs = dom.children_of(list);
+        let sel: Vec<_> = tabs
+            .iter()
+            .map(|t| dom.attr_of(*t, "aria-selected").unwrap())
+            .collect();
+        assert_eq!(sel, ["false", "true"]);
+        assert_eq!(dom.children_of(tabs[0]).len(), 1, "no chip on a.rs");
+        let chip = dom.children_of(tabs[1])[1];
+        assert_eq!(dom.texts()[chip], "Developer: writing");
+        assert_eq!(
+            dom.attr_of(chip, "class").as_deref(),
+            Some("chip p-developer")
+        );
+    }
+
+    #[test]
+    fn gutter_shows_a_sign_for_added_and_removed_lines() {
+        let mut s = Snapshot::default();
+        s.apply(&edit(
+            "1",
+            "a.rs",
+            None,
+            "let a = 1;\nlet b = 2;",
+            "let a = 1;\nlet c = 3;",
+        ));
+        let dom = drawn(&s);
+        let pane = dom.children_of(1)[1];
+        let signs: Vec<String> = dom
+            .children_of(pane)
+            .iter()
+            .map(|l| dom.texts()[dom.children_of(*l)[1]].clone())
+            .collect();
+        assert_eq!(signs, [" ", "-", "+"]);
+        let classes: Vec<_> = dom
+            .children_of(pane)
+            .iter()
+            .map(|l| dom.attr_of(*l, "class").unwrap())
+            .collect();
+        assert_eq!(classes, ["ln", "ln del", "ln add typing"]);
+    }
+
+    #[test]
+    fn spans_are_coloured_by_class_and_rebuild_the_line() {
+        let mut s = Snapshot::default();
+        s.apply(&edit("1", "a.rs", None, "", "let n = 1;"));
+        let dom = drawn(&s);
+        let line = dom.children_of(dom.children_of(1)[1])[0];
+        let spans = dom.children_of(line)[2..].to_vec();
+        let text: String = spans.iter().map(|c| dom.texts()[*c].clone()).collect();
+        assert_eq!(text, "let n = 1;");
+        assert_eq!(
+            dom.attr_of(spans[0], "class").as_deref(),
+            Some("tok-keyword")
+        );
+    }
+
+    #[test]
+    fn redrawing_replaces_and_no_edits_draws_nothing() {
+        let mut s = Snapshot::default();
+        let dom = drawn(&s);
+        assert!(dom.children_of(1).is_empty());
+        s.apply(&edit("1", "a.rs", None, "", "x"));
+        let dom = FakeDom::with_containers();
+        render(&dom, &1, &build(&s), None);
+        render(&dom, &1, &build(&s), None);
+        assert_eq!(dom.children_of(1).len(), 2);
+    }
+
+    fn typing_rows(dom: &FakeDom) -> usize {
+        (0..dom.nodes.borrow().len())
+            .filter(|i| {
+                dom.attr_of(*i, "class")
+                    .is_some_and(|c| c.contains("typing"))
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_tick_redraw_does_not_replay_typing_and_only_new_rows_animate() {
+        let mut s = Snapshot::default();
+        s.apply(&edit("1", "a.rs", None, "", "one"));
+        let (dom, panel) = (FakeDom::with_containers(), CodePanel::default());
+        panel.draw(&dom, &1, &build(&s));
+        assert_eq!(typing_rows(&dom), 1, "first draw animates");
+        let nodes = dom.nodes.borrow().len();
+        s.apply(&Event::Tick { now_ms: 1_000 });
+        panel.draw(&dom, &1, &build(&s));
+        assert_eq!(
+            dom.nodes.borrow().len(),
+            nodes,
+            "unchanged view is not redrawn"
+        );
+        s.apply(&edit("2", "a.rs", None, "one", "one\ntwo"));
+        panel.draw(&dom, &1, &build(&s));
+        // Only the new line animates; "one" is context now.
+        assert_eq!(typing_rows(&dom), 2);
+    }
+}

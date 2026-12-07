@@ -1,0 +1,61 @@
+body { font-family: system-ui, sans-serif; margin: 2rem; line-height: 1.4; }
+main { max-width: 60rem; }
+#roster { list-style: none; padding: 0; }
+#roster li { display: flex; gap: 0.75rem; padding: 0.25rem 0; }
+#roster em { color: #555; }
+#lane h3 { font-size: 1rem; margin: 1rem 0 0.25rem; }
+#lane ul { list-style: none; padding: 0; margin: 0; }
+#lane li { display: flex; gap: 0.75rem; padding: 0.25rem 0; }
+#lane code { color: #555; }
+
+#code [role=tablist] { display: flex; gap: 4px; overflow-x: auto; }
+#code .tab { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border: 1px solid #2a3f50; border-bottom: 0; border-radius: 6px 6px 0 0; color: #8da1b1; background: transparent; font: inherit; font-size: 13px; white-space: nowrap; }
+#code .tab[aria-selected=true] { color: #f4efe6; background: #162431; border-color: #3b566b; }
+#code .chip { --c: #8da1b1; font-size: 12px; color: var(--c); border: 1px solid var(--c); padding: 0 8px; border-radius: 99px; }
+#code .p-architect { --c: #8fb8ff; }
+#code .p-developer { --c: #d9962b; }
+#code .p-code-reviewer { --c: #7fb069; }
+#code .p-security { --c: #e0705a; }
+#code .p-judge { --c: #c9a3ff; }
+#code .p-designer { --c: #ff9ecb; }
+#code .p-reader { --c: #58c9a8; }
+#code .code { padding: 10px 0; overflow: auto; background: #162431; color: #eee; font: 13px/1.7 ui-monospace, Menlo, monospace; }
+#code .ln { display: block; padding: 0 14px 0 6px; white-space: pre; }
+#code .ln i { display: inline-block; width: 34px; color: #8097aa; font-style: normal; text-align: right; margin-right: 6px; }
+#code .ln s { display: inline-block; width: 14px; text-decoration: none; color: #f4efe6; }
+#code .add { background: #58c9a818; box-shadow: inset 3px 0 #58c9a8; }
+#code .del { background: #e0705a18; box-shadow: inset 3px 0 #e0705a; }
+#code .tok-plain { color: #eee; }
+#code .tok-keyword { color: #c9a3ff; }
+#code .tok-string { color: #58c9a8; }
+#code .tok-comment { color: #8aa0b2; }
+#code .tok-number { color: #e6a73c; }
+#code .tok-punct { color: #bdbdbd; }
+#code .typing { animation: typing-in 0.4s steps(20) both; }
+@keyframes typing-in { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@media (prefers-reduced-motion: reduce) { #code .typing { animation: none; } }
+
+#gate button { font: inherit; padding: 0.4rem 0.9rem; cursor: pointer; }
+#gate button:focus-visible, #gate-dialog button:focus-visible, #gate-plan:focus-visible { outline: 3px solid #1a5fd0; outline-offset: 2px; }
+#gate p[role=alert] { margin: 0.5rem 0 0; }
+#gate-dialog { width: min(52rem, 92vw); max-height: 90vh; overflow: auto; }
+#gate-plan { max-height: 50vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid #888; padding: 0.5rem; font: 0.8125rem/1.5 ui-monospace, Menlo, monospace; }
+#gate-dialog .gate-actions { display: flex; gap: 0.75rem; justify-content: flex-end; }
+#gate-dialog button { font: inherit; padding: 0.4rem 0.9rem; }
+@media (max-width: 520px) { #gate button { width: 100%; } }
+
+#editor-docs { list-style: none; display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0; }
+#editor button { font: inherit; padding: 0.4rem 0.9rem; cursor: pointer; }
+#editor button[aria-current=true] { font-weight: 700; border-width: 3px; }
+#editor button:focus-visible, #editor-text:focus-visible { outline: 3px solid #1a5fd0; outline-offset: 2px; }
+#editor-text { box-sizing: border-box; width: 100%; font: 0.8125rem/1.5 ui-monospace, Menlo, monospace; }
+.editor-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+#editor-diff { max-height: 40vh; overflow: auto; border: 1px solid #888; padding: 0.5rem; font: 0.8125rem/1.5 ui-monospace, Menlo, monospace; }
+#editor-diff:empty { display: none; }
+#editor-diff .add { background: #58c9a830; }
+#editor-diff .del { background: #e0705a30; }
+#editor-diff div { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+#stage canvas { display: block; width: 100%; height: auto; aspect-ratio: 8 / 3; background: #0f1a24; border-radius: 6px; }
+#stage p[role=alert] { margin: 0; padding: 1rem; border: 2px solid #b3261e; border-radius: 6px; font-weight: 600; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }

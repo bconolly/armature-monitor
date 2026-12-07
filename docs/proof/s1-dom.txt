@@ -1,0 +1,17 @@
+# S1 DOM text, headless Chrome, replayed fake session (2026-12-02T11:30:55Z)
+# The launch URL and token are not recorded.
+ Armature Monitor 
+ Armature Monitor 
+ Connected. 
+ Agents 
+ developer asleep code-reviewer asleep 
+ Recent edits 
+ /work/src/parser.rs by developer const KEY: &amp;str = "[REDACTED]";
+fn parse() { todo!() } 
+ok   roster lists the developer
+ok   roster lists the code-reviewer
+ok   the developer is asleep after the window
+ok   the code-reviewer is asleep after the window
+ok   the edit shows its file
+ok   the secret is shown as [REDACTED]
+ok   the planted secret is absent

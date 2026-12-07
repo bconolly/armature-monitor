@@ -1,0 +1,27 @@
+[package]
+name = "monitor-server"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "armature-monitor"
+path = "src/main.rs"
+
+[dependencies]
+monitor-core = { path = "../monitor-core" }
+getrandom = "0.4"
+serde_json = "1"
+subtle = "2.6"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+
+[dev-dependencies]
+# The browser client's own frame handling and view models, so the end-to-end test
+# reads frames the way the page does. A workspace crate, not a registry dependency.
+monitor-client = { path = "../monitor-client" }
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+tokio-tungstenite = "0.30"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+proptest = { version = "1.12", default-features = false, features = ["std"] }

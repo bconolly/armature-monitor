@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-KYkcn1lvnhLODgItBl5EDg7kPYP5Aks0dQl8mKVlExc='; style-src 'unsafe-inline'">
+<title>Decisions</title>
+<!-- Fixed template. Copy it, then change ONLY the JSON block with id="data". Never edit the script. Keep every key, even as []. Escape every "<" in the JSON as <, or a </script> in the text breaks the page. -->
+<style>
+:root{--ink:#14202b;--accent:#2f7d6d;--amber:#d9962b;--paper:#f1efe9;--card:#fff;--mute:#5b6671;--line:#dfe3e2}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.wrap{max-width:1040px;margin:0 auto;padding:20px 16px 48px}h1{font-family:Georgia,serif;font-size:2rem;line-height:1.15;margin:8px 0 4px}.sub{color:var(--mute);margin:0 0 16px}
+.label{font-size:.72rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--accent)}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin:16px 0}
+h2{font-family:Georgia,serif;font-size:1.3rem;margin:4px 0 12px}.layer{margin:0 0 4px}.layer .name{font-size:.78rem;font-weight:700;color:var(--mute)}.nodes{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0}
+.node{border:1.5px solid var(--ink);border-radius:8px;padding:6px 12px;background:#fff}.node.key{border-color:var(--accent);border-width:3px;background:#e3f1ee}
+.arrow{color:var(--mute);margin:0 0 4px 8px}.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:.78rem;font-weight:700}.p-done{background:#e3f1ee;color:#1f5a4e}.p-open{background:#fbeccf;color:#7a4d06}
+table{width:100%;border-collapse:collapse;font-size:.95rem}th,td{text-align:left;vertical-align:top;padding:10px;border-top:1px solid var(--line)}th{font-size:.72rem;letter-spacing:.1em;text-transform:uppercase;color:var(--mute);border-top:0}
+tr.rec td{background:#fdf6e8}.rec-tag{color:#7a4d06;font-weight:700;font-size:.78rem}label.opt{display:flex;gap:8px;align-items:flex-start;cursor:pointer;font-weight:600}
+input[type=radio]{margin-top:5px;accent-color:var(--accent);width:18px;height:18px}textarea{width:100%;min-height:54px;border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit;margin-top:8px}
+.bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:14px}button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:10px 16px;font:inherit;font-weight:700;cursor:pointer}
+button.alt{background:#fff;color:var(--ink);border:1px solid var(--ink)}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--amber);outline-offset:2px}
+pre{background:var(--ink);color:#e8efee;border-radius:8px;padding:12px;overflow:auto;font-size:.85rem;white-space:pre-wrap}.note{font-size:.85rem;color:var(--mute)}
+@media(max-width:700px){thead{display:none}tr,td{display:block}td{border:0;padding:4px 10px}tr{border-top:1px solid var(--line);padding:8px 0}td[data-l]::before{content:attr(data-l) ": ";font-weight:700;color:var(--mute);font-size:.8rem}}
+</style></head><body><div class="wrap">
+<span class="label" id="stage"></span>
+<h1 id="title"></h1><p class="sub" id="sub"></p>
+<section class="card"><div class="label">1 - Shape of the system</div><h2>Diagram</h2><div id="diagram"></div><p class="note" id="source"></p></section>
+<section class="card"><div class="label">2 - Your decisions</div><h2>Open decisions <span id="count" class="pill p-open"></span></h2>
+<table><thead><tr><th>Decision</th><th>Option</th><th>For</th><th>Against or unknown</th></tr></thead><tbody id="tb"></tbody></table>
+<div class="bar"><button id="copy" type="button">Copy answer</button><button id="dl" type="button" class="alt">Download decisions.json</button><span id="msg" class="note" role="status"></span></div>
+<pre id="out" aria-live="polite"></pre></section>
+<section class="card" id="decidedCard"><div class="label">Already decided</div><table><tbody id="decided"></tbody></table></section>
+</div>
+<script type="application/json" id="data">
+{
+  "title": "armature-monitor: architecture decisions",
+  "stage": "Architecture",
+  "subtitle": "D-1 to D-7 are answered (see Already decided). One new decision came out of D-6. Pick an option, add a note if you like, then copy the answer and paste it into the chat. Full detail is in docs/plan/architecture.md.",
+  "source": "Source: docs/plan/architecture.md, built from intent.md, ux.md (AC-1 to AC-42), the approved design doc, the earlier 10-task plan, and the Armature plan-gate, progress-check and plan-approval formats.",
+  "diagram": {"layers": [
+    {"name": "Browser: monitor-client (WASM)", "nodes": [{"text": "DOM panels: roster, code panel, task lane, gate, editor"}, {"text": "WebGPU crab scene (decorative, aria-hidden)"}]},
+    {"name": "API layer: monitor-server/http (validate and map only)", "nodes": [{"text": "Guard: token, Host, Origin"}, {"text": "GET /ws snapshot then deltas"}, {"text": "/api/docs"}, {"text": "/api/gate/dialog + /api/gate/approve (nonce)"}, {"text": "POST /hook (hook token, ingest only)"}]},
+    {"name": "Application services: monitor-server/app", "nodes": [{"text": "State actor (single writer, seq)"}, {"text": "Gate service"}, {"text": "Doc service"}, {"text": "Ingest service (no gate or doc handle)"}]},
+    {"name": "Domain: monitor-core (all logic, no IO, native + wasm)", "nodes": [{"text": "Redactor", "key": true}, {"text": "Agent activity machine", "key": true}, {"text": "derive_gate + marker + blob hash", "key": true}, {"text": "progress/plan parsers, lane"}, {"text": "diff, highlight, scene layout"}, {"text": "editor and connection machines"}]},
+    {"name": "Ports and adapters", "nodes": [{"text": "TranscriptSource (file tail)"}, {"text": "ChangeFeed (notify + poll)"}, {"text": "PlanStore (atomic compare-and-write)"}, {"text": "Clock + Ticker"}, {"text": "Entropy"}, {"text": "AuditLog (no content)"}]},
+    {"name": "Local files", "nodes": [{"text": "~/.claude/projects/slug/*.jsonl (read only)"}, {"text": "docs/plan/*.md (five editable) + APPROVED"}]}
+  ]},
+  "decisions": [
+    {"id": "D-8", "question": "With tick then hash (D-6), plan.md can have the Plan approved line ticked but no APPROVED marker: an approval interrupted between its two writes, or a marker deleted after a plan change (plan-approval step 8). What should the gate show? It is never Approved either way.", "options": [
+      {"key": "a", "label": "Keep AC-15 as written: no marker reads Review and approve", "for": "No AC text changes; the gate stays a simple marker-against-hash check.", "against": "After a marker is deleted for a changed plan, the gate says Review and approve even though the plan was approved before."},
+      {"key": "b", "label": "Refine AC-15 and AC-17: no marker with the line ticked reads Plan changed: re-approve", "for": "Says what actually happened in both cases (interrupted approval, or plan changed after approval). derive_gate gains one input (tick status), covered by T22 and T46 properties. No AC renumbering.", "against": "Changes the wording of two approved ACs (AC-15 adds 'and the approval line not ticked', AC-17 adds the ticked-without-marker case).", "suggested": true}
+    ]}
+  ],
+  "decided": [
+    {"title": "D-1 Residual risk (your choice)", "text": "Accepted and documented: a process running as your user can drive the approve endpoint or write the marker itself. Claude Code permission rules are the control. STRIDE row accepted by you."},
+    {"title": "D-2 Plan docs shown as exact bytes (your choice)", "text": "No fail-closed check and no redacted display in the editor or dialog: plan docs are owner- or agent-authored local files. The redactor stays on transcript-derived and hook-derived events. STRIDE row accepted by you."},
+    {"title": "D-3 Personas (your choice, b)", "text": "Designer (beret and brush) and Reader (book) added; generic crab for the rest including the main session. T30 widened, T45 added."},
+    {"title": "D-4 Token delivery (your choice)", "text": "Single-use launch code in the printed URL, exchanged once for a token in sessionStorage (T10)."},
+    {"title": "D-5 Dialog focus (your choice)", "text": "Initial focus on Cancel (T26)."},
+    {"title": "D-6 Tick, then hash (your choice)", "text": "The dialog shows plan.md with the Plan approved line ticked by a pure monitor-core function; the nonce binds the source hash and the ticked hash; on confirm the server checks the source hash, writes the ticked plan.md atomically, then writes the marker with the hash of the written bytes. plan.md is written first, so a crash never reads Approved and never creates a marker. Refuses when the line is missing or duplicated. T46 added; T25, T26, T28 updated."},
+    {"title": "D-7 Breakpoint (your choice)", "text": "Stack at 840px and below, as in AC-34."},
+    {"title": "Approval marker format", "text": "docs/plan/APPROVED is exactly dd/mm/yyyy, newline, git blob SHA-1 of the ticked plan.md as written, newline, as the plan-approval skill writes it. Written only by the approve action after a nonce-bound, hash-bound click. Hash computed in Rust, never by shelling out to git. Agents never write it."},
+    {"title": "Gate state derived from disk", "text": "Hidden (no plan.md), Review and approve (no or unreadable marker), Approved with date (line 2 equals current hash), Plan changed (differs). Never set by an event, hook or transcript line."},
+    {"title": "Editable documents", "text": "plan.md, intent.md, ux.md, architecture.md, security.md only, canonicalised inside docs/plan, no symlinks or hard links, base-hash compare-and-write, atomic rename, 256 KiB cap, audit line without content."},
+    {"title": "Redactor", "text": "Moves into monitor-core. Gaps closed in S1 before any content leaves the server: PEM blocks, JWT, Stripe and Slack shapes, URL userinfo, Authorization Basic, x-api-key, next-line YAML. Callers cap input; redact runs on raw text before JSON serialisation; read cap plus margin, redact, then truncate."},
+    {"title": "Wire format", "text": "Adjacent tagging {kind, data} with seq; progress parser rejects turn above 4, matching progress-check.sh."},
+    {"title": "Two tokens", "text": "Browser token for ws, docs and gate; a separate hook token that can only post ingest events, because agents can read Claude Code's environment."},
+    {"title": "Slices", "text": "S1 walking skeleton (fixture transcript to plain page over guarded WebSocket, real screenshot), S2 tasks and code panel, S3 plan gate and editor, S4 crab scene and WebGPU, S5 responsive, accessibility and degraded states, S6 polish and integration. All 42 ACs owned by tasks."},
+    {"title": "Cost and deploy", "text": "None, local only (design doc: not deployed). GitHub Actions minutes unknown. No deployment. CI runs fmt, clippy -D warnings, nextest, cargo audit and cargo cyclonedx before PR acceptance."}
+  ]
+}
+</script>
+<script>
+(function () {
+  "use strict";
+  var D = JSON.parse(document.getElementById("data").textContent);
+  var $ = function (id) { return document.getElementById(id); };
+  var ans = {}, notes = {}, text = "";
+  function el(tag, cls, txt, parent) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (txt !== undefined) e.textContent = String(txt);
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+  document.title = D.title;
+  $("stage").textContent = D.stage || "";
+  $("title").textContent = D.title;
+  $("sub").textContent = D.subtitle || "";
+  $("source").textContent = D.source || "";
+  (D.diagram.layers || []).forEach(function (l, i) {
+    var row = el("div", "layer", "", $("diagram"));
+    el("div", "name", l.name, row);
+    var ns = el("div", "nodes", "", row);
+    (l.nodes || []).forEach(function (n) { el("div", n.key ? "node key" : "node", n.text, ns); });
+    if (i < D.diagram.layers.length - 1) el("div", "arrow", "↓", $("diagram"));
+  });
+  D.decisions.forEach(function (d) {
+    d.options.forEach(function (o, i) {
+      var tr = el("tr", o.suggested ? "rec" : "", "", $("tb"));
+      if (i === 0) {
+        var q = el("td", "", "", tr);
+        q.setAttribute("data-l", "Decision");
+        q.rowSpan = d.options.length;
+        el("b", "", d.id, q);
+        q.appendChild(document.createTextNode(" " + d.question));
+        var ta = el("textarea", "", "", q);
+        ta.setAttribute("aria-label", "Note for " + d.id);
+        ta.placeholder = "Optional note";
+        ta.dataset.id = d.id;
+      }
+      var c = el("td", "", "", tr);
+      c.setAttribute("data-l", "Option");
+      var lab = el("label", "opt", "", c);
+      var r = el("input", "", "", lab);
+      r.type = "radio"; r.name = d.id; r.value = o.key;
+      lab.appendChild(document.createTextNode(o.label));
+      if (o.suggested) el("div", "rec-tag", "Suggested", c);
+      el("td", "", o.for, tr).setAttribute("data-l", "For");
+      el("td", "", o.against, tr).setAttribute("data-l", "Against or unknown");
+    });
+  });
+  (D.decided || []).forEach(function (x) {
+    var tr = el("tr", "", "", $("decided"));
+    el("b", "", x.title, el("td", "", "", tr));
+    el("span", "pill p-done", "Decided", el("td", "", "", tr));
+    el("td", "", x.text, tr);
+  });
+  if (!(D.decided || []).length) $("decidedCard").hidden = true;
+  function clean(t) { return String(t).replace(/[\p{Cc}\p{Cf}\p{Co}\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}]/gu, " "); }
+  function find(d) { return d.options.filter(function (o) { return o.key === ans[d.id]; })[0]; }
+  function render() {
+    var n = Object.keys(ans).length, total = D.decisions.length, c = $("count");
+    c.textContent = n + " of " + total + " answered";
+    c.className = "pill " + (n === total ? "p-done" : "p-open");
+    var lines = D.decisions.filter(function (d) { return ans[d.id] || notes[d.id]; }).map(function (d) {
+      var note = (notes[d.id] || "").replace(/\s*\n\s*/g, " ").trim();
+      return "- " + clean(d.id) + " " + clean(d.question) + ": " + (ans[d.id] ? clean(find(d).label) : "(no option)") + (note ? " (note: " + clean(note) + ")" : "");
+    });
+    text = lines.length ? "DECISIONS (" + clean(D.stage || D.title) + ")\n" + lines.join("\n") : "";
+    $("out").textContent = text || "Answer a decision to see the text that goes back to the plan.";
+  }
+  $("tb").addEventListener("change", function (e) {
+    if (e.target.type === "radio") { ans[e.target.name] = e.target.value; render(); }
+  });
+  $("tb").addEventListener("input", function (e) {
+    if (e.target.tagName === "TEXTAREA") { notes[e.target.dataset.id] = e.target.value; render(); }
+  });
+  $("copy").onclick = function () {
+    if (!text) { $("msg").textContent = "Answer a decision first."; return; }
+    var done = function () { $("msg").textContent = "Copied. Paste it into the chat."; };
+    var fail = function () { $("msg").textContent = "Copy failed. Select the text below and copy it."; };
+    try { navigator.clipboard.writeText(text).then(done, fail); } catch (x) { fail(); }
+  };
+  $("dl").onclick = function () {
+    var b = new Blob([JSON.stringify({ answers: ans, notes: notes }, null, 2)], { type: "application/json" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(b); a.download = "decisions.json"; a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  };
+  render();
+})();
+</script></body></html>

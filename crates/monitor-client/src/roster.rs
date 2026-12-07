@@ -1,0 +1,340 @@
+//! The agent roster: one row per agent with its state as real text.
+
+use crate::Dom;
+use monitor_core::announce::{editing, Announcer, Entry, State};
+use monitor_core::persona::persona_for;
+use monitor_core::{Activity, AgentStatus, Snapshot};
+
+pub const LIST_ID: &str = "roster";
+/// The polite live region. The list above is the per-agent label (name, state
+/// and role line as text); this region carries only changes.
+pub const LIVE_ID: &str = "announcer";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub name: String,
+    pub state: &'static str,
+    /// Role line: what an awake agent is doing. Asleep and done agents have none.
+    pub detail: Option<String>,
+    /// The file being edited, for the announcement; the list does not show it.
+    pub file: Option<String>,
+}
+
+fn state_text(status: Option<AgentStatus>, activity: Activity) -> &'static str {
+    match (status, activity) {
+        (Some(AgentStatus::Done), _) => "done",
+        (_, Activity::Working) => "working",
+        (_, Activity::Reviewing) => "reviewing",
+        (_, Activity::Asleep) => "asleep",
+    }
+}
+
+/// The tool in use if known, else the persona's fixed line.
+fn role_line(name: &str, tool: Option<&str>) -> String {
+    tool.map_or_else(|| persona_for(name).role.into(), |t| format!("using {t}"))
+}
+
+/// Agents with a record come first, then agents known only from transcript
+/// activity, which is all a transcript line gives.
+pub fn rows(snap: &Snapshot) -> Vec<Row> {
+    let known = snap.agents.iter().map(|a| {
+        let activity = snap
+            .activity
+            .iter()
+            .find(|x| x.name == a.name)
+            .map_or(Activity::Asleep, |x| x.state);
+        let state = state_text(Some(a.status), activity);
+        let awake = matches!(state, "working" | "reviewing");
+        let detail = awake.then(|| role_line(&a.name, a.last_tool.as_deref()));
+        Row {
+            name: a.name.clone(),
+            state,
+            detail,
+            file: editing(snap, &a.name).map(Into::into),
+        }
+    });
+    let seen = snap
+        .activity
+        .iter()
+        .filter(|x| !snap.agents.iter().any(|a| a.name == x.name))
+        .map(|x| Row {
+            name: x.name.clone(),
+            state: state_text(None, x.state),
+            detail: (x.state != Activity::Asleep)
+                .then(|| role_line(&x.name, x.last_tool.as_deref())),
+            file: editing(snap, &x.name).map(Into::into),
+        });
+    known.chain(seen).collect()
+}
+
+fn announce_state(text: &str) -> State {
+    match text {
+        "working" => State::Working,
+        "reviewing" => State::Reviewing,
+        "done" => State::Done,
+        _ => State::Asleep,
+    }
+}
+
+/// Announces state changes, and the file an agent starts editing, in `region`,
+/// one child per line. The region is left untouched
+/// when nothing changed, so an unchanged snapshot is silent.
+pub fn announce<D: Dom>(dom: &D, region: &D::Node, announcer: &mut Announcer, rows: &[Row]) {
+    let entries: Vec<Entry> = rows
+        .iter()
+        .map(|r| Entry {
+            name: r.name.clone(),
+            state: announce_state(r.state),
+            file: r.file.clone(),
+        })
+        .collect();
+    let lines = announcer.observe(&entries);
+    if lines.is_empty() {
+        return;
+    }
+    dom.clear(region);
+    for l in &lines {
+        text_child(dom, region, "p", l);
+    }
+}
+
+fn text_child<D: Dom>(dom: &D, parent: &D::Node, tag: &str, text: &str) {
+    let n = dom.create(tag);
+    dom.set_text(&n, text);
+    dom.append(parent, n);
+}
+
+pub fn render<D: Dom>(dom: &D, list: &D::Node, rows: &[Row]) {
+    dom.clear(list);
+    for r in rows {
+        let li = dom.create("li");
+        text_child(dom, &li, "strong", &r.name);
+        text_child(dom, &li, "span", r.state);
+        if let Some(d) = &r.detail {
+            text_child(dom, &li, "em", d);
+        }
+        dom.append(list, li);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::FakeDom;
+    use monitor_core::{Activity, AgentActivity, AgentState, AgentStatus, Event};
+
+    fn agent(name: &str, status: AgentStatus, tool: Option<&str>) -> AgentState {
+        AgentState {
+            id: name.into(),
+            name: name.into(),
+            parent: None,
+            status,
+            last_tool: tool.map(Into::into),
+        }
+    }
+
+    fn snap_with(agents: Vec<AgentState>, activity: Vec<(&str, Activity)>) -> Snapshot {
+        let mut s = Snapshot::default();
+        for a in agents {
+            s.apply(&Event::Agent(a));
+        }
+        s.activity = activity
+            .into_iter()
+            .map(|(n, state)| AgentActivity {
+                name: n.into(),
+                state,
+                last_ms: None,
+                last_tool: None,
+            })
+            .collect();
+        s
+    }
+
+    #[test]
+    fn an_awake_agent_seen_only_from_its_transcript_shows_its_tool_and_a_sleeper_none() {
+        let mut s = snap_with(
+            vec![],
+            vec![("dev", Activity::Working), ("rev", Activity::Asleep)],
+        );
+        s.activity[0].last_tool = Some("Edit".into());
+        s.activity[1].last_tool = Some("Read".into());
+        let r = rows(&s);
+        assert_eq!(r[0].detail.as_deref(), Some("using Edit"));
+        assert_eq!(r[1].detail, None);
+    }
+
+    #[test]
+    fn states_come_from_activity_and_done_wins() {
+        let s = snap_with(
+            vec![
+                agent("dev", AgentStatus::Active, Some("Edit")),
+                agent("rev", AgentStatus::Active, None),
+                agent("old", AgentStatus::Idle, Some("Read")),
+                agent("fin", AgentStatus::Done, Some("Edit")),
+                agent("new", AgentStatus::Active, Some("Edit")),
+            ],
+            vec![
+                ("dev", Activity::Working),
+                ("rev", Activity::Reviewing),
+                ("old", Activity::Asleep),
+                ("fin", Activity::Working),
+            ],
+        );
+        let r = rows(&s);
+        let got: Vec<_> = r.iter().map(|x| (x.name.as_str(), x.state)).collect();
+        assert_eq!(
+            got,
+            [
+                ("dev", "working"),
+                ("rev", "reviewing"),
+                ("old", "asleep"),
+                ("fin", "done"),
+                ("new", "asleep"),
+            ]
+        );
+        assert_eq!(r[0].detail.as_deref(), Some("using Edit"));
+        assert_eq!(r[1].detail.as_deref(), Some("on the job"));
+        assert!(r[2..].iter().all(|x| x.detail.is_none()));
+    }
+
+    #[test]
+    fn an_awake_agent_with_no_tool_shows_its_persona_role_line_and_a_sleeper_none() {
+        // The server learns agents from transcript lines, which carry activity
+        // and no agent record, so the roster must not depend on the latter.
+        let s = snap_with(
+            vec![agent("dev", AgentStatus::Active, None)],
+            vec![
+                ("dev", Activity::Working),
+                ("developer", Activity::Working),
+                ("code-reviewer", Activity::Reviewing),
+                ("tester", Activity::Asleep),
+            ],
+        );
+        let r = rows(&s);
+        let got: Vec<_> = r.iter().map(|x| (x.name.as_str(), x.state)).collect();
+        assert_eq!(
+            got,
+            [
+                ("dev", "working"),
+                ("developer", "working"),
+                ("code-reviewer", "reviewing"),
+                ("tester", "asleep"),
+            ]
+        );
+        let lines: Vec<_> = r.iter().map(|x| x.detail.as_deref()).collect();
+        assert_eq!(
+            lines,
+            [
+                Some("on the job"),
+                Some("writing code"),
+                Some("reading the diff"),
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn an_agent_with_a_record_and_no_tool_shows_its_persona_role_line() {
+        let s = snap_with(
+            vec![agent("security-reviewer", AgentStatus::Active, None)],
+            vec![("security-reviewer", Activity::Reviewing)],
+        );
+        assert_eq!(rows(&s)[0].detail.as_deref(), Some("checking trust edges"));
+    }
+
+    fn row(name: &str, state: &'static str) -> Row {
+        Row {
+            name: name.into(),
+            state,
+            detail: None,
+            file: None,
+        }
+    }
+
+    #[test]
+    fn a_row_carries_the_file_its_working_agent_is_editing_and_it_is_announced_as_text() {
+        use monitor_core::Edit;
+        let mut s = Snapshot::default();
+        s.apply(&Event::Tick { now_ms: 1_000 });
+        for name in ["dev", "known"] {
+            s.apply(&Event::Activity {
+                agent: name.into(),
+                ts_ms: 1_000,
+            });
+        }
+        s.apply(&Event::Agent(agent("known", AgentStatus::Active, None)));
+        let dom = FakeDom::with_containers();
+        let region = dom.by_id(LIVE_ID).unwrap();
+        let mut a = Announcer::default();
+        announce(&dom, &region, &mut a, &rows(&s));
+        for (id, name) in [("1", "dev"), ("2", "known")] {
+            s.apply(&Event::Edit(Edit {
+                source: Default::default(),
+                id: id.into(),
+                path: "/work/src/<b>.rs".into(),
+                agent: Some(name.into()),
+                old: Default::default(),
+                new: Default::default(),
+                ts_ms: 1_000,
+            }));
+        }
+        let r = rows(&s);
+        assert!(r
+            .iter()
+            .all(|x| x.file.as_deref() == Some("/work/src/<b>.rs")));
+        announce(&dom, &region, &mut a, &r);
+        let said: Vec<_> = dom
+            .children_of(region)
+            .iter()
+            .map(|c| dom.texts()[*c].clone())
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "known started editing src/<b>.rs",
+                "dev started editing src/<b>.rs"
+            ]
+        );
+        assert!(dom.tags().iter().all(|t| t != "b"));
+    }
+
+    #[test]
+    fn the_live_region_changes_only_on_a_state_change_and_as_text() {
+        let dom = FakeDom::with_containers();
+        let region = dom.by_id(LIVE_ID).unwrap();
+        let mut a = Announcer::default();
+        announce(&dom, &region, &mut a, &[row("<b>dev</b>", "asleep")]);
+        assert!(dom.children_of(region).is_empty(), "baseline is silent");
+        announce(&dom, &region, &mut a, &[row("<b>dev</b>", "working")]);
+        let kids = dom.children_of(region);
+        assert_eq!(kids.len(), 1);
+        assert_eq!(dom.texts()[kids[0]], "<b>dev</b> started working");
+        let before = dom.nodes.borrow().len();
+        announce(&dom, &region, &mut a, &[row("<b>dev</b>", "working")]);
+        assert_eq!(dom.nodes.borrow().len(), before, "same state, no new nodes");
+        assert_eq!(dom.children_of(region).len(), 1, "old line kept");
+        assert!(dom.tags().iter().all(|t| t != "script" && t != "b"));
+    }
+
+    #[test]
+    fn rendering_sets_text_and_replaces_the_old_rows() {
+        let dom = FakeDom::with_containers();
+        let list = 0;
+        let rs = [Row {
+            name: "dev".into(),
+            state: "working",
+            detail: Some("using Edit".into()),
+            file: None,
+        }];
+        render(&dom, &list, &rs);
+        render(&dom, &list, &rs);
+        assert_eq!(dom.children_of(list).len(), 1);
+        let li = dom.children_of(list)[0];
+        let texts: Vec<_> = dom
+            .children_of(li)
+            .iter()
+            .map(|c| dom.texts()[*c].clone())
+            .collect();
+        assert_eq!(texts, ["dev", "working", "using Edit"]);
+    }
+}

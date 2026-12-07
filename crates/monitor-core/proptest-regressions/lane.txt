@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc cc9d676daabbe6cc852887a5a95c90b1c8b8ae4907b6a590e8e31caee0c71fe0 # shrinks to tags = ["a"], rows = []
+cc dd2ef6298bddd8d0bc97446f417454e974161dd7b41b17392889c6cedd8172cc # shrinks to rows = [TaskRow { id: "T1", state: Building, turn: 0, owner_accepted: true }]
+cc b8744c8b097938cf79e66947ba43ba23ff63af6d5955e8a49bd5e0dfc1d594b7 # shrinks to phrase = false, quote = true, turn = 0

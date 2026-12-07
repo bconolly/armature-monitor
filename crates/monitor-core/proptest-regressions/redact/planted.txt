@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 513d0b67e7d8a93837a384a28adcef2028aa3cfe9cd82be697971c906330fd2a # shrinks to pre = "", post = "", which = 0, pad = None
+cc 76be47150240150155ce294fe930fb4b2d9137526d2bb6f339ecab499e8435c5 # shrinks to parts = ["://", "token:", "://", "[REDACTED]", "@"]
+cc ffe0a349a66a95fc1bd2a3cfa3cad98a750127ab91384dfbae0a730d39f4b926 # shrinks to pre = "ࠀ0 0A0a  𐀀0A\0  ࠀ0\0𐀀\00\0a\0ࠀa 𐀀\0 \00𐀀  ¡ A", post = "\n", which = 3, pad = Some(16308)
+cc 84fd8ad919aafe264852e6250376709318da49afd2b388afdb950362e1f4d77f # shrinks to pre = "", post = "", which = 4, pad = None
+cc 85b90a61771f0f7c9207d84db70bb36cee1820ea17e714ad4c5033b41a791ae3 # shrinks to pre = " R0𐀀 0aA a0 ¡\0¡\0\0 ¡aA", post = "", which = 2, pad = Some(16332)

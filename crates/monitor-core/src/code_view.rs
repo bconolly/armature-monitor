@@ -1,0 +1,449 @@
+//! View model for the code panel: one tab per file, an activity chip on the
+//! file an agent is writing, and gutter rows with syntax spans. Pure; no IO.
+//!
+//! Edit bodies are [`Redacted`](crate::redact::Redacted), so only redacted
+//! and truncated text can reach this module. The
+//! lines shown here are clipped again before they are highlighted, so the
+//! highlighter never sees more than the diff caps allow.
+
+use crate::diff::{diff_lines, DiffKind, DiffLine, MAX_LINE_LEN};
+use crate::highlight::{highlight_line, Span};
+use crate::{Activity, Edit, Snapshot};
+
+/// Most gutter rows drawn for one edit; the rest are counted in `more`.
+pub const MAX_ROWS: usize = 400;
+
+/// The agent writing a tab's file. `class` is one of a fixed set of CSS
+/// class names, never text taken from the agent name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chip {
+    pub agent: String,
+    pub class: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tab {
+    pub path: String,
+    pub active: bool,
+    pub chip: Option<Chip>,
+}
+
+/// One gutter row. `sign` is `+`, `-` or a space, so added and removed lines
+/// differ without colour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub kind: DiffKind,
+    pub sign: &'static str,
+    pub no: String,
+    pub spans: Vec<Span>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeView {
+    pub tabs: Vec<Tab>,
+    /// Rows for the active tab's latest edit.
+    pub rows: Vec<Row>,
+    /// Rows left out beyond [`MAX_ROWS`].
+    pub more: usize,
+}
+
+/// Fixed persona classes; the colours live in the stylesheet.
+pub fn persona_class(name: &str) -> &'static str {
+    let n = name.to_ascii_lowercase();
+    let has = |s: &str| n.contains(s);
+    if has("security") {
+        "p-security"
+    } else if has("code") && has("review") {
+        "p-code-reviewer"
+    } else if has("architect") {
+        "p-architect"
+    } else if has("developer") {
+        "p-developer"
+    } else if has("judge") {
+        "p-judge"
+    } else if has("designer") {
+        "p-designer"
+    } else if has("reader") {
+        "p-reader"
+    } else {
+        "p-generic"
+    }
+}
+
+fn working(snap: &Snapshot, agent: &str) -> bool {
+    snap.activity
+        .iter()
+        .any(|a| a.name == agent && a.state == Activity::Working)
+}
+
+/// Build the panel from a snapshot; the active tab is the latest edit's file.
+pub fn build(snap: &Snapshot) -> CodeView {
+    match snap.recent_edits.last() {
+        Some(latest) => view_of(snap, &latest.path),
+        None => CodeView::default(),
+    }
+}
+
+/// The panel with `path`'s tab showing its latest edit, as a click on that
+/// tab would; an unknown path shows the latest edit's file.
+pub fn view_of(snap: &Snapshot, path: &str) -> CodeView {
+    let edits = &snap.recent_edits;
+    let Some(latest) = edits.last() else {
+        return CodeView::default();
+    };
+    let shown = edits.iter().rfind(|e| e.path == path).unwrap_or(latest);
+    let mut tabs: Vec<Tab> = Vec::new();
+    for e in edits {
+        if !tabs.iter().any(|t| t.path == e.path) {
+            tabs.push(Tab {
+                path: e.path.clone(),
+                active: false,
+                chip: None,
+            });
+        }
+    }
+    for t in &mut tabs {
+        t.active = t.path == shown.path;
+        t.chip = chip_for(snap, &t.path);
+    }
+    let (rows, more) = rows(shown);
+    CodeView { tabs, rows, more }
+}
+
+/// The agent that last edited `path`, when that is also its newest edit
+/// anywhere and it is Working now.
+fn chip_for(snap: &Snapshot, path: &str) -> Option<Chip> {
+    let last = snap.recent_edits.iter().rfind(|e| e.path == path)?;
+    let agent = last.agent.as_deref()?;
+    let newest = snap
+        .recent_edits
+        .iter()
+        .rfind(|e| e.agent.as_deref() == Some(agent))?;
+    (newest.path == path && working(snap, agent)).then(|| Chip {
+        agent: agent.to_string(),
+        class: persona_class(agent),
+    })
+}
+
+fn clip(s: &str) -> &str {
+    let mut end = s.len().min(MAX_LINE_LEN);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Every line of `text` as `kind`; an empty text has none.
+fn one_sided(text: &str, kind: DiffKind) -> Vec<DiffLine> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    text.split('\n')
+        .zip(1..)
+        .map(|(line, no)| DiffLine {
+            kind,
+            text: line.to_owned(),
+            old_no: (kind == DiffKind::Removed).then_some(no),
+            new_no: (kind == DiffKind::Added).then_some(no),
+        })
+        .collect()
+}
+
+fn rows(edit: &Edit) -> (Vec<Row>, usize) {
+    let (old, new) = (edit.old.as_str(), edit.new.as_str());
+    // An empty side is "no lines", not one empty line, so it is never diffed:
+    // the diff would pair it with a blank line on the other side.
+    let lines = if old.is_empty() {
+        one_sided(new, DiffKind::Added)
+    } else if new.is_empty() {
+        one_sided(old, DiffKind::Removed)
+    } else {
+        diff_lines(old, new)
+    };
+    let more = lines.len().saturating_sub(MAX_ROWS);
+    let rows = lines
+        .into_iter()
+        .take(MAX_ROWS)
+        .map(|l| Row {
+            kind: l.kind,
+            sign: match l.kind {
+                DiffKind::Added => "+",
+                DiffKind::Removed => "-",
+                DiffKind::Context => " ",
+            },
+            no: l
+                .new_no
+                .or(l.old_no)
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
+            spans: highlight_line(clip(&l.text)),
+        })
+        .collect();
+    (rows, more)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ingest::extract::Extractor;
+    use crate::ingest::fake_secret;
+    use crate::Event;
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    fn edit(id: usize, path: &str, agent: Option<&str>, old: &str, new: &str) -> Event {
+        Event::Edit(Edit {
+            source: Default::default(),
+            id: id.to_string(),
+            path: path.into(),
+            agent: agent.map(Into::into),
+            old: old.into(),
+            new: new.into(),
+            ts_ms: id as u64,
+        })
+    }
+
+    fn seen(agent: &str, ts_ms: u64) -> Event {
+        Event::Activity {
+            agent: agent.into(),
+            ts_ms,
+        }
+    }
+
+    fn text(r: &Row) -> String {
+        r.spans.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    #[test]
+    fn one_tab_per_path_and_the_latest_edit_is_active() {
+        let mut s = Snapshot::default();
+        for (i, p) in ["a.rs", "b.rs", "a.rs"].iter().enumerate() {
+            s.apply(&edit(i, p, None, "", "x"));
+        }
+        let v = build(&s);
+        let paths: Vec<_> = v.tabs.iter().map(|t| t.path.as_str()).collect();
+        assert_eq!(paths, ["a.rs", "b.rs"]);
+        assert!(v.tabs[0].active && !v.tabs[1].active);
+    }
+
+    #[test]
+    fn chip_shows_only_while_the_agent_is_working() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Tick { now_ms: 1_000 });
+        s.apply(&seen("Developer", 1_000));
+        s.apply(&edit(1, "a.rs", Some("Developer"), "", "x"));
+        let chip = build(&s).tabs[0].chip.clone().expect("working");
+        assert_eq!(
+            (chip.agent.as_str(), chip.class),
+            ("Developer", "p-developer")
+        );
+        s.apply(&Event::Tick {
+            now_ms: 1_000 + s.active_window_ms + 1,
+        });
+        assert_eq!(build(&s).tabs[0].chip, None, "asleep");
+    }
+
+    #[test]
+    fn chip_sits_on_the_agents_newest_file_only() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Tick { now_ms: 5 });
+        s.apply(&seen("dev", 5));
+        s.apply(&edit(1, "a.rs", Some("dev"), "", "x"));
+        s.apply(&edit(2, "b.rs", Some("dev"), "", "x"));
+        let v = build(&s);
+        assert_eq!(v.tabs[0].chip, None);
+        assert!(v.tabs[1].chip.is_some());
+    }
+
+    #[test]
+    fn gutter_signs_and_numbers_follow_the_diff() {
+        let mut s = Snapshot::default();
+        s.apply(&edit(
+            1,
+            "a.rs",
+            None,
+            "let a = 1;\nlet b = 2;",
+            "let a = 1;\nlet c = 3;",
+        ));
+        let v = build(&s);
+        let signs: Vec<_> = v.rows.iter().map(|r| r.sign).collect();
+        assert_eq!(signs, [" ", "-", "+"]);
+        assert_eq!(text(&v.rows[2]), "let c = 3;");
+        assert_eq!(v.rows[2].no, "2");
+    }
+
+    #[test]
+    fn a_chosen_tab_shows_its_own_latest_edit() {
+        let mut s = Snapshot::default();
+        s.apply(&edit(1, "a.rs", None, "", "one"));
+        s.apply(&edit(2, "b.rs", None, "", "two"));
+        let v = view_of(&s, "a.rs");
+        assert_eq!(text(&v.rows[0]), "one");
+        assert!(v.tabs[0].active && !v.tabs[1].active);
+        assert_eq!(view_of(&s, "zzz"), build(&s));
+    }
+
+    #[test]
+    fn a_new_file_has_no_phantom_removed_line() {
+        let mut s = Snapshot::default();
+        s.apply(&edit(1, "a.rs", None, "", "fn x() {}"));
+        let v = build(&s);
+        assert_eq!(v.rows.len(), 1);
+        assert_eq!(v.rows[0].sign, "+");
+    }
+
+    fn signs_of(old: &str, new: &str) -> Vec<&'static str> {
+        let mut s = Snapshot::default();
+        s.apply(&edit(1, "a.rs", None, old, new));
+        build(&s).rows.iter().map(|r| r.sign).collect()
+    }
+
+    #[test]
+    fn an_edit_with_both_sides_empty_has_no_rows() {
+        assert!(signs_of("", "").is_empty());
+    }
+
+    #[test]
+    fn an_empty_side_never_pairs_with_a_blank_line() {
+        assert_eq!(signs_of("a\n", ""), ["-", "-"]);
+        assert_eq!(signs_of("", "\nx"), ["+", "+"]);
+    }
+
+    #[test]
+    fn text_that_redaction_empties_has_no_rows() {
+        // Invisible characters are dropped, leaving nothing held.
+        assert!(signs_of("\u{200b}", "\u{feff}").is_empty());
+        assert_eq!(signs_of("\u{200b}", "x"), ["+"]);
+    }
+
+    #[test]
+    fn rows_are_capped_and_long_lines_clipped() {
+        let mut s = Snapshot::default();
+        let body = (0..MAX_ROWS + 7)
+            .map(|_| "y")
+            .collect::<Vec<_>>()
+            .join("\n");
+        s.apply(&edit(1, "a.rs", None, "", &body));
+        let v = build(&s);
+        assert_eq!((v.rows.len(), v.more), (MAX_ROWS, 7));
+        let long = "é".repeat(MAX_LINE_LEN);
+        s.apply(&edit(2, "b.rs", None, "", &long));
+        assert!(text(&build(&s).rows[0]).len() <= MAX_LINE_LEN);
+    }
+
+    #[test]
+    fn redaction_happens_before_diffing() {
+        // Two secrets that differ only in their value. Diffed raw they give a
+        // removed and an added line; diffed after redaction they are equal,
+        // so the line is context and no secret value is shown.
+        let (a, b) = (fake_secret(), fake_secret().replace('X', "Y"));
+        let block = json!({"type":"tool_use","id":"t","name":"Edit","input":{
+            "file_path":"/p/a.rs","old_string":format!("k = \"{a}\"\nfn f() {{}}"),
+            "new_string":format!("k = \"{b}\"\nfn g() {{}}")}});
+        let line = json!({"type":"assistant","timestamp":"2026-01-01T10:00:00.000Z","message":{"role":"assistant","content":[block]}});
+        let mut s = Snapshot::default();
+        for e in Extractor::new().line(line.to_string().as_bytes()) {
+            s.apply(&e);
+        }
+        let v = build(&s);
+        assert_eq!(
+            v.rows[0].sign, " ",
+            "secret line is unchanged after redaction"
+        );
+        let all: String = v.rows.iter().map(text).collect();
+        assert!(
+            !all.contains("XXXXXXXX") && !all.contains("YYYYYYYY"),
+            "{all}"
+        );
+    }
+
+    fn event() -> impl Strategy<Value = Event> {
+        let agent = prop::sample::select(vec!["dev", "Developer", "judge"]);
+        let path = prop::sample::select(vec!["a.rs", "b.rs", "c.rs"]);
+        prop_oneof![
+            (
+                0usize..50,
+                path,
+                prop::option::of(agent.clone()),
+                ".{0,40}",
+                ".{0,40}"
+            )
+                .prop_map(|(i, p, a, o, n)| edit(i, p, a, &o, &n)),
+            (agent, 0u64..100_000).prop_map(|(a, t)| seen(a, t)),
+            (0u64..100_000).prop_map(|t| Event::Tick { now_ms: t }),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn tabs_are_distinct_and_the_latest_edit_is_the_active_tab(
+            evs in prop::collection::vec(event(), 0..40)
+        ) {
+            let mut s = Snapshot::default();
+            for e in &evs { s.apply(e); }
+            let v = build(&s);
+            let mut paths: Vec<_> = v.tabs.iter().map(|t| t.path.clone()).collect();
+            let n = paths.len();
+            paths.sort();
+            paths.dedup();
+            prop_assert_eq!(paths.len(), n);
+            let mut want: Vec<_> = s.recent_edits.iter().map(|e| e.path.clone()).collect();
+            want.sort();
+            want.dedup();
+            prop_assert_eq!(paths, want);
+            match s.recent_edits.last() {
+                None => prop_assert!(v.tabs.is_empty() && v.rows.is_empty()),
+                Some(last) => {
+                    let active: Vec<_> = v.tabs.iter().filter(|t| t.active).collect();
+                    prop_assert_eq!(active.len(), 1);
+                    prop_assert_eq!(&active[0].path, &last.path);
+                }
+            }
+        }
+
+        #[test]
+        fn a_chip_exists_only_for_a_working_agent(evs in prop::collection::vec(event(), 0..40)) {
+            let mut s = Snapshot::default();
+            for e in &evs { s.apply(e); }
+            for t in &build(&s).tabs {
+                if let Some(c) = &t.chip {
+                    prop_assert!(
+                        s.activity.iter().any(|a| a.name == c.agent && a.state == Activity::Working),
+                        "{c:?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn rows_rebuild_the_new_text_and_never_panic(old in ".{0,200}", new in ".{0,200}") {
+            let mut s = Snapshot::default();
+            s.apply(&edit(1, "a.rs", None, &old, &new));
+            let v = build(&s);
+            let shown: Vec<String> = v.rows.iter()
+                .filter(|r| r.kind != DiffKind::Removed).map(text).collect();
+            // The panel only ever sees the redacted body the edit holds.
+            let held = s.recent_edits[0].new.as_str();
+            let want: Vec<&str> = if held.is_empty() { vec![] } else { held.split('\n').collect() };
+            prop_assert_eq!(shown, want);
+            for r in &v.rows {
+                prop_assert_eq!(r.sign == "+", r.kind == DiffKind::Added);
+                prop_assert_eq!(r.sign == "-", r.kind == DiffKind::Removed);
+            }
+        }
+
+        #[test]
+        fn rows_rebuild_both_sides_with_blank_lines(old in "[a\n]{0,12}", new in "[a\n]{0,12}") {
+            let mut s = Snapshot::default();
+            s.apply(&edit(1, "a.rs", None, &old, &new));
+            let rows = build(&s).rows;
+            for (skip, side) in [(DiffKind::Added, &old), (DiffKind::Removed, &new)] {
+                let shown: Vec<String> =
+                    rows.iter().filter(|r| r.kind != skip).map(text).collect();
+                let want: Vec<&str> =
+                    if side.is_empty() { vec![] } else { side.split('\n').collect() };
+                prop_assert_eq!(shown, want);
+            }
+        }
+    }
+}

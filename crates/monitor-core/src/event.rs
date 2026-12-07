@@ -1,0 +1,1032 @@
+use crate::activity::{
+    Activity, ActivityInput, AgentActivity, NameLimiter, DEFAULT_ACTIVE_WINDOW_MS, MAX_AGENTS,
+    MAX_SKEW_MS,
+};
+use crate::gate::GateState;
+use crate::lane::LaneSlice;
+use crate::redact::Redacted;
+use serde::{Deserialize, Serialize};
+
+/// Maximum number of edits retained in a snapshot.
+pub const MAX_EDITS: usize = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AgentStatus {
+    Active,
+    Idle,
+    Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentState {
+    pub id: String,
+    pub name: String,
+    pub parent: Option<String>,
+    pub status: AgentStatus,
+    pub last_tool: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskState {
+    Building,
+    Built,
+    /// Both reviewers are running: there is no verdict yet.
+    Reviewing,
+    Reviewed,
+    Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskRow {
+    pub id: String,
+    pub state: TaskState,
+    pub turn: u8,
+    pub owner_accepted: bool,
+}
+
+/// Which ingest path reported an edit. Ids are only unique within one source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EditSource {
+    #[default]
+    Transcript,
+    Hook,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    #[serde(default)]
+    pub source: EditSource,
+    pub id: String,
+    pub path: String,
+    pub agent: Option<String>,
+    /// Empty for a denied path.
+    pub old: Redacted,
+    pub new: Redacted,
+    pub ts_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// Unknown fields are refused here and on each payload struct, so a misspelt or
+// smuggled field is an error rather than silently dropped.
+#[serde(
+    tag = "kind",
+    content = "data",
+    rename_all = "lowercase",
+    deny_unknown_fields
+)]
+pub enum Event {
+    Agent(AgentState),
+    Tasks(Vec<TaskRow>),
+    #[serde(rename = "plan")]
+    PlanPresent(bool),
+    Edit(Edit),
+    Gate {
+        approved: bool,
+    },
+    /// The gate state, derived from the plan and marker on disk by the server's gate feed.
+    #[serde(rename = "gate_state")]
+    GateState(GateState),
+    /// A record attributed to the agent named `agent`.
+    Activity {
+        agent: String,
+        ts_ms: u64,
+    },
+    /// The agent named `agent` used the tool `name`: a plain identifier, never tool input.
+    Tool {
+        agent: String,
+        name: String,
+    },
+    /// The clock moved to `now_ms`.
+    Tick {
+        now_ms: u64,
+    },
+    /// The task lane built from `plan.md` and `progress.md`; replaces the old one.
+    Lane(Vec<LaneSlice>),
+}
+
+/// The latest record time accepted when the clock reads `now_ms`.
+fn latest_time(now_ms: u64) -> u64 {
+    now_ms.saturating_add(MAX_SKEW_MS)
+}
+
+impl Event {
+    /// The event with a record or edit time held to at most [`MAX_SKEW_MS`]
+    /// past the clock, so a far-future time cannot pin an agent or an edit.
+    pub fn clamped(self, now_ms: Option<u64>) -> Self {
+        let Some(limit) = now_ms.map(latest_time) else {
+            return self;
+        };
+        match self {
+            Self::Activity { agent, ts_ms } => Self::Activity {
+                agent,
+                ts_ms: ts_ms.min(limit),
+            },
+            Self::Edit(mut e) => {
+                e.ts_ms = e.ts_ms.min(limit);
+                Self::Edit(e)
+            }
+            other => other,
+        }
+    }
+}
+
+/// Live view state. Edit de-dup, by source and id, only sees the retained window of
+/// [`MAX_EDITS`] edits, so a repeat of an already evicted edit is re-added.
+/// Merge ordering across sources is tested in the hook-ingest task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    /// One entry per agent name, at most [`MAX_AGENTS`].
+    pub agents: Vec<AgentState>,
+    /// One entry per agent name, at most [`MAX_AGENTS`].
+    #[serde(default)]
+    pub activity: Vec<AgentActivity>,
+    /// Latest clock seen on a tick; never moves back.
+    #[serde(default)]
+    pub now_ms: Option<u64>,
+    #[serde(default = "default_window")]
+    pub active_window_ms: u64,
+    pub tasks: Vec<TaskRow>,
+    pub plan_present: bool,
+    pub recent_edits: Vec<Edit>,
+    pub gate_approved: bool,
+    /// What the gate control shows; `Hidden` until the server has derived it.
+    #[serde(default)]
+    pub gate: GateState,
+    /// Slices in plan order; empty when there is no readable `plan.md`.
+    #[serde(default)]
+    pub lane: Vec<LaneSlice>,
+}
+
+fn default_window() -> u64 {
+    DEFAULT_ACTIVE_WINDOW_MS
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            agents: Vec::new(),
+            activity: Vec::new(),
+            now_ms: None,
+            active_window_ms: DEFAULT_ACTIVE_WINDOW_MS,
+            tasks: Vec::new(),
+            plan_present: false,
+            recent_edits: Vec::new(),
+            gate_approved: false,
+            gate: GateState::Hidden,
+            lane: Vec::new(),
+        }
+    }
+}
+
+impl Snapshot {
+    /// Apply an event. Idempotent: agents upsert by name, edits de-dup by
+    /// source and id within the retained window (the last [`MAX_EDITS`] edits), and
+    /// edits are capped at [`MAX_EDITS`] (oldest dropped).
+    pub fn apply(&mut self, e: &Event) {
+        match e {
+            Event::Agent(a) => self.upsert_agent(a),
+            Event::Activity { agent, ts_ms } => self.observe(agent, *ts_ms),
+            Event::Tool { agent, name } => {
+                // Only an agent already seen and awake shows a tool.
+                if let Some(a) = self
+                    .activity
+                    .iter_mut()
+                    .find(|a| a.name == *agent && a.state != Activity::Asleep)
+                {
+                    a.last_tool = Some(name.clone());
+                }
+            }
+            Event::Tick { now_ms } => {
+                let now = self.now_ms.map_or(*now_ms, |n| n.max(*now_ms));
+                self.now_ms = Some(now);
+                // Times that arrived before there was a clock are held here.
+                let limit = latest_time(now);
+                for ed in &mut self.recent_edits {
+                    ed.ts_ms = ed.ts_ms.min(limit);
+                }
+                for a in &mut self.activity {
+                    a.last_ms = a.last_ms.map(|l| l.min(limit));
+                    a.step(ActivityInput::Tick, self.now_ms, self.active_window_ms);
+                }
+            }
+            Event::Tasks(t) => self.tasks = t.clone(),
+            Event::PlanPresent(p) => self.plan_present = *p,
+            Event::Edit(ed) => {
+                // Keyed by source too, so one path cannot pre-empt another's edit.
+                let held = |x: &Edit| x.source == ed.source && x.id == ed.id;
+                if !self.recent_edits.iter().any(held) {
+                    self.recent_edits.push(ed.clone());
+                    if self.recent_edits.len() > MAX_EDITS {
+                        let excess = self.recent_edits.len() - MAX_EDITS;
+                        self.recent_edits.drain(..excess);
+                    }
+                }
+            }
+            Event::Gate { approved } => self.gate_approved = *approved,
+            Event::GateState(g) => {
+                self.gate = *g;
+                self.gate_approved = matches!(g, GateState::Approved { .. });
+            }
+            Event::Lane(l) => self.lane.clone_from(l),
+        }
+    }
+
+    /// Whether to keep `e`: a record naming an agent not yet tracked needs room
+    /// under the cap and a slot from `names`. Everything else is kept.
+    pub fn admits(&self, e: &Event, names: &mut NameLimiter) -> bool {
+        let Event::Activity { agent, .. } = e else {
+            return true;
+        };
+        if self.activity.iter().any(|a| a.name == *agent) {
+            return true;
+        }
+        // A name `observe` would drop for lack of room must not use up a slot.
+        let room = self.activity.len() < MAX_AGENTS
+            || self.activity.iter().any(|a| a.state == Activity::Asleep);
+        room && names.admit(self.now_ms)
+    }
+
+    /// A Done from another spawn of the same name never replaces an Active
+    /// entry. At the cap, the oldest Done agent makes room; with none, the newcomer is
+    /// dropped so unbounded names cannot exhaust memory.
+    fn upsert_agent(&mut self, a: &AgentState) {
+        if let Some(existing) = self.agents.iter_mut().find(|x| x.name == a.name) {
+            let late_done = a.status == AgentStatus::Done
+                && existing.status == AgentStatus::Active
+                && existing.id != a.id;
+            if !late_done {
+                *existing = a.clone();
+            }
+            return;
+        }
+        if self.agents.len() >= MAX_AGENTS {
+            match self
+                .agents
+                .iter()
+                .position(|x| x.status == AgentStatus::Done)
+            {
+                Some(i) => {
+                    self.agents.remove(i);
+                }
+                None => return,
+            }
+        }
+        self.agents.push(a.clone());
+    }
+
+    /// Same cap rule as agents, evicting the longest idle Asleep entry.
+    fn observe(&mut self, agent: &str, ts_ms: u64) {
+        let i = match self.activity.iter().position(|x| x.name == agent) {
+            Some(i) => i,
+            None => {
+                if self.activity.len() >= MAX_AGENTS {
+                    match self
+                        .activity
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, x)| x.state == Activity::Asleep)
+                        .min_by_key(|(_, x)| x.last_ms)
+                        .map(|(i, _)| i)
+                    {
+                        Some(i) => {
+                            self.activity.remove(i);
+                        }
+                        None => return,
+                    }
+                }
+                self.activity.push(AgentActivity::new(agent));
+                self.activity.len() - 1
+            }
+        };
+        self.activity[i].step(
+            ActivityInput::Seen { ts_ms },
+            self.now_ms,
+            self.active_window_ms,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(id: &str, status: AgentStatus) -> AgentState {
+        AgentState {
+            id: id.into(),
+            name: format!("name-{id}"),
+            parent: None,
+            status,
+            last_tool: None,
+        }
+    }
+
+    fn edit(id: &str) -> Edit {
+        Edit {
+            source: EditSource::Transcript,
+            id: id.into(),
+            path: "a.rs".into(),
+            agent: None,
+            old: "o".into(),
+            new: "n".into(),
+            ts_ms: 1,
+        }
+    }
+
+    #[test]
+    fn a_tool_is_shown_only_while_the_agent_is_awake_and_clears_on_sleep() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Tick { now_ms: 1_000 });
+        let tool = |n: &str| Event::Tool {
+            agent: "dev".into(),
+            name: n.into(),
+        };
+        s.apply(&tool("Edit"));
+        assert!(
+            s.activity.is_empty(),
+            "an unseen agent gets no entry from a tool"
+        );
+        s.apply(&Event::Activity {
+            agent: "dev".into(),
+            ts_ms: 1_000,
+        });
+        s.apply(&tool("Edit"));
+        assert_eq!(s.activity[0].last_tool.as_deref(), Some("Edit"));
+        s.apply(&tool("Read"));
+        assert_eq!(s.activity[0].last_tool.as_deref(), Some("Read"));
+        s.apply(&Event::Tick {
+            now_ms: 1_000 + s.active_window_ms + 1,
+        });
+        assert_eq!(s.activity[0].state, Activity::Asleep);
+        assert_eq!(s.activity[0].last_tool, None);
+        s.apply(&tool("Write"));
+        assert_eq!(
+            s.activity[0].last_tool, None,
+            "an asleep agent shows no tool"
+        );
+    }
+
+    #[test]
+    fn apply_upserts_agent_by_id() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Agent(agent("a", AgentStatus::Active)));
+        s.apply(&Event::Agent(agent("b", AgentStatus::Idle)));
+        s.apply(&Event::Agent(agent("a", AgentStatus::Done)));
+        assert_eq!(s.agents.len(), 2);
+        assert_eq!(s.agents[0].status, AgentStatus::Done);
+    }
+
+    #[test]
+    fn apply_dedupes_edit_by_id() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Edit(edit("e1")));
+        s.apply(&Event::Edit(edit("e1")));
+        assert_eq!(s.recent_edits.len(), 1);
+    }
+
+    #[test]
+    fn a_hook_edit_reusing_a_transcript_id_leaves_the_transcript_edit() {
+        let mut s = Snapshot::default();
+        let forged = Edit {
+            source: EditSource::Hook,
+            new: "forged".into(),
+            ..edit("toolu_1")
+        };
+        s.apply(&Event::Edit(forged.clone()));
+        s.apply(&Event::Edit(edit("toolu_1")));
+        s.apply(&Event::Edit(forged.clone()));
+        assert_eq!(s.recent_edits, vec![forged, edit("toolu_1")]);
+    }
+
+    #[test]
+    fn apply_caps_edits_at_50() {
+        let mut s = Snapshot::default();
+        for i in 0..60 {
+            s.apply(&Event::Edit(edit(&format!("e{i}"))));
+        }
+        assert_eq!(s.recent_edits.len(), 50);
+        assert_eq!(s.recent_edits[0].id, "e10");
+        assert_eq!(s.recent_edits[49].id, "e59");
+    }
+
+    #[test]
+    fn apply_sets_tasks_plan_and_gate() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Tasks(vec![TaskRow {
+            id: "1".into(),
+            state: TaskState::Built,
+            turn: 2,
+            owner_accepted: true,
+        }]));
+        s.apply(&Event::PlanPresent(true));
+        s.apply(&Event::Gate { approved: true });
+        assert_eq!(s.tasks.len(), 1);
+        assert!(s.plan_present && s.gate_approved);
+    }
+
+    #[test]
+    fn a_gate_state_event_sets_the_gate_and_keeps_the_old_flag_in_step() {
+        use crate::gate::ApprovalDate;
+        let approved = GateState::Approved {
+            date: ApprovalDate::new(2, 12, 2026).unwrap(),
+        };
+        let mut s = Snapshot::default();
+        assert_eq!(s.gate, GateState::Hidden);
+        s.apply(&Event::GateState(approved));
+        assert_eq!(s.gate, approved);
+        assert!(s.gate_approved);
+        s.apply(&Event::GateState(GateState::PlanChanged));
+        assert!(!s.gate_approved && s.gate == GateState::PlanChanged);
+        let e = Event::GateState(approved);
+        let j = serde_json::to_string(&e).unwrap();
+        assert!(j.starts_with(r#"{"kind":"gate_state","data":"#), "{j}");
+        assert_eq!(serde_json::from_str::<Event>(&j).unwrap(), e);
+        let old = r#"{"agents":[],"tasks":[],"plan_present":false,"recent_edits":[],"gate_approved":false}"#;
+        assert_eq!(
+            serde_json::from_str::<Snapshot>(old).unwrap().gate,
+            GateState::Hidden
+        );
+    }
+
+    #[test]
+    fn event_json_roundtrip() {
+        let e = Event::Gate { approved: true };
+        let j = serde_json::to_string(&e).unwrap();
+        assert_eq!(j, r#"{"kind":"gate","data":{"approved":true}}"#);
+        assert_eq!(serde_json::from_str::<Event>(&j).unwrap(), e);
+
+        let e = Event::Agent(agent("a", AgentStatus::Active));
+        let j = serde_json::to_string(&e).unwrap();
+        assert!(j.contains(r#""kind":"agent""#));
+        assert_eq!(serde_json::from_str::<Event>(&j).unwrap(), e);
+
+        let e = Event::PlanPresent(true);
+        let j = serde_json::to_string(&e).unwrap();
+        assert_eq!(serde_json::from_str::<Event>(&j).unwrap(), e);
+    }
+
+    #[test]
+    fn a_lane_event_replaces_the_lane_and_an_old_snapshot_has_none() {
+        use crate::lane::{LaneSlice, LaneState, LaneTask};
+        let lane = vec![LaneSlice {
+            name: "S1".into(),
+            tasks: vec![LaneTask {
+                name: "Alpha".into(),
+                id: "T1".into(),
+                state: LaneState::Done,
+                state_text: "done".into(),
+            }],
+        }];
+        let mut s = Snapshot::default();
+        s.apply(&Event::Lane(lane.clone()));
+        assert_eq!(s.lane, lane);
+        s.apply(&Event::Lane(vec![]));
+        assert!(s.lane.is_empty());
+        let old = r#"{"agents":[],"tasks":[],"plan_present":false,"recent_edits":[],"gate_approved":false}"#;
+        assert!(serde_json::from_str::<Snapshot>(old)
+            .unwrap()
+            .lane
+            .is_empty());
+    }
+
+    #[test]
+    fn wire_kind_of_every_variant() {
+        let cases = [
+            (Event::Agent(agent("a", AgentStatus::Idle)), "agent"),
+            (Event::Edit(edit("e")), "edit"),
+            (Event::Tasks(vec![]), "tasks"),
+            (Event::PlanPresent(false), "plan"),
+            (Event::Gate { approved: false }, "gate"),
+            (Event::GateState(GateState::PlanChanged), "gate_state"),
+            (
+                Event::Activity {
+                    agent: "developer".into(),
+                    ts_ms: 5,
+                },
+                "activity",
+            ),
+            (Event::Tick { now_ms: 9 }, "tick"),
+            (Event::Lane(vec![]), "lane"),
+            (
+                Event::Tool {
+                    agent: "developer".into(),
+                    name: "Edit".into(),
+                },
+                "tool",
+            ),
+        ];
+        for (ev, kind) in cases {
+            let j = serde_json::to_value(&ev).unwrap();
+            assert_eq!(j["kind"], kind);
+            assert_eq!(serde_json::from_value::<Event>(j).unwrap(), ev);
+        }
+    }
+
+    #[test]
+    fn a_snapshot_and_its_entries_refuse_unknown_fields() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Agent(agent("a", AgentStatus::Idle)));
+        s.apply(&Event::Activity {
+            agent: "dev".into(),
+            ts_ms: 1,
+        });
+        s.apply(&Event::Edit(edit("e")));
+        let good = serde_json::to_value(&s).unwrap();
+        assert_eq!(serde_json::from_value::<Snapshot>(good.clone()).unwrap(), s);
+        assert_eq!(good["recent_edits"][0]["source"], "Transcript");
+        for at in ["", "/agents/0", "/activity/0", "/recent_edits/0"] {
+            let mut bad = good.clone();
+            bad.pointer_mut(at).unwrap()["extra"] = 1.into();
+            assert!(serde_json::from_value::<Snapshot>(bad).is_err(), "{at}");
+        }
+    }
+
+    #[test]
+    fn cap_reached_and_oldest_dropped_with_many_distinct_edits() {
+        let mut s = Snapshot::default();
+        for i in 0..(MAX_EDITS * 3) {
+            s.apply(&Event::Edit(edit(&format!("d{i}"))));
+        }
+        assert_eq!(s.recent_edits.len(), MAX_EDITS);
+    }
+
+    fn seen(agent: &str, ts_ms: u64) -> Event {
+        Event::Activity {
+            agent: agent.into(),
+            ts_ms,
+        }
+    }
+
+    #[test]
+    fn activity_then_tick_lifecycle_and_roles() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Tick { now_ms: 1_000 });
+        s.apply(&seen("developer", 1_000));
+        s.apply(&seen("code-reviewer", 1_000));
+        assert_eq!(s.activity[0].state, Activity::Working);
+        assert_eq!(s.activity[1].state, Activity::Reviewing);
+        s.apply(&Event::Tick {
+            now_ms: 1_000 + DEFAULT_ACTIVE_WINDOW_MS + 1,
+        });
+        assert!(s.activity.iter().all(|a| a.state == Activity::Asleep));
+        let now = 1_000 + DEFAULT_ACTIVE_WINDOW_MS + 1;
+        // A record leading the clock by the skew is live; beyond it, not.
+        s.apply(&seen("developer", now + MAX_SKEW_MS));
+        assert_eq!(s.activity[0].state, Activity::Working);
+        s.apply(&seen("code-reviewer", now + MAX_SKEW_MS + 1));
+        assert_eq!(s.activity[1].state, Activity::Asleep);
+        // A tick that reaches a far-future record does not wake it.
+        s.apply(&Event::Tick {
+            now_ms: now + 500_000,
+        });
+        assert_eq!(s.activity[1].state, Activity::Asleep);
+    }
+
+    #[test]
+    fn replayed_history_before_any_tick_is_asleep() {
+        let mut s = Snapshot::default();
+        s.apply(&seen("developer", 10));
+        assert_eq!(s.activity[0].state, Activity::Asleep);
+    }
+
+    #[test]
+    fn agent_events_upsert_by_name() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Agent(agent("a", AgentStatus::Active)));
+        let mut again = agent("b", AgentStatus::Idle);
+        again.name = "name-a".into();
+        s.apply(&Event::Agent(again));
+        assert_eq!(s.agents.len(), 1);
+        assert_eq!(s.agents[0].id, "b");
+    }
+
+    #[test]
+    fn a_done_from_an_older_spawn_does_not_replace_the_active_one() {
+        let spawn = |id: &str, status| {
+            let mut a = agent(id, status);
+            a.name = "developer".into();
+            Event::Agent(a)
+        };
+        let mut s = Snapshot::default();
+        s.apply(&spawn("old", AgentStatus::Active));
+        s.apply(&spawn("new", AgentStatus::Active));
+        s.apply(&spawn("old", AgentStatus::Done));
+        assert_eq!(
+            (s.agents[0].id.as_str(), s.agents[0].status),
+            ("new", AgentStatus::Active)
+        );
+        s.apply(&spawn("new", AgentStatus::Done));
+        assert_eq!(s.agents[0].status, AgentStatus::Done);
+    }
+
+    #[test]
+    fn at_the_cap_the_longest_idle_sleeper_makes_room_not_the_first_inserted() {
+        let mut s = Snapshot::default();
+        for i in 0..MAX_AGENTS {
+            let ts = if i == 7 { 1 } else { 100 + i as u64 };
+            s.apply(&seen(&format!("n{i}"), ts));
+        }
+        s.apply(&seen("new", 500));
+        assert!(s.activity.iter().all(|a| a.name != "n7"));
+        assert!(s.activity.iter().any(|a| a.name == "n0"));
+        assert_eq!(s.activity.len(), MAX_AGENTS);
+    }
+
+    #[test]
+    fn agent_cap_evicts_oldest_done_else_drops_newcomer() {
+        let mut s = Snapshot::default();
+        for i in 0..MAX_AGENTS {
+            let st = if i == 3 || i == 5 {
+                AgentStatus::Done
+            } else {
+                AgentStatus::Active
+            };
+            s.apply(&Event::Agent(agent(&i.to_string(), st)));
+        }
+        s.apply(&Event::Agent(agent("new", AgentStatus::Active)));
+        assert_eq!(s.agents.len(), MAX_AGENTS);
+        assert!(s.agents.iter().all(|a| a.id != "3"));
+        assert!(s.agents.iter().any(|a| a.id == "5" && a.id != "new"));
+        assert_eq!(s.agents.last().unwrap().id, "new");
+        s.apply(&Event::Agent(agent("5", AgentStatus::Active)));
+        s.apply(&Event::Agent(agent("x", AgentStatus::Active)));
+        assert_eq!(s.agents.len(), MAX_AGENTS);
+        assert!(s.agents.iter().all(|a| a.id != "x"));
+    }
+
+    #[test]
+    fn activity_cap_holds_for_unbounded_names() {
+        let mut s = Snapshot::default();
+        for i in 0..(MAX_AGENTS * 3) {
+            s.apply(&seen(&format!("n{i}"), 1));
+        }
+        assert_eq!(s.activity.len(), MAX_AGENTS);
+    }
+
+    mod props {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn name() -> impl Strategy<Value = String> {
+            prop_oneof![
+                (0u8..6).prop_map(|n| format!("n{n}")),
+                Just("code-reviewer".to_string()),
+                Just("security-reviewer".to_string()),
+            ]
+        }
+
+        // Wide name pool so sequences pass the agent cap.
+        fn wide_name() -> impl Strategy<Value = String> {
+            (0u8..120).prop_map(|n| format!("w{n}"))
+        }
+
+        fn arb_activity_event() -> impl Strategy<Value = Event> {
+            prop_oneof![
+                (prop_oneof![name(), wide_name()], 0u64..200_000)
+                    .prop_map(|(agent, ts_ms)| Event::Activity { agent, ts_ms }),
+                (0u64..200_000).prop_map(|now_ms| Event::Tick { now_ms }),
+            ]
+        }
+
+        // Small id pools force collisions so upsert and de-dup paths run.
+        fn id() -> impl Strategy<Value = String> {
+            (0u8..8).prop_map(|n| format!("i{n}"))
+        }
+
+        fn arb_agent() -> impl Strategy<Value = AgentState> {
+            (
+                id(),
+                prop_oneof![name(), wide_name()],
+                proptest::option::of(id()),
+                prop_oneof![
+                    Just(AgentStatus::Active),
+                    Just(AgentStatus::Idle),
+                    Just(AgentStatus::Done)
+                ],
+                proptest::option::of("[a-z]{0,6}"),
+            )
+                .prop_map(|(id, name, parent, status, last_tool)| AgentState {
+                    id,
+                    name,
+                    parent,
+                    status,
+                    last_tool,
+                })
+        }
+
+        fn arb_task() -> impl Strategy<Value = TaskRow> {
+            (
+                id(),
+                prop_oneof![
+                    Just(TaskState::Building),
+                    Just(TaskState::Built),
+                    Just(TaskState::Reviewing),
+                    Just(TaskState::Reviewed),
+                    Just(TaskState::Done)
+                ],
+                any::<u8>(),
+                any::<bool>(),
+            )
+                .prop_map(|(id, state, turn, owner_accepted)| TaskRow {
+                    id,
+                    state,
+                    turn,
+                    owner_accepted,
+                })
+        }
+
+        fn arb_source() -> impl Strategy<Value = EditSource> {
+            prop_oneof![Just(EditSource::Transcript), Just(EditSource::Hook)]
+        }
+
+        fn arb_edit() -> impl Strategy<Value = Edit> {
+            // Wide id pool so sequences exceed the cap as well as collide.
+            (
+                0u16..400,
+                "\\PC{0,8}",
+                proptest::option::of(id()),
+                "\\PC{0,8}",
+                "\\PC{0,8}",
+                any::<u64>(),
+                arb_source(),
+            )
+                .prop_map(|(n, path, agent, old, new, ts_ms, source)| Edit {
+                    source,
+                    id: format!("e{n}"),
+                    path,
+                    agent,
+                    old: old.into(),
+                    new: new.into(),
+                    ts_ms,
+                })
+        }
+
+        // Edits are weighted so sequences reach the cap, not just collide.
+        fn arb_event() -> impl Strategy<Value = Event> {
+            prop_oneof![
+                4 => arb_edit().prop_map(Event::Edit),
+                1 => arb_any_event(),
+            ]
+        }
+
+        fn arb_any_event() -> impl Strategy<Value = Event> {
+            prop_oneof![
+                arb_agent().prop_map(Event::Agent),
+                proptest::collection::vec(arb_task(), 0..4).prop_map(Event::Tasks),
+                any::<bool>().prop_map(Event::PlanPresent),
+                arb_edit().prop_map(Event::Edit),
+                any::<bool>().prop_map(|approved| Event::Gate { approved }),
+                arb_activity_event(),
+                arb_gate_state().prop_map(Event::GateState),
+                (name(), "[A-Za-z]{1,8}").prop_map(|(agent, name)| Event::Tool { agent, name }),
+                arb_lane().prop_map(Event::Lane),
+            ]
+        }
+
+        fn arb_gate_state() -> impl Strategy<Value = GateState> {
+            use crate::gate::ApprovalDate;
+            let date = ApprovalDate::new(2, 12, 2026).unwrap();
+            prop_oneof![
+                Just(GateState::Hidden),
+                Just(GateState::ReviewAndApprove),
+                Just(GateState::Approved { date }),
+                Just(GateState::PlanChanged),
+                Just(GateState::Unreadable),
+            ]
+        }
+
+        fn arb_lane() -> impl Strategy<Value = Vec<LaneSlice>> {
+            let slice = "[A-Z][0-9]".prop_map(|name| LaneSlice {
+                name,
+                tasks: vec![],
+            });
+            proptest::collection::vec(slice, 0..3)
+        }
+
+        /// Exhaustive on purpose: a new variant does not compile until its
+        /// wire kind is pinned here.
+        fn pinned_kind(e: &Event) -> &'static str {
+            match e {
+                Event::Agent(_) => "agent",
+                Event::Tasks(_) => "tasks",
+                Event::PlanPresent(_) => "plan",
+                Event::Edit(_) => "edit",
+                Event::Gate { .. } => "gate",
+                Event::GateState(_) => "gate_state",
+                Event::Activity { .. } => "activity",
+                Event::Tool { .. } => "tool",
+                Event::Tick { .. } => "tick",
+                Event::Lane(_) => "lane",
+            }
+        }
+
+        fn arb_snapshot() -> impl Strategy<Value = Snapshot> {
+            proptest::collection::vec(arb_event(), 0..300).prop_map(|evs| {
+                let mut s = Snapshot::default();
+                for e in &evs {
+                    s.apply(e);
+                }
+                s
+            })
+        }
+
+        proptest! {
+            #[test]
+            fn an_edit_never_hides_one_from_another_source(
+                base in arb_snapshot(), a in arb_edit(), b in arb_edit(),
+            ) {
+                let a = Edit { source: EditSource::Transcript, ..a };
+                let b = Edit { source: EditSource::Hook, id: a.id.clone(), ..b };
+                for (first, second) in [(&a, &b), (&b, &a)] {
+                    let mut s = base.clone();
+                    s.recent_edits.retain(|e| e.id != a.id);
+                    s.apply(&Event::Edit(first.clone()));
+                    s.apply(&Event::Edit(second.clone()));
+                    let held: Vec<_> = s.recent_edits.iter().filter(|e| e.id == a.id).collect();
+                    prop_assert_eq!(held, vec![first, second]);
+                }
+            }
+
+            #[test]
+            fn every_event_has_its_pinned_kind_and_round_trips(e in arb_any_event()) {
+                let j = serde_json::to_value(&e).unwrap();
+                prop_assert_eq!(&j["kind"], pinned_kind(&e));
+                prop_assert_eq!(serde_json::from_value::<Event>(j).unwrap(), e);
+            }
+
+            // Lane and gate-date internals belong to their own modules.
+            #[test]
+            fn an_unknown_field_is_refused(e in arb_any_event(), key in "x_[a-z]{1,8}") {
+                let j = serde_json::to_value(&e).unwrap();
+                let mut top = j.clone();
+                top[key.as_str()] = true.into();
+                prop_assert!(serde_json::from_value::<Event>(top).is_err());
+                let mut inner = j.clone();
+                let data = match &mut inner["data"] {
+                    serde_json::Value::Array(a) if !matches!(e, Event::Lane(_)) => a.first_mut(),
+                    d => Some(d),
+                };
+                if let Some(o) = data.and_then(|d| d.as_object_mut()) {
+                    o.insert(key.clone(), true.into());
+                    prop_assert!(serde_json::from_value::<Event>(inner).is_err(), "{:?}", e);
+                }
+            }
+
+            #[test]
+            fn a_done_with_another_id_never_replaces_an_active_entry(
+                base in arb_snapshot(), mut done in arb_agent(), pick in any::<prop::sample::Index>(),
+            ) {
+                let mut s = base;
+                let mut active = done.clone();
+                active.status = AgentStatus::Active;
+                // One free slot, so there is always an Active entry to attack.
+                s.agents.truncate(MAX_AGENTS - 1);
+                s.apply(&Event::Agent(active));
+                let held: Vec<_> = s
+                    .agents
+                    .iter()
+                    .filter(|a| a.status == AgentStatus::Active)
+                    .cloned()
+                    .collect();
+                let target = pick.get(&held);
+                done.name = target.name.clone();
+                done.id = format!("{}-older", target.id);
+                done.status = AgentStatus::Done;
+                let before = s.agents.clone();
+                s.apply(&Event::Agent(done));
+                prop_assert_eq!(s.agents, before);
+            }
+
+            #[test]
+            fn the_evicted_entry_is_the_longest_idle_sleeper(
+                entries in proptest::collection::vec((any::<bool>(), 0u64..50), MAX_AGENTS),
+                ts in 0u64..50,
+            ) {
+                let activity = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (asleep, last))| AgentActivity {
+                        state: if *asleep { Activity::Asleep } else { Activity::Working },
+                        last_ms: Some(*last),
+                        ..AgentActivity::new(&format!("n{i}"))
+                    })
+                    .collect::<Vec<_>>();
+                let mut s = Snapshot { activity, ..Snapshot::default() };
+                let before = s.activity.clone();
+                s.apply(&seen("new", ts));
+                let gone: Vec<_> = before
+                    .iter()
+                    .filter(|b| s.activity.iter().all(|a| a.name != b.name))
+                    .collect();
+                let idlest = before
+                    .iter()
+                    .filter(|b| b.state == Activity::Asleep)
+                    .filter_map(|b| b.last_ms)
+                    .min();
+                match idlest {
+                    None => prop_assert_eq!(s.activity, before),
+                    Some(min) => {
+                        prop_assert_eq!(gone.len(), 1);
+                        prop_assert_eq!(gone[0].state, Activity::Asleep);
+                        prop_assert_eq!(gone[0].last_ms, Some(min));
+                    }
+                }
+            }
+
+            #[test]
+            fn apply_is_idempotent(base in arb_snapshot(), e in arb_event()) {
+                let mut once = base.clone();
+                once.apply(&e);
+                let mut twice = once.clone();
+                twice.apply(&e);
+                prop_assert_eq!(once, twice);
+            }
+
+            #[test]
+            fn awake_implies_activity_within_window_and_one_entry_per_name(
+                evs in proptest::collection::vec(arb_event(), 0..300),
+            ) {
+                let mut s = Snapshot::default();
+                for e in &evs {
+                    s.apply(e);
+                    for a in &s.activity {
+                        if a.state != Activity::Asleep {
+                            let (l, n) = (a.last_ms.unwrap(), s.now_ms.unwrap());
+                            prop_assert!(
+                                l.saturating_sub(n) <= MAX_SKEW_MS
+                                    && n.saturating_sub(l) <= s.active_window_ms
+                            );
+                            prop_assert_eq!(
+                                a.state == Activity::Reviewing,
+                                crate::activity::is_reviewer(&a.name)
+                            );
+                        }
+                    }
+                    let mut an: Vec<_> = s.activity.iter().map(|a| &a.name).collect();
+                    let mut gn: Vec<_> = s.agents.iter().map(|a| &a.name).collect();
+                    an.sort();
+                    gn.sort();
+                    let (al, gl) = (an.len(), gn.len());
+                    an.dedup();
+                    gn.dedup();
+                    prop_assert!(an.len() == al && gn.len() == gl);
+                    prop_assert!(al <= MAX_AGENTS && gl <= MAX_AGENTS);
+                }
+            }
+
+            #[test]
+            fn tick_never_wakes_any_agent(base in arb_snapshot(), now in 0u64..400_000) {
+                let mut s = base.clone();
+                s.apply(&Event::Tick { now_ms: now });
+                for (before, after) in base.activity.iter().zip(&s.activity) {
+                    if before.state == Activity::Asleep {
+                        prop_assert_eq!(after.state, Activity::Asleep);
+                    }
+                }
+            }
+
+            #[test]
+            fn recent_edits_never_exceed_cap(evs in proptest::collection::vec(arb_event(), 0..400)) {
+                let mut s = Snapshot::default();
+                for e in &evs {
+                    s.apply(e);
+                    prop_assert!(s.recent_edits.len() <= MAX_EDITS);
+                }
+            }
+
+            #[test]
+            fn event_json_roundtrips_with_adjacent_tagging(e in arb_event()) {
+                let j = serde_json::to_value(&e).unwrap();
+                let obj = j.as_object().unwrap();
+                prop_assert!(obj.contains_key("kind") && obj.contains_key("data"));
+                prop_assert_eq!(obj.len(), 2);
+                let back: Event = serde_json::from_value(j).unwrap();
+                prop_assert_eq!(back, e);
+            }
+
+            // Debug output must not depend on either body at all.
+            #[test]
+            fn debug_of_an_edit_shows_neither_body(e in arb_edit()) {
+                let bare = Edit { old: Default::default(), new: Default::default(), ..e.clone() };
+                prop_assert_eq!(format!("{e:?}"), format!("{bare:?}"));
+                let (mut with, mut without) = (Snapshot::default(), Snapshot::default());
+                with.apply(&Event::Edit(e.clone()));
+                without.apply(&Event::Edit(bare.clone()));
+                prop_assert_eq!(format!("{with:#?}"), format!("{without:#?}"));
+                prop_assert_eq!(
+                    format!("{:#?}", Event::Edit(e)),
+                    format!("{:#?}", Event::Edit(bare))
+                );
+            }
+
+            #[test]
+            fn snapshot_json_roundtrips(s in arb_snapshot()) {
+                let j = serde_json::to_string(&s).unwrap();
+                prop_assert_eq!(serde_json::from_str::<Snapshot>(&j).unwrap(), s);
+            }
+        }
+    }
+}

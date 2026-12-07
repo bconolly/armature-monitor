@@ -1,0 +1,25 @@
+# Basic evals
+
+Record pass or fail for each slice. Add a row when a learning is approved by the owner.
+
+| Eval | Check | Source |
+|---|---|---|
+| STRIDE | The plan contains a STRIDE table, and every row has a mitigation, a test or an accepted risk. | Beyond Vibe Coding v1.1, chapter 11 |
+
+## Reviewer misses
+
+Add a row when a defect is found after both reviewers passed. A second row for the same kind of miss is a proposed rule for the owner, never added without approval.
+
+| Date | Task | What slipped | Caught by | Gate that should have caught it | Times seen |
+|---|---|---|---|---|---|
+| 03/12/2026 | T32 | No bench or shelf is drawn, so sleeping crabs float although AC-2 asks for them resting on the bench | judge | code-reviewer | 1 |
+| 03/12/2026 | T35 | No test that the typing-in animation stops under reduced motion, which AC-29 asks to be checked by test | judge | code-reviewer | 1 |
+| 03/12/2026 | T34 | A reviewing crab with no tool use shows no role line, which AC-3 asks for | judge | code-reviewer | 1 |
+
+## Results
+
+| Date | Project | Slice | Eval | Result | Notes |
+|---|---|---|---|---|---|
+| 03/12/2026 | armature-monitor | S4 | Acceptance criteria | fail | SCORE: 3 of 7 met |
+| 03/12/2026 | armature-monitor | S4 | Acceptance criteria | fail | SCORE: 6 of 7 met |
+| 03/12/2026 | armature-monitor | S4 | Acceptance criteria | pass | SCORE: 7 of 7 met |

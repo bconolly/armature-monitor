@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d643de43aa29e353b02a33c436ed592f482cfd18c5b31a1b6fe9bb478542482b # shrinks to ops = [(0, [], 0, false)]
+cc b217f4ce7c3ca7a7ee9aad905b22cfb4ab594c90a0400919ba94353859b20f6a # shrinks to (name, ok) = (".plan.md.1.0.tmp", true), junk = ""
+cc d1dfc245fa9e926ff95f106ead85ef1d2a3a636aee61cc3248171acdceef5861 # shrinks to entries = {(".plan.md.1.0.tmp", true): File}
+cc b07256b2ac56a34166bf262431bc4f5a49c39bb1b30d2809068896b7afac5dd2 # shrinks to (name, ok) = (".plan.md.1.1.tmp", false), junk = ""
+cc 172930dc421ec2c5771c065adc0918b7efb36aee5453905ba045e77e95a743ae # shrinks to made = [((".plan.md.1.1.tmp", false), File)]

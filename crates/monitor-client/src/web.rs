@@ -1,0 +1,457 @@
+//! Browser glue: the real DOM and the real WebSocket behind the pure logic.
+
+use crate::editor::{self, EditorUi, Form};
+use crate::gate::{
+    approve_body, parse_approve_reply, parse_dialog_reply, Gate, Input, Modal, Request, APPROVE_ID,
+    BUTTON_ID, CANCEL_ID, DIALOG_ID, GATE_ID,
+};
+use crate::gpu::{self, device::WgpuRenderer, Stage, Unavailable};
+use crate::net::{protocols, Session};
+use crate::{render, Dom};
+use monitor_core::editor::is_doc;
+use std::cell::RefCell;
+use std::rc::Rc;
+use wasm_bindgen::prelude::*;
+use web_sys::{
+    Document, Element, Event, HtmlButtonElement, HtmlDialogElement, HtmlElement,
+    HtmlTextAreaElement, MessageEvent, WebSocket, XmlHttpRequest,
+};
+
+struct WebDom {
+    doc: Document,
+}
+
+impl Dom for WebDom {
+    type Node = Element;
+
+    fn by_id(&self, id: &str) -> Option<Element> {
+        self.doc.get_element_by_id(id)
+    }
+
+    fn create(&self, tag: &str) -> Element {
+        // Tag names are fixed strings in this crate, so this cannot fail.
+        self.doc.create_element(tag).expect("valid tag name")
+    }
+
+    fn set_text(&self, node: &Element, text: &str) {
+        node.set_text_content(Some(text));
+    }
+
+    fn set_attr(&self, node: &Element, name: &str, value: &str) {
+        let _ = node.set_attribute(name, value);
+    }
+
+    fn append(&self, parent: &Element, child: Element) {
+        let _ = parent.append_child(&child);
+    }
+
+    fn clear(&self, node: &Element) {
+        node.set_text_content(None);
+    }
+}
+
+impl Modal for WebDom {
+    fn show_modal(&self, node: &Element) {
+        if let Some(d) = node.dyn_ref::<HtmlDialogElement>() {
+            // Throws if the dialog is already open; nothing to do then.
+            let _ = d.show_modal();
+        }
+    }
+
+    fn close_modal(&self, node: &Element) {
+        if let Some(d) = node.dyn_ref::<HtmlDialogElement>() {
+            d.close();
+        }
+    }
+
+    fn focus(&self, node: &Element) {
+        if let Some(h) = node.dyn_ref::<HtmlElement>() {
+            let _ = h.focus();
+        }
+    }
+
+    fn set_disabled(&self, node: &Element, disabled: bool) {
+        if let Some(b) = node.dyn_ref::<HtmlButtonElement>() {
+            b.set_disabled(disabled);
+        }
+    }
+}
+
+impl Form for WebDom {
+    fn set_value(&self, node: &Element, value: &str) {
+        if let Some(t) = node.dyn_ref::<HtmlTextAreaElement>() {
+            t.set_value(value);
+        }
+    }
+
+    fn set_enabled(&self, node: &Element, enabled: bool) {
+        if let Some(b) = node.dyn_ref::<HtmlButtonElement>() {
+            b.set_disabled(!enabled);
+        } else if let Some(t) = node.dyn_ref::<HtmlTextAreaElement>() {
+            t.set_disabled(!enabled);
+        }
+    }
+}
+
+/// The page's gate: its state machine, and what it needs to talk to the server.
+struct GatePage {
+    dom: Rc<WebDom>,
+    gate: RefCell<Gate>,
+    token: String,
+}
+
+/// Feed one input to the gate and make the request it asks for. A nested call (the dialog's
+/// own `close` event arriving while it is being closed) finds the gate busy and is dropped:
+/// it would only report a close the gate already knows about.
+fn dispatch(page: &Rc<GatePage>, input: Input) {
+    let request = match page.gate.try_borrow_mut() {
+        Ok(mut g) => g.handle(&*page.dom, input),
+        Err(_) => return,
+    };
+    match request {
+        Some(Request::Dialog) => post(page, "/api/gate/dialog", "{}".to_string(), |s, b| {
+            Input::Loaded(parse_dialog_reply(s, b))
+        }),
+        Some(Request::Approve { nonce, hash }) => {
+            post(
+                page,
+                "/api/gate/approve",
+                approve_body(&nonce, &hash),
+                |s, b| Input::Approved(parse_approve_reply(s, b)),
+            );
+        }
+        None => {}
+    }
+}
+
+/// A same-origin JSON POST with the page token. A network failure is reported as status 0, which
+/// the reply parsers treat as a refusal.
+fn post(page: &Rc<GatePage>, path: &str, body: String, done: fn(u16, &str) -> Input) {
+    let page = page.clone();
+    let token = page.token.clone();
+    call(&token, "POST", path, Some(body), move |s, b| {
+        dispatch(&page, done(s, b))
+    });
+}
+
+/// One same-origin request with the page token; `done` gets the status (0 on a network
+/// failure) and the body text exactly once.
+fn call(
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<String>,
+    done: impl Fn(u16, &str) + 'static,
+) {
+    let done = Rc::new(done);
+    let Ok(xhr) = XmlHttpRequest::new() else {
+        done(0, "");
+        return;
+    };
+    let mut sent = xhr
+        .open_with_async(method, path, true)
+        .and_then(|()| xhr.set_request_header("x-monitor-token", token));
+    if body.is_some() {
+        sent = sent.and_then(|()| xhr.set_request_header("content-type", "application/json"));
+    }
+    if sent
+        .and_then(|()| xhr.send_with_opt_str(body.as_deref()))
+        .is_err()
+    {
+        done(0, "");
+        return;
+    }
+    let finish = {
+        let (done, xhr) = (done.clone(), xhr.clone());
+        Closure::<dyn FnMut()>::new(move || {
+            let status = xhr.status().unwrap_or(0);
+            let text = xhr.response_text().ok().flatten().unwrap_or_default();
+            done(status, &text);
+        })
+    };
+    xhr.set_onload(Some(finish.as_ref().unchecked_ref()));
+    let failed = Closure::<dyn FnMut()>::new(move || done(0, ""));
+    xhr.set_onerror(Some(failed.as_ref().unchecked_ref()));
+    // One pair per request; the browser drops the request object when it is done.
+    finish.forget();
+    failed.forget();
+}
+
+fn listen(dom: &WebDom, id: &str, event: &str, mut f: impl FnMut(&Event) + 'static) {
+    let Some(el) = dom.by_id(id) else { return };
+    let cb = Closure::<dyn FnMut(Event)>::new(move |e: Event| f(&e));
+    let _ = el.add_event_listener_with_callback(event, cb.as_ref().unchecked_ref());
+    cb.forget();
+}
+
+/// Only a click the browser made from a real user action counts; a script's `click()` or
+/// `dispatchEvent` has `isTrusted` false.
+fn wire_gate(page: &Rc<GatePage>) {
+    let dom = &page.dom;
+    let p = page.clone();
+    listen(dom, GATE_ID, "click", move |e| {
+        let on_button = e
+            .target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+            .is_some_and(|el| el.id() == BUTTON_ID);
+        if on_button {
+            dispatch(
+                &p,
+                Input::GateClick {
+                    trusted: e.is_trusted(),
+                },
+            );
+        }
+    });
+    let p = page.clone();
+    listen(dom, APPROVE_ID, "click", move |e| {
+        dispatch(
+            &p,
+            Input::ApproveClick {
+                trusted: e.is_trusted(),
+            },
+        );
+    });
+    let p = page.clone();
+    listen(dom, CANCEL_ID, "click", move |_| {
+        dispatch(&p, Input::Dismissed)
+    });
+    // Esc, and every other way the browser closes the dialog.
+    let p = page.clone();
+    listen(dom, DIALOG_ID, "close", move |_| {
+        dispatch(&p, Input::Dismissed)
+    });
+}
+
+/// The page's editor: its state machine, and what it needs to talk to the server.
+struct EditorPage {
+    dom: Rc<WebDom>,
+    ui: RefCell<EditorUi>,
+    token: String,
+}
+
+fn edispatch(page: &Rc<EditorPage>, event: editor::Event) {
+    let request = match page.ui.try_borrow_mut() {
+        Ok(mut ui) => ui.handle(&*page.dom, event),
+        Err(_) => return,
+    };
+    let p = page.clone();
+    match request {
+        Some(editor::Request::List) => call(&page.token, "GET", "/api/docs", None, move |s, b| {
+            edispatch(&p, editor::Event::Listed(editor::parse_list_reply(s, b)))
+        }),
+        Some(editor::Request::Read(name)) if is_doc(&name) => {
+            let path = format!("/api/docs/{name}");
+            call(&page.token, "GET", &path, None, move |s, b| {
+                edispatch(&p, editor::Event::Loaded(editor::parse_read_reply(s, b)))
+            });
+        }
+        Some(editor::Request::Put {
+            name,
+            content,
+            base_hash,
+        }) if is_doc(&name) => {
+            let path = format!("/api/docs/{name}");
+            let body = editor::put_body(&content, &base_hash);
+            call(&page.token, "PUT", &path, Some(body), move |s, b| {
+                edispatch(&p, editor::Event::Saved(editor::parse_put_reply(s, b)))
+            });
+        }
+        _ => {}
+    }
+}
+
+fn wire_editor(page: &Rc<EditorPage>) {
+    let dom = &page.dom;
+    let p = page.clone();
+    listen(dom, editor::DOCS_ID, "click", move |e| {
+        let name = e
+            .target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+            .and_then(|el| el.get_attribute(editor::DOC_ATTR));
+        if let Some(name) = name {
+            edispatch(&p, editor::Event::Open(name));
+        }
+    });
+    let p = page.clone();
+    listen(dom, editor::TEXT_ID, "input", move |e| {
+        let text = e
+            .target()
+            .and_then(|t| t.dyn_into::<HtmlTextAreaElement>().ok())
+            .map(|t| t.value());
+        if let Some(text) = text {
+            edispatch(&p, editor::Event::Edit(text));
+        }
+    });
+    for (id, event) in [
+        (editor::REVIEW_ID, editor::Event::Review),
+        (editor::SAVE_ID, editor::Event::Save),
+        (editor::RELOAD_ID, editor::Event::Reload),
+    ] {
+        let p = page.clone();
+        listen(dom, id, "click", move |e| {
+            // Only a click from a real user action saves; a script's `click()` does not.
+            if event != editor::Event::Save || e.is_trusted() {
+                edispatch(&p, event.clone());
+            }
+        });
+    }
+}
+
+fn status(dom: &WebDom, text: &str) {
+    if let Some(el) = dom.by_id("status") {
+        dom.set_text(&el, text);
+    }
+}
+
+fn token(doc: &Document) -> String {
+    doc.query_selector("meta[name=monitor-token]")
+        .ok()
+        .flatten()
+        .and_then(|m| m.get_attribute("content"))
+        .unwrap_or_default()
+}
+
+#[wasm_bindgen(start)]
+pub fn start() {
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    let dom = Rc::new(WebDom { doc });
+    let stage = Rc::new(RefCell::new(Stage::<WgpuRenderer>::default()));
+    start_scene(&dom, &stage);
+    if connect(&dom, &stage).is_err() {
+        status(&dom, "Could not open the connection.");
+    }
+}
+
+/// Makes the canvas only when the browser has WebGPU; otherwise the page shows the banner and no
+/// canvas exists. Runs in the background: the roster and the rest work either way.
+fn start_scene(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) {
+    let Some(host) = dom.by_id("stage") else {
+        return;
+    };
+    if !gpu::device::navigator_gpu_present() {
+        gpu::show_unavailable(&**dom, &host, Unavailable::NoWebGpu);
+        return;
+    }
+    let canvas = dom
+        .create("canvas")
+        .dyn_into::<web_sys::HtmlCanvasElement>()
+        .ok();
+    let Some(canvas) = canvas else {
+        gpu::show_unavailable(&**dom, &host, Unavailable::NoDevice);
+        return;
+    };
+    canvas.set_width(gpu::CANVAS_W);
+    canvas.set_height(gpu::CANVAS_H);
+    let (dom, stage) = (dom.clone(), stage.clone());
+    wasm_bindgen_futures::spawn_local(async move {
+        match WgpuRenderer::init(canvas.clone()).await {
+            Ok(renderer) => {
+                dom.set_attr(&canvas, "aria-hidden", "true");
+                dom.append(&host, canvas.into());
+                stage.borrow_mut().attach(renderer);
+                gpu::device::kick(&stage);
+            }
+            Err(why) => gpu::show_unavailable(&*dom, &host, why),
+        }
+    });
+}
+
+fn connect(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) -> Result<(), JsValue> {
+    let token = token(&dom.doc);
+    if token.is_empty() {
+        status(
+            dom,
+            "No token. Open the launch URL printed by armature-monitor.",
+        );
+        return Ok(());
+    }
+    let location = web_sys::window().ok_or("no window")?.location();
+    let scheme = if location.protocol()? == "https:" {
+        "wss"
+    } else {
+        "ws"
+    };
+    let url = format!("{scheme}://{}/ws", location.host()?);
+    let offered = js_sys::Array::new();
+    for p in protocols(&token) {
+        offered.push(&JsValue::from_str(&p));
+    }
+    let ws = WebSocket::new_with_str_sequence(&url, &offered)?;
+    status(dom, "Connecting...");
+
+    let gate_page = Rc::new(GatePage {
+        dom: dom.clone(),
+        gate: RefCell::new(Gate::default()),
+        token: token.clone(),
+    });
+    wire_gate(&gate_page);
+    let editor_page = Rc::new(EditorPage {
+        dom: dom.clone(),
+        ui: RefCell::new(EditorUi::default()),
+        token: token.clone(),
+    });
+    wire_editor(&editor_page);
+    // The editor first asks for the list once the gate says plan.md exists (the gate is Hidden
+    // without it, and without `docs/plan/` the server answers 404, which the browser reports as
+    // an error). It looks again on a change to the gate and never replaces text the owner typed.
+    let last = std::cell::Cell::new(None);
+    let session = Rc::new(RefCell::new(Session::default()));
+    let code_panel = crate::code::CodePanel::default();
+    let announcer = RefCell::new(monitor_core::announce::Announcer::default());
+    let on_open = {
+        let dom = dom.clone();
+        Closure::<dyn FnMut()>::new(move || status(&dom, "Connected."))
+    };
+    ws.set_onopen(Some(on_open.as_ref().unchecked_ref()));
+    let on_message = {
+        let dom = dom.clone();
+        let stage = stage.clone();
+        Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
+            let Some(text) = ev.data().as_string() else {
+                return;
+            };
+            let mut s = session.borrow_mut();
+            match s.apply_text(&text) {
+                Ok(true) => {
+                    if let Some(snap) = s.snapshot() {
+                        render(&*dom, snap, &code_panel);
+                        if let Some(region) = dom.by_id(crate::roster::LIVE_ID) {
+                            let rows = crate::roster::rows(snap);
+                            crate::roster::announce(
+                                &*dom,
+                                &region,
+                                &mut announcer.borrow_mut(),
+                                &rows,
+                            );
+                        }
+                        gpu::device::update(&stage, gpu::crab_specs(snap));
+                        dispatch(&gate_page, Input::State(snap.gate));
+                        let now = snap.gate;
+                        if last.replace(Some(now)) != Some(now)
+                            && now != monitor_core::gate::GateState::Hidden
+                        {
+                            edispatch(&editor_page, editor::Event::Pushed);
+                        }
+                    }
+                    status(&dom, "Connected.");
+                }
+                Ok(false) => status(&dom, "Connected."),
+                Err(_) => status(&dom, "Ignored a frame the client could not read."),
+            }
+        })
+    };
+    ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+    let on_close = {
+        let dom = dom.clone();
+        Closure::<dyn FnMut()>::new(move || status(&dom, "Disconnected. Reload to reconnect."))
+    };
+    ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
+    // The page lives as long as the socket; the callbacks must outlive this call.
+    on_open.forget();
+    on_message.forget();
+    on_close.forget();
+    Ok(())
+}

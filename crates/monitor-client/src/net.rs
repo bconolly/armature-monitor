@@ -1,0 +1,230 @@
+//! The socket protocol, without the socket: offered subprotocols and the
+//! frame handling that turns server messages into a `Snapshot`.
+
+use monitor_core::{Event, Snapshot};
+use serde_json::Value;
+
+/// A snapshot is at most 50 edits of 16 KiB plus agents; anything larger is
+/// not from this server.
+pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+
+/// What the page offers: the plain name the server answers with, and the
+/// token entry that carries the token without putting it in a URL.
+pub fn protocols(token: &str) -> [String; 2] {
+    ["monitor".to_string(), format!("monitor.{token}")]
+}
+
+/// Delta kinds this client understands; any other kind is skipped.
+const KNOWN_KINDS: [&str; 10] = [
+    "agent",
+    "tasks",
+    "plan",
+    "edit",
+    "gate",
+    "gate_state",
+    "activity",
+    "tool",
+    "tick",
+    "lane",
+];
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum FrameError {
+    TooLarge,
+    Malformed,
+}
+
+/// Follows the server's frames. A delta only counts after the first snapshot
+/// and only when its `seq` is newer than the last one applied.
+#[derive(Default)]
+pub struct Session {
+    seq: Option<u64>,
+    snapshot: Option<Snapshot>,
+}
+
+impl Session {
+    pub fn snapshot(&self) -> Option<&Snapshot> {
+        self.snapshot.as_ref()
+    }
+
+    /// Apply one text frame. `Ok(true)` when the view changed.
+    pub fn apply_text(&mut self, text: &str) -> Result<bool, FrameError> {
+        if text.len() > MAX_FRAME_BYTES {
+            return Err(FrameError::TooLarge);
+        }
+        let mut v: Value = serde_json::from_str(text).map_err(|_| FrameError::Malformed)?;
+        let obj = v.as_object_mut().ok_or(FrameError::Malformed)?;
+        let seq = obj
+            .remove("seq")
+            .and_then(|s| s.as_u64())
+            .ok_or(FrameError::Malformed)?;
+        let is_snapshot = obj.get("kind").and_then(Value::as_str) == Some("snapshot");
+        if is_snapshot {
+            let data = obj.remove("data").ok_or(FrameError::Malformed)?;
+            let snap: Snapshot = serde_json::from_value(data).map_err(|_| FrameError::Malformed)?;
+            self.snapshot = Some(snap);
+            self.seq = Some(seq);
+            return Ok(true);
+        }
+        if let Some(k) = v.get("kind").and_then(Value::as_str) {
+            if !KNOWN_KINDS.contains(&k) {
+                return Ok(false);
+            }
+        }
+        let event: Event = serde_json::from_value(v).map_err(|_| FrameError::Malformed)?;
+        match (&mut self.snapshot, self.seq) {
+            (Some(snap), Some(last)) if seq > last => {
+                snap.apply(&event);
+                self.seq = Some(seq);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snap(seq: u64) -> String {
+        format!(
+            r#"{{"seq":{seq},"kind":"snapshot","data":{{"agents":[],"tasks":[],"plan_present":false,"recent_edits":[],"gate_approved":false}}}}"#
+        )
+    }
+
+    fn agent(seq: u64, name: &str) -> String {
+        format!(
+            r#"{{"seq":{seq},"kind":"agent","data":{{"id":"{name}","name":"{name}","parent":null,"status":"Active","last_tool":null}}}}"#
+        )
+    }
+
+    #[test]
+    fn protocols_offer_plain_name_and_token_entry() {
+        assert_eq!(
+            protocols("abc"),
+            ["monitor".to_string(), "monitor.abc".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_snapshot_then_a_delta_builds_the_view() {
+        let mut s = Session::default();
+        assert_eq!(s.apply_text(&snap(4)), Ok(true));
+        assert_eq!(s.apply_text(&agent(5, "dev")), Ok(true));
+        assert_eq!(s.snapshot().unwrap().agents[0].name, "dev");
+    }
+
+    #[test]
+    fn a_delta_before_any_snapshot_is_ignored() {
+        let mut s = Session::default();
+        assert_eq!(s.apply_text(&agent(1, "dev")), Ok(false));
+        assert!(s.snapshot().is_none());
+    }
+
+    #[test]
+    fn a_stale_or_repeated_seq_is_ignored() {
+        let mut s = Session::default();
+        s.apply_text(&snap(4)).unwrap();
+        assert_eq!(s.apply_text(&agent(4, "dev")), Ok(false));
+        assert_eq!(s.apply_text(&agent(3, "dev")), Ok(false));
+        assert!(s.snapshot().unwrap().agents.is_empty());
+    }
+
+    #[test]
+    fn a_fresh_snapshot_replaces_state_even_with_a_lower_seq() {
+        let mut s = Session::default();
+        s.apply_text(&snap(4)).unwrap();
+        s.apply_text(&agent(5, "dev")).unwrap();
+        assert_eq!(s.apply_text(&snap(2)), Ok(true));
+        assert!(s.snapshot().unwrap().agents.is_empty());
+        assert_eq!(s.apply_text(&agent(3, "rev")), Ok(true));
+    }
+
+    #[test]
+    fn bad_frames_are_errors_and_change_nothing() {
+        let mut s = Session::default();
+        s.apply_text(&snap(1)).unwrap();
+        for bad in [
+            "",
+            "not json",
+            "[]",
+            r#"{"kind":"agent","data":{}}"#,
+            r#"{"seq":2,"kind":"agent","data":{"id":1}}"#,
+            r#"{"seq":-1,"kind":"snapshot","data":{}}"#,
+        ] {
+            assert_eq!(s.apply_text(bad), Err(FrameError::Malformed), "{bad}");
+        }
+        assert_eq!(s.apply_text(&agent(2, "ok")), Ok(true));
+    }
+
+    #[test]
+    fn an_unknown_kind_is_ignored_so_a_newer_server_does_not_break_the_page() {
+        let mut s = Session::default();
+        s.apply_text(&snap(1)).unwrap();
+        assert_eq!(
+            s.apply_text(r#"{"seq":2,"kind":"nope","data":null}"#),
+            Ok(false)
+        );
+        // Ignored, not consumed: the next known delta still applies.
+        assert_eq!(s.apply_text(&agent(3, "dev")), Ok(true));
+        assert_eq!(
+            s.apply_text(r#"{"kind":"nope","data":null}"#),
+            Err(FrameError::Malformed)
+        );
+    }
+
+    #[test]
+    fn a_lane_delta_replaces_the_lane() {
+        let mut s = Session::default();
+        s.apply_text(&snap(1)).unwrap();
+        let f = r#"{"seq":2,"kind":"lane","data":[{"name":"S1","tasks":[{"name":"A","id":"T1","state":"Done","state_text":"done"}]}]}"#;
+        assert_eq!(s.apply_text(f), Ok(true));
+        assert_eq!(s.snapshot().unwrap().lane[0].tasks[0].id, "T1");
+    }
+
+    #[test]
+    fn a_gate_state_delta_sets_the_gate_the_page_draws() {
+        use monitor_core::gate::{ApprovalDate, GateState};
+        let mut s = Session::default();
+        s.apply_text(&snap(1)).unwrap();
+        assert_eq!(s.snapshot().unwrap().gate, GateState::Hidden);
+        let f = r#"{"seq":2,"kind":"gate_state","data":{"Approved":{"date":{"day":2,"month":12,"year":2026}}}}"#;
+        assert_eq!(s.apply_text(f), Ok(true));
+        let want = GateState::Approved {
+            date: ApprovalDate::new(2, 12, 2026).unwrap(),
+        };
+        assert_eq!(s.snapshot().unwrap().gate, want);
+        let f = r#"{"seq":3,"kind":"gate_state","data":"PlanChanged"}"#;
+        assert_eq!(s.apply_text(f), Ok(true));
+        assert_eq!(s.snapshot().unwrap().gate, GateState::PlanChanged);
+    }
+
+    #[test]
+    fn an_oversize_frame_is_refused_before_parsing() {
+        let mut s = Session::default();
+        let big = " ".repeat(MAX_FRAME_BYTES + 1);
+        assert_eq!(s.apply_text(&big), Err(FrameError::TooLarge));
+    }
+
+    #[test]
+    fn every_delta_kind_the_server_sends_is_accepted() {
+        let mut s = Session::default();
+        s.apply_text(&snap(1)).unwrap();
+        let frames = [
+            r#"{"seq":2,"kind":"tasks","data":[]}"#,
+            r#"{"seq":3,"kind":"plan","data":true}"#,
+            r#"{"seq":4,"kind":"gate","data":{"approved":true}}"#,
+            r#"{"seq":5,"kind":"activity","data":{"agent":"dev","ts_ms":9}}"#,
+            r#"{"seq":6,"kind":"tick","data":{"now_ms":10}}"#,
+            r#"{"seq":7,"kind":"edit","data":{"id":"e","path":"a","agent":null,"old":"","new":"x","ts_ms":1}}"#,
+            r#"{"seq":8,"kind":"tool","data":{"agent":"dev","name":"Edit"}}"#,
+        ];
+        for f in frames {
+            assert_eq!(s.apply_text(f), Ok(true), "{f}");
+        }
+        let snap = s.snapshot().unwrap();
+        assert!(snap.plan_present && snap.gate_approved);
+        assert_eq!(snap.recent_edits.len(), 1);
+    }
+}
