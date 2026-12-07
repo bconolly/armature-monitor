@@ -242,15 +242,38 @@ mod tests {
         #[test]
         fn total_and_approved_only_on_matching_line_two(
             plan in proptest::collection::vec(any::<u8>(), 0..40),
+            other in proptest::collection::vec(any::<u8>(), 0..40),
             ticked in any::<bool>(),
-            marker in proptest::option::of(proptest::collection::vec(any::<u8>(), 0..120)),
+            day in 1u8..=28,
+            pick in 0u8..5,
+            noise in proptest::collection::vec(any::<u8>(), 0..120),
         ) {
+            // Mostly structured markers, so the Approved and stale branches run.
+            let mut own = marker_for(&plan, day);
+            let marker: Option<Vec<u8>> = match pick {
+                0 => None,
+                1 => Some(noise),
+                2 => Some(own),
+                3 => {
+                    own.pop();
+                    Some(own)
+                }
+                _ => Some(marker_for(&other, day)),
+            };
             let h = bytes_hash(&plan);
             let got = derive_gate(Some(&h), ticked, marker.as_deref());
-            if let GateState::Approved { .. } = got {
+            if let GateState::Approved { date } = got {
                 let m = marker.clone().expect("approved needs a marker");
                 let line2 = m.split(|b| *b == b'\n').nth(1).expect("line 2");
                 prop_assert_eq!(line2, h.as_str().as_bytes());
+                prop_assert_eq!(date, ApprovalDate::new(day, 12, 2026).unwrap());
+            }
+            // The converse: a marker for this very plan is always Approved.
+            if matches!(pick, 2 | 3) {
+                prop_assert!(matches!(got, GateState::Approved { .. }), "{got:?}");
+            }
+            if pick == 4 && other != plan {
+                prop_assert_eq!(got, GateState::PlanChanged);
             }
             prop_assert_eq!(derive_gate(None, ticked, marker.as_deref()), GateState::Hidden);
         }
