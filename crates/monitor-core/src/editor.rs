@@ -57,6 +57,9 @@ pub enum Event {
     Listed(Vec<String>),
     Open(String),
     Loaded(Result<Loaded, LoadError>),
+    /// A reply tagged with the generation of the read it answers; a reply to an older read is
+    /// dropped, so a late answer cannot undo a save.
+    LoadedAt(u64, Result<Loaded, LoadError>),
     Edit(String),
     Review,
     Save,
@@ -149,6 +152,8 @@ pub struct Editor {
     text: String,
     state: State,
     pending: Option<Pending>,
+    /// Counts reads sent; the page tags each reply with the count it was sent under.
+    read_gen: u64,
     notice: Option<&'static str>,
 }
 
@@ -160,6 +165,7 @@ impl Default for Editor {
             text: String::new(),
             state: State::Clean,
             pending: None,
+            read_gen: 0,
             notice: None,
         }
     }
@@ -179,6 +185,11 @@ impl Editor {
         &self.text
     }
 
+    /// The generation of the newest read; the page tags its reply with it.
+    pub fn read_generation(&self) -> u64 {
+        self.read_gen
+    }
+
     pub fn step(&mut self, event: Event) -> Option<Request> {
         match event {
             Event::Start | Event::Pushed if self.doc.is_none() && self.pending.is_none() => {
@@ -188,6 +199,7 @@ impl Editor {
             Event::Pushed if self.state == State::Clean && self.pending.is_none() => {
                 let name = self.doc.as_ref()?.name.clone();
                 self.pending = Some(Pending::Refresh);
+                self.read_gen += 1;
                 Some(Request::Read(name))
             }
             Event::Listed(names) => {
@@ -210,16 +222,24 @@ impl Editor {
             {
                 self.notice = None;
                 self.pending = Some(Pending::Open(name.clone()));
+                self.read_gen += 1;
                 Some(Request::Read(name))
             }
             Event::Reload if self.can_reload() => {
                 let name = self.doc.as_ref()?.name.clone();
                 self.notice = None;
                 self.pending = Some(Pending::Reload);
+                self.read_gen += 1;
                 Some(Request::Read(name))
             }
             Event::Loaded(result) => {
                 self.loaded(result);
+                None
+            }
+            Event::LoadedAt(g, result) => {
+                if g == self.read_gen {
+                    self.loaded(result);
+                }
                 None
             }
             Event::Edit(text) if self.can_edit() => {

@@ -563,20 +563,55 @@ mod tests {
         }
     }
 
-    fn any_input() -> impl Strategy<Value = Input> {
+    /// Which dialog a reply answers, relative to the newest one, so a matching reply stays
+    /// likely at any depth.
+    #[derive(Debug, Clone, Copy)]
+    enum Tag {
+        Current,
+        Previous,
+    }
+
+    /// An input whose reply tags are still relative; `resolve` turns them into generations.
+    #[derive(Debug, Clone)]
+    enum Step {
+        Plain(Input),
+        Loaded(Tag, Result<Opened, LoadError>),
+        Approved(Tag, Result<String, ApproveError>),
+    }
+
+    fn resolve(step: Step, g: &Gate) -> Input {
+        let at = |t: Tag| match t {
+            Tag::Current => g.generation(),
+            Tag::Previous => g.generation().wrapping_sub(1),
+        };
+        match step {
+            Step::Plain(i) => i,
+            Step::Loaded(t, r) => Input::Loaded(at(t), r),
+            Step::Approved(t, r) => Input::Approved(at(t), r),
+        }
+    }
+
+    fn any_step() -> impl Strategy<Value = Step> {
+        let tag = prop_oneof![3 => Just(Tag::Current), 1 => Just(Tag::Previous)];
+        let trusted = prop_oneof![3 => Just(true), 1 => Just(false)];
         prop_oneof![
-            Just(Input::State(GateState::Hidden)),
-            Just(Input::State(GateState::ReviewAndApprove)),
-            Just(Input::State(GateState::PlanChanged)),
-            Just(Input::State(GateState::Unreadable)),
-            any::<bool>().prop_map(|trusted| Input::GateClick { trusted }),
-            (0u64..3).prop_map(|g| Input::Loaded(g, Ok(opened()))),
-            (0u64..3).prop_map(|g| Input::Loaded(g, Err(LoadError::NothingToApprove))),
-            any::<bool>().prop_map(|trusted| Input::ApproveClick { trusted }),
-            (0u64..3).prop_map(|g| Input::Approved(g, Ok("02/12/2026".into()))),
-            (0u64..3).prop_map(|g| Input::Approved(g, Err(ApproveError::Stale))),
-            (0u64..3).prop_map(|g| Input::Approved(g, Err(ApproveError::Failed))),
-            Just(Input::Dismissed),
+            Just(Step::Plain(Input::State(GateState::Hidden))),
+            Just(Step::Plain(Input::State(GateState::ReviewAndApprove))),
+            Just(Step::Plain(Input::State(GateState::PlanChanged))),
+            Just(Step::Plain(Input::State(GateState::Unreadable))),
+            trusted
+                .clone()
+                .prop_map(|trusted| Step::Plain(Input::GateClick { trusted })),
+            tag.clone().prop_map(|t| Step::Loaded(t, Ok(opened()))),
+            tag.clone()
+                .prop_map(|t| Step::Loaded(t, Err(LoadError::NothingToApprove))),
+            trusted.prop_map(|trusted| Step::Plain(Input::ApproveClick { trusted })),
+            tag.clone()
+                .prop_map(|t| Step::Approved(t, Ok("02/12/2026".into()))),
+            tag.clone()
+                .prop_map(|t| Step::Approved(t, Err(ApproveError::Stale))),
+            tag.prop_map(|t| Step::Approved(t, Err(ApproveError::Failed))),
+            Just(Step::Plain(Input::Dismissed)),
         ]
     }
 
@@ -585,13 +620,14 @@ mod tests {
 
         #[test]
         fn an_approval_is_requested_only_by_a_trusted_click_and_once_per_dialog(
-            inputs in proptest::collection::vec(any_input(), 0..40)
+            steps in proptest::collection::vec(any_step(), 0..40)
         ) {
             let page = Page::new();
             let mut g = Gate::default();
             let mut dialogs = 0usize;
             let mut approvals = 0usize;
-            for i in inputs {
+            for step in steps {
+                let i = resolve(step, &g);
                 let sent = g.handle(&page, i.clone());
                 match sent {
                     Some(Request::Approve { .. }) => {
@@ -607,5 +643,36 @@ mod tests {
                 prop_assert!(approvals <= dialogs, "one approval at most per dialog request");
             }
         }
+    }
+
+    /// The generated runs still reach an approval after four or more dialogs, so the later
+    /// part of a run is not dead input.
+    #[test]
+    fn generated_runs_still_open_and_approve_at_depth() {
+        use proptest::strategy::ValueTree;
+        use proptest::test_runner::TestRunner;
+        let mut runner = TestRunner::default();
+        let strategy = proptest::collection::vec(any_step(), 80..120);
+        let (mut approved, mut opened_deep) = (0, 0);
+        for _ in 0..512 {
+            let steps = strategy.new_tree(&mut runner).expect("tree").current();
+            let page = Page::new();
+            let mut g = Gate::default();
+            let mut dialogs = 0;
+            for s in steps {
+                let i = resolve(s, &g);
+                let loading = matches!(g.phase, Phase::Loading);
+                match g.handle(&page, i) {
+                    Some(Request::Dialog) => dialogs += 1,
+                    Some(Request::Approve { .. }) if dialogs >= 4 => approved += 1,
+                    _ => {}
+                }
+                if dialogs >= 4 && loading && matches!(g.phase, Phase::Open { .. }) {
+                    opened_deep += 1;
+                }
+            }
+        }
+        assert!(opened_deep > 0, "no dialog opened at depth");
+        assert!(approved > 0, "no approval sent at depth");
     }
 }

@@ -54,6 +54,11 @@ impl EditorUi {
         request
     }
 
+    /// The generation a read just sent was issued under; its reply is tagged with it.
+    pub fn read_generation(&self) -> u64 {
+        self.core.read_generation()
+    }
+
     fn draw<D: Form>(&self, dom: &D, v: &View) {
         self.draw_docs(dom, v);
         if let Some(l) = dom.by_id(LABEL_ID) {

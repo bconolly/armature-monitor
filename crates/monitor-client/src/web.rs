@@ -242,8 +242,8 @@ struct EditorPage {
 }
 
 fn edispatch(page: &Rc<EditorPage>, event: editor::Event) {
-    let request = match page.ui.try_borrow_mut() {
-        Ok(mut ui) => ui.handle(&*page.dom, event),
+    let (request, generation) = match page.ui.try_borrow_mut() {
+        Ok(mut ui) => (ui.handle(&*page.dom, event), ui.read_generation()),
         Err(_) => return,
     };
     let p = page.clone();
@@ -254,7 +254,10 @@ fn edispatch(page: &Rc<EditorPage>, event: editor::Event) {
         Some(editor::Request::Read(name)) if is_doc(&name) => {
             let path = format!("/api/docs/{name}");
             call(&page.token, "GET", &path, None, move |s, b| {
-                edispatch(&p, editor::Event::Loaded(editor::parse_read_reply(s, b)))
+                edispatch(
+                    &p,
+                    editor::Event::LoadedAt(generation, editor::parse_read_reply(s, b)),
+                )
             });
         }
         Some(editor::Request::Put {

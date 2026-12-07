@@ -53,8 +53,8 @@ pub fn parse_dialog_reply(status: u16, body: &str) -> Result<Opened, LoadError> 
         422 => Err(match reason_of(body).as_deref() {
             Some("approval_line_missing") => refused(
                 "plan.md has no approval line to tick, so it cannot be approved here. The line \
-                 must sit under a heading and outside any code fence, with no bare carriage \
-                 return before it.",
+                 must sit under a heading and outside any code fence, and \
+                 plan.md must contain no bare carriage return.",
             ),
             Some("approval_line_duplicated") => {
                 refused("plan.md has more than one approval line, so it cannot be approved here.")
