@@ -14,6 +14,15 @@ home="${1:?usage: replay.sh CLAUDE_HOME PROJECT [PAUSE_SECONDS]}"
 project="${2:?usage: replay.sh CLAUDE_HOME PROJECT [PAUSE_SECONDS]}"
 pause="${3:-2}"
 
+# The replay empties transcript files under CLAUDE_HOME, so never aim it at a real one.
+mkdir -p "$home"
+home="$(cd "$home" && pwd -P)"
+user_home="$(cd "${HOME:-/nonexistent}" 2>/dev/null && pwd -P || true)"
+if [ -n "$user_home" ] && { [ "$home" = "$user_home" ] || [ "$home" = "$user_home/.claude" ]; }; then
+  echo "replay: refusing $home: that is your real Claude home. Use a scratch directory." >&2
+  exit 2
+fi
+
 project="$(cd "$project" && pwd -P)"
 slug="$(printf '%s' "$project" | sed 's/[^A-Za-z0-9]/-/g')"
 dir="$home/projects/$slug"
