@@ -121,14 +121,14 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T18-code-1 | T18 | crates/monitor-core/src/diff.rs:250 never_panics uses a regex that excludes newlines so it only diffs single lines; generate multi-line input | code-reviewer | planned in T64 |
 | T18-code-2 | T18 | crates/monitor-core/src/diff.rs:237 no property checks old_no and new_no sequences; add the invariant to round_trip | code-reviewer | planned in T64 |
 | T18-code-3 | T18 | crates/monitor-core/src/diff.rs:228 hostile max-size test does not assert the LCS path ran; assert a Context row and the line count | code-reviewer | planned in T64 |
-| T18-code-4 | T18 | crates/monitor-core/src/diff.rs:4 an empty old text renders a phantom removed empty line and a trailing newline a phantom context row; may be intended | code-reviewer | planned in T51 |
-| T18-sec-1 | T18 | crates/monitor-core/src/diff.rs whole_replace has no row cap beyond the input caps; bound the emitted rows | security-reviewer | planned in T51 |
+| T18-code-4 | T18 | crates/monitor-core/src/diff.rs:4 an empty old text renders a phantom removed empty line and a trailing newline a phantom context row; may be intended | code-reviewer | fixed in T51 |
+| T18-sec-1 | T18 | crates/monitor-core/src/diff.rs whole_replace has no row cap beyond the input caps; bound the emitted rows | security-reviewer | fixed in T51 |
 | T18-sec-2 | T18 | crates/monitor-core/src/diff.rs add a test that the caller redacts before diffing when it lands; planned for T20 review | security-reviewer | fixed in T20 |
-| T18-sec-3 | T18 | crates/monitor-core/src/diff.rs Cursor counters should use saturating_add | security-reviewer | planned in T51 |
+| T18-sec-3 | T18 | crates/monitor-core/src/diff.rs Cursor counters should use saturating_add | security-reviewer | fixed in T51 |
 | T19-code-1 | T19 | crates/monitor-core/src/palette.rs:15 CODE_BG is 111111 but the approved mockup panel is 162431 and the keyword colour differs; align with web/tokens.css | code-reviewer | fixed in T20 |
-| T19-code-2 | T19 | crates/monitor-core/src/highlight.rs:35 a Rust lifetime pair on one line such as fn f<'a>(x: &'a str) is coloured as a string; accept only char literal forms | code-reviewer | planned in T51 |
-| T19-code-3 | T19 | crates/monitor-core/src/highlight.rs:44 a hash anywhere starts a comment so r#"x"# and this.#x miscolour the line; only at line start or after whitespace | code-reviewer | planned in T51 |
-| T19-sec-1 | T19 | crates/monitor-core/src/highlight.rs next_token and string_len are quadratic on lines with many unpaired single quotes; bounded by the 16 KiB field cap | security-reviewer | planned in T51 |
+| T19-code-2 | T19 | crates/monitor-core/src/highlight.rs:35 a Rust lifetime pair on one line such as fn f<'a>(x: &'a str) is coloured as a string; accept only char literal forms | code-reviewer | fixed in T51 |
+| T19-code-3 | T19 | crates/monitor-core/src/highlight.rs:44 a hash anywhere starts a comment so r#"x"# and this.#x miscolour the line; only at line start or after whitespace | code-reviewer | fixed in T51 |
+| T19-sec-1 | T19 | crates/monitor-core/src/highlight.rs next_token and string_len are quadratic on lines with many unpaired single quotes; bounded by the 16 KiB field cap | security-reviewer | fixed in T51 |
 | T19-sec-2 | T19 | crates/monitor-core/src/highlight.rs apply the highlighter after redact and truncation and set spans with textContent when wired in T20 | security-reviewer | fixed in T20 |
 | T20-code-3 | T20 | crates/monitor-core/src/code_view.rs:138 when old is empty a blank added line can match the single empty old line and show as context; build all Added rows directly | code-reviewer | fixed in SH-fix1 |
 | T20-code-4 | T20 | web/style.css:29 token colours and code background are copied from palette.rs with no test tying them; add a test reading the stylesheet | code-reviewer | planned in T65 |
@@ -281,7 +281,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T49-sec-2 | T49 | crates/monitor-server/src/adapters/fs_open.rs a non-blocking open of a pipe can release a blocked same-user writer | security-reviewer | open |
 | T49-sec-3 | T49 | crates/monitor-server/src/adapters directory swap after its check could be closed with held directory handles | security-reviewer | open |
 | T49-sec-4 | T49 | crates/monitor-server/src/adapters/fs_open.rs read_capped accepts hard-linked files unlike the plan store | security-reviewer | open |
-| SH-fix1-sec-1 | SH-fix1 | crates/monitor-core/src/code_view.rs one_sided relies on the body cap alone to bound its line count | security-reviewer | open |
+| SH-fix1-sec-1 | SH-fix1 | crates/monitor-core/src/code_view.rs one_sided relies on the body cap alone to bound its line count | security-reviewer | fixed in T51 |
 | T57-code-1 | T57 | crates/monitor-server/src/adapters/plan_store.rs:688 swap test comment claims the checked directory is unchanged but a temp file stays until the next start | code-reviewer | open |
 | T57-sec-1 | T57 | crates/monitor-server/src/adapters/plan_store.rs write_marker reads the existing marker mode by path | security-reviewer | open |
 | T57-sec-2 | T57 | crates/monitor-server/src/adapters/plan_store.rs a failed directory sync after rename returns an error with no audit line though the file changed | security-reviewer | open |
@@ -302,3 +302,5 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T60-sec-1 | T60 | crates/monitor-server/src/app/gate.rs checking the marker before the tick would avoid the half-done state | security-reviewer | open |
 | T60-sec-2 | T60 | docs/plan/security.md some STRIDE evidence test names do not match the code, including no_approval_on_open_cancel_esc and oversize_body_413 | security-reviewer | open |
 | T60-sec-3 | T60 | crates/monitor-server/src/http/docs.rs an Origin-less docs read with no Sec-Fetch-Site header is still accepted; the token is the control there by design | security-reviewer | open |
+| T51-code-1 | T51 | crates/monitor-core/src/diff.rs:341 with one side empty the rows cannot show a trailing-newline difference, so diff of empty to a and to a with newline give the same rows; document the limit or change the rule | code-reviewer | open |
+| T51-sec-1 | T51 | crates/monitor-core/src/editor.rs view hides the cut-diff warning while a failed-save notice shows; show both | security-reviewer | open |
