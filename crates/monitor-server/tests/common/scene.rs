@@ -74,7 +74,7 @@ pub const PROBE: &str = r#"(async (b64, boxes, colours, bg, shelf, tol) => {
       colours.forEach((c, j) => { if (near(d, i, c)) counts[j]++; });
       if (!near(d, i, bg) && !near(d, i, shelf)) lowest = Math.max(lowest, Math.floor(i / 4 / w));
     }
-    return {counts, lowest, height: h};
+    return {counts, lowest, height: h, area: w * h};
   });
 })"#;
 
@@ -207,14 +207,14 @@ pub fn judge_scene(
     Ok(())
 }
 
-/// `boxes` and `found` pair up: (sleeper box, strip under it) per sleeper, then a strip above
+/// `found` pairs up: (sleeper box, strip under it) per sleeper, then a strip above
 /// and a strip below the shelf's top edge away from any crab. The strips under must be solid
 /// shelf, each sleeper must reach down to its box's bottom, and nothing sits above the edge.
-pub fn judge_shelf(boxes: &[[f32; 4]], found: &[Value]) -> Result<(), String> {
+pub fn judge_shelf(found: &[Value]) -> Result<(), String> {
     // Nine tenths of the strip, to forgive the compositor's rounding at its two ends.
     let solid = |i: usize| {
-        let area = (boxes[i][2] - boxes[i][0]).round() * (boxes[i][3] - boxes[i][1]).round();
-        count(&found[i], 0) as f32 >= area * 0.9
+        let area = found[i]["area"].as_f64().unwrap();
+        count(&found[i], 0) as f64 >= area * 0.9
     };
     let last = found.len() - 1;
     for n in (0..last - 1).step_by(2) {

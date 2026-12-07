@@ -244,7 +244,7 @@ async fn a_bench_shelf_is_drawn_directly_under_each_sleeper_with_no_gap() {
     let start = Instant::now();
     loop {
         let found = probe(&mut page, &boxes, &shelf).await;
-        match judge_shelf(&boxes, &found) {
+        match judge_shelf(&found) {
             Ok(()) => break,
             Err(why) => assert!(start.elapsed() < WAIT, "no bench shelf: {why}"),
         }
@@ -450,4 +450,14 @@ async fn without_reduced_motion_new_code_rows_do_type_in() {
             json!({"running": [["typing-in", "running"]], "shown": false})
         );
     }
+}
+
+/// The shelf strip is judged against the pixels the probe sampled, not canvas pixels, so a
+/// screenshot at another scale than the canvas is not failed for being smaller.
+#[test]
+fn shelf_solidity_is_judged_in_sampled_pixels() {
+    // A 0.5 scale screenshot samples 50 x 5 pixels under the sleeper, all shelf coloured.
+    let under = json!({"counts": [250], "lowest": -1, "height": 5, "area": 250});
+    let sleeper = json!({"counts": [0], "lowest": 48, "height": 50, "area": 2500});
+    assert_eq!(judge_shelf(&[sleeper, under]), Ok(()));
 }
