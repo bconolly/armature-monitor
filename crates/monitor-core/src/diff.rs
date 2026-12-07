@@ -3,7 +3,8 @@
 //! Lines split on `\n`. An empty text has no lines, and a trailing newline
 //! adds none when both sides end alike (empty or newline-terminated); when
 //! only one of two non-empty sides ends with it, the empty last line stays so
-//! the change is visible. Inputs beyond the caps fall back to a whole replace,
+//! the change is visible. With one side empty there is no such pair, so the
+//! rows of `""` against `"a"` and against `"a\n"` are the same. Inputs beyond the caps fall back to a whole replace,
 //! cut to [`MAX_ROWS_OUT`] rows, which keeps the cost bounded.
 
 use serde::{Deserialize, Serialize};
@@ -289,11 +290,27 @@ mod tests {
 
     #[test]
     fn hostile_max_size_input_is_fast() {
-        let a: String = (0..MAX_LINES - 1).map(|i| format!("a{i}\n")).collect();
-        let b: String = (0..MAX_LINES - 1).map(|i| format!("b{i}\n")).collect();
+        // Every 100th line is shared and sits mid-file, so neither the prefix
+        // nor the suffix trim reaches it: only the LCS table can find it.
+        let n = MAX_LINES - 1;
+        let line = |side: &str, i: usize| {
+            if i % 100 == 50 {
+                format!("shared{i}\n")
+            } else {
+                format!("{side}{i}\n")
+            }
+        };
+        let a: String = (0..n).map(|i| line("a", i)).collect();
+        let b: String = (0..n).map(|i| line("b", i)).collect();
         let start = std::time::Instant::now();
         let d = diff_lines(&a, &b);
         assert!(start.elapsed().as_secs() < 5);
+        let shared = (0..n).filter(|i| i % 100 == 50).count();
+        let count = |k| d.iter().filter(|l| l.kind == k).count();
+        assert_eq!(count(DiffKind::Context), shared);
+        assert_eq!(count(DiffKind::Removed), n - shared);
+        assert_eq!(count(DiffKind::Added), n - shared);
+        assert_eq!(d.len(), 2 * n - shared);
         assert!(restore(&d, DiffKind::Removed, &a, &b) == b);
     }
 
@@ -335,6 +352,15 @@ mod tests {
         #[test]
         fn round_trip(old in "[ab\n]{0,60}", new in "[ab\n]{0,60}") {
             let d = diff_lines(&old, &new);
+            // Line numbers count each side's own rows, one by one from 1.
+            let olds: Vec<_> = d.iter().filter_map(|l| l.old_no).collect();
+            let news: Vec<_> = d.iter().filter_map(|l| l.new_no).collect();
+            prop_assert_eq!(olds, (1..=logical(&old, &new).len() as u32).collect::<Vec<_>>());
+            prop_assert_eq!(news, (1..=logical(&new, &old).len() as u32).collect::<Vec<_>>());
+            for l in &d {
+                prop_assert_eq!(l.old_no.is_some(), l.kind != DiffKind::Added);
+                prop_assert_eq!(l.new_no.is_some(), l.kind != DiffKind::Removed);
+            }
             prop_assert_eq!(side(&d, DiffKind::Added), logical(&old, &new));
             prop_assert_eq!(side(&d, DiffKind::Removed), logical(&new, &old));
             // With text on both sides, applying the diff is exact to the byte.
@@ -379,7 +405,7 @@ mod tests {
         }
 
         #[test]
-        fn never_panics(old in ".*", new in ".*") {
+        fn never_panics(old in "(?s).{0,200}", new in "(?s).{0,200}") {
             let _ = diff_lines(&old, &new);
         }
 
