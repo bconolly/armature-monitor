@@ -558,12 +558,18 @@ mod tests {
                 let cell = cell.replace(['|', '\n'], "");
                 let md = format!("| {cell} | {} | {turn} | x |", name(st));
                 let rows = parse_progress(&md);
-                prop_assert!(rows.len() <= 1);
-                for r in rows {
-                    prop_assert!(!r.id.is_empty() && r.id.chars().count() <= MAX_ID_CHARS);
-                    prop_assert!(r.id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')));
-                    prop_assert!(r.id != "." && r.id != "..");
-                    prop_assert_eq!(r.turn, turn);
+                let want: String = cell
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+                    .take(MAX_ID_CHARS)
+                    .collect();
+                if is_slice_row(&cell) || want == "." || want == ".." {
+                    prop_assert!(rows.is_empty());
+                } else {
+                    let expect = if want.is_empty() { "unnamed" } else { want.as_str() };
+                    prop_assert_eq!(rows.len(), 1);
+                    prop_assert_eq!(rows[0].id.as_str(), expect);
+                    prop_assert_eq!(rows[0].turn, turn);
                 }
             }
 
