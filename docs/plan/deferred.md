@@ -80,7 +80,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T12-sec-4 | T12 | crates/monitor-server/src/adapters/session.rs the slug is built from the canonical project path, so a symlinked start path finds no sessions; fails closed | security-reviewer | fixed in T58 |
 | T12-sec-5 | T12 | crates/monitor-server/src/adapters/session.rs claude_home and claude_home/projects are not symlink-checked; owner configuration, noted for consistency with T5-sec-2 | security-reviewer | fixed in T49 |
 | T13-sec-2 | T13 | docs/plan/security.md:5 says the token is held in sessionStorage but the client keeps it only in the page meta tag; on reload the launch code is burned so the Reload to reconnect message dead-ends; align the plan text or the message | security-reviewer | planned in T44 |
-| T13-sec-3 | T13 | web/dist/monitor_client_bg.wasm checked-in build output is embedded in the binary and nothing in CI rebuilds and diffs it against source; add a CI rebuild-and-diff step | security-reviewer | planned in T68 |
+| T13-sec-3 | T13 | web/dist/monitor_client_bg.wasm checked-in build output is embedded in the binary and nothing in CI rebuilds and diffs it against source; add a CI rebuild-and-diff step | security-reviewer | fixed in T68 |
 | T13-sec-4 | T13 | crates/monitor-client/src/net.rs MAX_FRAME_BYTES is checked after the browser has buffered the frame so it bounds parsing only; acceptable for a same-origin authenticated source | security-reviewer | fixed in T61 |
 | T14-sec-1 | T14 | scripts/verify-s1.sh the replay PID stays in pids after wait so cleanup could signal a recycled PID; remove it after wait | security-reviewer | planned in T52 |
 | T14-sec-2 | T14 | scripts/verify-s1.sh the headless Chrome call has no timeout; a hung Chrome stalls the script | security-reviewer | planned in T52 |
@@ -240,7 +240,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | S4-fix6-code-1 | S4-fix6 | crates/monitor-client/src/roster.rs:48 a row with a record and no tool ignores the tool held on its activity entry | code-reviewer | open |
 | S4-fix6-sec-1 | S4-fix6 | web/dist/monitor_client_bg.wasm binary not checked against source (same as S4-fix4-sec-5) | security-reviewer | open |
 | S4-fix6-sec-2 | S4-fix6 | docs/proof/s4-verify.txt prose mentions the open flaky row, no security effect | security-reviewer | open |
-| T66-sec-2 | T66 | web/dist/monitor_client_bg.wasm embeds an absolute Cargo home path with a user name; remap in scripts/build.sh and recommit, history keeps the old copies | security-reviewer | open |
+| T66-sec-2 | T66 | web/dist/monitor_client_bg.wasm embeds an absolute Cargo home path with a user name; remap in scripts/build.sh and recommit, history keeps the old copies | security-reviewer | fixed in T68 |
 | T66-sec-3 | T66 | .github/workflows/ci.yml runs-on ubuntu-latest floats; pin the runner image if CI rebuilds become the source of truth for web/dist | security-reviewer | fixed in T67 |
 | T67-code-1 | T67 | crates/monitor-core/tests/supply_chain.rs:4 is outside the T67 file list and puts repository guards in the domain crate tests | code-reviewer | open |
 | T67-code-2 | T67 | docs/plan/dependencies.md:28 cargo tree -e features -i jiff-core output not recorded, the remaining part of T25-sec-1 | code-reviewer | open |
@@ -309,3 +309,6 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T62-sec-1 | T62 | docs/plan/security.md the approve row names test no_approval_on_open_cancel_esc which does not exist; the client gate tests cover the behaviour | security-reviewer | open |
 | T62-sec-2 | T62 | web/dist/monitor_client_bg.wasm cannot be checked against the reviewed Rust from source; a reproducible-build check in CI would close it | security-reviewer | open |
 | T62-sec-3 | T62 | crates/monitor-core/src/editor.rs a lone CR reaching Edit for an all-CRLF file without passing the textarea would be saved as a bare CR; owner file only | security-reviewer | open |
+| T68-code-1 | T68 | crates/monitor-core/tests/dist_integrity.rs:9 tests of repo tooling and the embedded client sit in the domain crate; move them to monitor-server tests where web/dist is embedded | code-reviewer | open |
+| T68-sec-2 | T68 | scripts/build.sh the Cargo home remap goes into RUSTFLAGS which splits on spaces, so a home path with a space would fail the build loudly | security-reviewer | open |
+| T68-sec-3 | T68 | crates/monitor-core/tests/dist_integrity.rs two guards only search the script and workflow text, the same limit as T67-sec-5 | security-reviewer | open |
