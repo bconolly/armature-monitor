@@ -288,7 +288,8 @@ mod tests {
         let rows = parse_progress(&md);
         let task_lines = md.lines().filter(|l| is_task_line(l)).count();
         assert!(task_lines > 0);
-        assert_eq!(rows.len(), task_lines);
+        // The parser keeps the newest rows only, so the count is capped as it is.
+        assert_eq!(rows.len(), task_lines.min(MAX_PROGRESS_ROWS));
         assert!(rows.iter().all(|r| r.turn <= 4));
     }
 
@@ -543,6 +544,26 @@ mod tests {
                     prop_assert!(!r.id.is_empty());
                     prop_assert!(r.id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')));
                     prop_assert!(r.turn <= 4);
+                }
+            }
+
+            /// The id cell is arbitrary, inside an otherwise valid row, so the id
+            /// branches are reached on every case.
+            #[test]
+            fn an_arbitrary_id_cell_is_reduced_to_the_safe_charset(
+                cell in any::<String>(),
+                st in arb_state(),
+                turn in 0u8..=4,
+            ) {
+                let cell = cell.replace(['|', '\n'], "");
+                let md = format!("| {cell} | {} | {turn} | x |", name(st));
+                let rows = parse_progress(&md);
+                prop_assert!(rows.len() <= 1);
+                for r in rows {
+                    prop_assert!(!r.id.is_empty() && r.id.chars().count() <= MAX_ID_CHARS);
+                    prop_assert!(r.id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')));
+                    prop_assert!(r.id != "." && r.id != "..");
+                    prop_assert_eq!(r.turn, turn);
                 }
             }
 

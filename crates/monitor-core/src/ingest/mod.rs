@@ -247,14 +247,15 @@ mod tests {
     proptest! {
         #[test]
         fn any_chunking_gives_the_same_events(
-            cuts in prop::collection::vec(0usize..8000, 0..16),
+            cuts in prop::collection::vec(any::<prop::sample::Index>(), 0..16),
             junk in prop::collection::vec(any::<u8>(), 0..200),
         ) {
             let mut data = fixture();
             data.extend_from_slice(&junk);
             data.push(b'\n');
             let expected_ing = { let mut i = Ingest::new(); let e = i.feed(&data); (e, i.stats()) };
-            let mut cuts: Vec<usize> = cuts.into_iter().map(|c| c.min(data.len())).collect();
+            // An Index scales to the whole input, so cuts reach the tail of the fixture.
+            let mut cuts: Vec<usize> = cuts.into_iter().map(|c| c.index(data.len() + 1)).collect();
             cuts.sort_unstable();
             let mut ing = Ingest::new();
             let mut got = Vec::new();

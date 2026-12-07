@@ -169,12 +169,10 @@ mod tests {
     #[test]
     fn real_files_build_a_lane_robustly() {
         let d = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/plan/");
-        let (Ok(plan), Ok(prog)) = (
-            std::fs::read_to_string(format!("{d}plan.md")),
-            std::fs::read_to_string(format!("{d}progress.md")),
-        ) else {
-            return;
-        };
+        let plan =
+            std::fs::read_to_string(format!("{d}plan.md")).expect("docs/plan/plan.md exists");
+        let prog = std::fs::read_to_string(format!("{d}progress.md"))
+            .expect("docs/plan/progress.md exists");
         let plan = parse_plan(&plan);
         let l = build_lane(&plan, &parse_progress(&prog));
         assert_eq!(l.iter().map(|s| s.tasks.len()).sum::<usize>(), plan.len());
@@ -187,12 +185,10 @@ mod tests {
     #[test]
     fn real_progress_labels_only_rows_that_say_owner_accepted() {
         let d = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/plan/");
-        let (Ok(plan), Ok(prog)) = (
-            std::fs::read_to_string(format!("{d}plan.md")),
-            std::fs::read_to_string(format!("{d}progress.md")),
-        ) else {
-            return;
-        };
+        let plan =
+            std::fs::read_to_string(format!("{d}plan.md")).expect("docs/plan/plan.md exists");
+        let prog = std::fs::read_to_string(format!("{d}progress.md"))
+            .expect("docs/plan/progress.md exists");
         let l = build_lane(&parse_plan(&plan), &parse_progress(&prog));
         for t in l.iter().flat_map(|s| &s.tasks) {
             let start = format!("| {} |", t.id);
@@ -218,6 +214,16 @@ mod tests {
             Just(TaskState::Reviewed),
             Just(TaskState::Done)
         ]
+    }
+
+    fn word(s: TaskState) -> &'static str {
+        match s {
+            TaskState::Building => "building",
+            TaskState::Built => "built",
+            TaskState::Reviewing => "reviewing",
+            TaskState::Reviewed => "reviewed",
+            TaskState::Done => "done",
+        }
     }
 
     fn row() -> impl Strategy<Value = TaskRow> {
@@ -273,6 +279,41 @@ mod tests {
             let l = build_lane(&parse_plan(PLAN), &parse_progress(&md));
             let claim = if phrase && quote { ", owner acceptance claimed" } else { "" };
             prop_assert_eq!(&l[0].tasks[0].state_text, &format!("done{claim}"));
+        }
+
+        /// Real tasks, from structured rows: each id appears once and takes the
+        /// state of the last progress row that names it.
+        #[test]
+        fn structured_plan_tasks_appear_once_with_the_last_rows_state(
+            slices in prop::collection::vec("[a-c]", 1..12),
+            rows in prop::collection::vec((0usize..14, state(), 0u8..=4), 0..30),
+        ) {
+            let mut plan = String::from("| Task id | Slice | Name |\n|---|---|---|\n");
+            for (i, s) in slices.iter().enumerate() { plan.push_str(&format!("| T{i} | {s} | n{i} |\n")); }
+            let mut prog = String::new();
+            for (i, st, turn) in &rows {
+                prog.push_str(&format!("| T{i} | {} | {turn} | x |\n", word(*st)));
+            }
+            let l = build_lane(&parse_plan(&plan), &parse_progress(&prog));
+            let mut ids: Vec<&str> = l.iter().flat_map(|s| s.tasks.iter().map(|t| t.id.as_str())).collect();
+            ids.sort_unstable();
+            let mut want: Vec<String> = (0..slices.len()).map(|i| format!("T{i}")).collect();
+            want.sort_unstable();
+            prop_assert_eq!(ids, want.iter().map(String::as_str).collect::<Vec<_>>());
+            for t in l.iter().flat_map(|s| &s.tasks) {
+                let last = rows.iter().rev().find(|(i, ..)| format!("T{i}") == t.id);
+                match last {
+                    Some((_, st, turn)) => {
+                        let want = match st {
+                            TaskState::Building => LaneState::Building,
+                            TaskState::Done => LaneState::Done,
+                            _ => LaneState::InReview(*turn),
+                        };
+                        prop_assert_eq!(t.state, want);
+                    }
+                    None => prop_assert_eq!(t.state, LaneState::NotStarted),
+                }
+            }
         }
 
         #[test]
