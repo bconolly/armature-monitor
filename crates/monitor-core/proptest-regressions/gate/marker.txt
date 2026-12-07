@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 16555bdba05925b83e0cf7decb11a394b0eddf6c150e62c6a3d0971cf2a3974f # shrinks to day = 0, month = 0, year = 0
+cc 5e4c4fe9c7e203367d9d38718e8480f482c983b98bd1a3e521c7ebe1580d64e8 # shrinks to m = Marker { date: ApprovalDate { day: 1, month: 1, year: 0 }, hash: BlobHash("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391") }, strip = false, at = Index(18091998995368983316), byte = 13, damage = true

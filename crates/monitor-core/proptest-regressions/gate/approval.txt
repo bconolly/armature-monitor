@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f032f41501c910e8c338e22f9fa0932052ac8921b1e81090690c61aea54da954 # shrinks to mut s = Store { plan: [35, 35, 32, 80, 108, 97, 110, 110, 105, 110, 103, 32, 103, 97, 116, 101, 32, 99, 104, 101, 99, 107, 108, 105, 115, 116, 10, 45, 32, 91, 32, 93, 32, 80, 108, 97, 110, 32, 97, 112, 112, 114, 111, 118, 101, 100, 10], marker: None, marker_written: false }, f = Crash(1)
+cc 6673bde7a32c5b41aa511de5c9f876c73d4c9f84edd952a6b3d50782abbe216b # shrinks to mut s = Store { plan: [35, 35, 32, 80, 108, 97, 110, 110, 105, 110, 103, 32, 103, 97, 116, 101, 32, 99, 104, 101, 99, 107, 108, 105, 115, 116, 10, 45, 32, 91, 120, 93, 32, 80, 108, 97, 110, 32, 97, 112, 112, 114, 111, 118, 101, 100, 10], marker: None, marker_written: false }, f = None
+cc b9f5c714528569f6b516ced9d73c41e11f4b7af03d83b51bedc09eab9dbeb727 # shrinks to mut s = Store { plan: [35, 35, 32, 80, 108, 97, 110, 110, 105, 110, 103, 32, 103, 97, 116, 101, 32, 99, 104, 101, 99, 107, 108, 105, 115, 116, 10, 45, 32, 91, 120, 93, 32, 80, 108, 97, 110, 32, 97, 112, 112, 114, 111, 118, 101, 100, 10], marker: None, marker_written: false }, f = None
