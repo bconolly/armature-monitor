@@ -273,14 +273,19 @@ mod tests {
 
     #[test]
     fn next_action_is_the_one_legal_action_per_step() {
-        let expect = |s: Step| match s {
-            Step::Validated => Some(Action::TickPlan),
-            Step::PlanTicked | Step::PlanUnchanged => Some(Action::WriteMarker),
-            Step::MarkerWritten | Step::Failed(_) => Some(Action::ConsumeNonce),
-            Step::Done | Step::FailedConsumed(_) => None,
+        let outcome_of = |a: Action| match a {
+            Action::TickPlan => Outcome::Ticked,
+            Action::WriteMarker => Outcome::MarkerWritten,
+            Action::ConsumeNonce => Outcome::NonceConsumed,
         };
         for s in STEPS {
-            assert_eq!(s.next_action(), expect(s), "{s:?}");
+            for a in [Action::TickPlan, Action::WriteMarker, Action::ConsumeNonce] {
+                assert_eq!(
+                    s.apply(outcome_of(a)).is_ok(),
+                    s.next_action() == Some(a),
+                    "{s:?} {a:?}"
+                );
+            }
             assert_eq!(s.next_action().is_none(), s.is_terminal(), "{s:?}");
         }
     }
