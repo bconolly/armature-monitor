@@ -23,9 +23,10 @@ pub trait Dom {
     fn by_id(&self, id: &str) -> Option<Self::Node>;
     fn create(&self, tag: &str) -> Self::Node;
     fn set_text(&self, node: &Self::Node, text: &str);
-    /// Names and values come from constants in this crate (roles, classes),
-    /// never from session data.
-    fn set_attr(&self, node: &Self::Node, name: &str, value: &str);
+    /// Names are compile-time constants, so session data can never reach an
+    /// attribute name; values come from constants in this crate (roles,
+    /// classes), never from session data.
+    fn set_attr(&self, node: &Self::Node, name: &'static str, value: &str);
     fn append(&self, parent: &Self::Node, child: Self::Node);
     fn clear(&self, node: &Self::Node);
 }
@@ -36,7 +37,7 @@ pub fn render<D: Dom>(dom: &D, snap: &Snapshot, code: &code::CodePanel) {
         roster::render(dom, &list, &roster::rows(snap));
     }
     if let Some(panel) = dom.by_id(code::PANEL_ID) {
-        code.draw(dom, &panel, &monitor_core::code_view::build(snap));
+        code.draw_snapshot(dom, &panel, snap);
     }
     if let Some(container) = dom.by_id(lane::LANE_ID) {
         lane::render(dom, &container, &snap.lane);
@@ -107,7 +108,7 @@ mod tests {
                 panic!("nothing to draw into")
             }
             fn set_text(&self, _: &(), _: &str) {}
-            fn set_attr(&self, _: &(), _: &str, _: &str) {}
+            fn set_attr(&self, _: &(), _: &'static str, _: &str) {}
             fn append(&self, _: &(), _: ()) {}
             fn clear(&self, _: &()) {}
         }

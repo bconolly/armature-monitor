@@ -27,6 +27,11 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../../../web/style.css"),
     ),
     (
+        "/favicon.svg",
+        "image/svg+xml",
+        include_bytes!("../../../../web/favicon.svg"),
+    ),
+    (
         "/boot.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../../../../web/boot.js"),
@@ -133,6 +138,15 @@ mod tests {
     use super::*;
     use crate::adapters::entropy::OsEntropy;
     use crate::http::testing::{get_raw, serve};
+
+    #[test]
+    fn the_page_links_an_embedded_same_origin_icon() {
+        // A `data:` icon would be blocked by the CSP, which logs a console error.
+        assert!(INDEX.contains(r#"<link rel="icon" type="image/svg+xml" href="/favicon.svg">"#));
+        assert!(ASSETS
+            .iter()
+            .any(|(p, ct, _)| *p == "/favicon.svg" && *ct == "image/svg+xml"));
+    }
 
     struct Rig {
         addr: std::net::SocketAddr,

@@ -74,7 +74,7 @@ impl Dom for FakeDom {
         self.nodes.borrow_mut()[*node].text = text.to_string();
     }
 
-    fn set_attr(&self, node: &usize, name: &str, value: &str) {
+    fn set_attr(&self, node: &usize, name: &'static str, value: &str) {
         let mut n = self.nodes.borrow_mut();
         let attrs = &mut n[*node].attrs;
         attrs.retain(|(k, _)| k != name);

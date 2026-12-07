@@ -37,7 +37,7 @@ impl Dom for WebDom {
         node.set_text_content(Some(text));
     }
 
-    fn set_attr(&self, node: &Element, name: &str, value: &str) {
+    fn set_attr(&self, node: &Element, name: &'static str, value: &str) {
         let _ = node.set_attribute(name, value);
     }
 
