@@ -319,3 +319,4 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T64-sec-1 | T64 | crates/monitor-core/src/gate/approval.rs Step::next_action is public but only tests use it; if the server approve driver is ever built on it, re-check it matches apply and the plan is ticked before the marker is written | security-reviewer | open |
 | T64-sec-2 | T64 | crates/monitor-core/src/diff.rs the module doc note on the trailing newline limit runs onto one long line; style only | security-reviewer | open |
 | T65-sec-1 | T65 | crates/monitor-server/tests/browser_s3.rs the crash test no longer checks the gate text while the fault is live; the marker, decoy and note checks still cover that moment | security-reviewer | open |
+| T69-sec-1 | T69 | crates/monitor-server/tests/browser_sh.rs when ARMATURE_PROOF_DIR is set the screenshots are written outside the temp area; owner-set only, check images before committing | security-reviewer | open |
