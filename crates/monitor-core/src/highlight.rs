@@ -78,7 +78,12 @@ fn single_quoted_len(
     let mut inner = line[at + 1..].chars();
     let named = inner.next().is_some_and(is_ident_start) && inner.next() != Some('\'');
     let borrow = head.ends_with('&') && !head.ends_with("&&");
-    (!(named && (borrow || head.ends_with('<')))).then_some(end - at)
+    // `Array<'foo'>`: closed by a type-literal terminator, so not a lifetime.
+    let literal = line[at + 1..end - 1]
+        .chars()
+        .all(|ch| ch != ' ' && ch != '<')
+        && line[end..].trim_start().starts_with(['>', ',', '|', ')']);
+    (!(named && (borrow || (head.ends_with('<') && !literal)))).then_some(end - at)
 }
 
 /// `#` opens a comment only at the line start or after whitespace, so raw
@@ -258,6 +263,9 @@ mod tests {
             ("import a from './a';", "'./a'"),
             ("fn f<'a>(c: char) { c == 'x' }", "'x'"),
             ("m = {'k': b'v'}", "'k'"),
+            ("type A = Array<'foo'>;", "'foo'"),
+            ("type B = Promise<'ok' | 'err'>;", "'ok'"),
+            ("type C = Map<'key', V>;", "'key'"),
         ] {
             assert!(
                 kinds(line).contains(&t(TokenKind::String, want)),
