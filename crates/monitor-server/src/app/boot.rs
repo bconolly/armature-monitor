@@ -2,7 +2,7 @@
 
 use std::io::Write;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,7 @@ use crate::adapters::progress::ProgressWatch;
 use crate::adapters::session::{project_paths, Discovery, FsLocator};
 use crate::adapters::tail::{run_with, Follower};
 use crate::adapters::watch::FsPlanSource;
+use crate::app::docs::LazyStore;
 use crate::app::gate::{gate_from_disk, GateService};
 use crate::app::gate_feed::{spawn_gate_feed, GATE_POLL};
 use crate::app::launch::Launch;
@@ -23,7 +24,7 @@ use crate::app::plan::spawn_plan_feed;
 use crate::app::state::{spawn_state, spawn_ticker};
 use crate::cli::Cli;
 use crate::http::static_files::Diag;
-use crate::ports::{BrowserOpener, PlanStore};
+use crate::ports::{AuditLog, BrowserOpener, PlanStore, ReadOnlyGate, StoreError};
 
 const RESCAN_EVERY: Duration = Duration::from_secs(1);
 const PLAN_POLL: Duration = Duration::from_millis(250);
@@ -72,6 +73,32 @@ pub fn announce(
     }
 }
 
+/// The plan store for the project resolved at start. A project path that has
+/// since become a link elsewhere is refused rather than followed.
+fn open_plan_dir(
+    project: &Path,
+    audit: Arc<dyn AuditLog>,
+) -> Result<Arc<dyn PlanStore>, StoreError> {
+    if std::fs::canonicalize(project).is_ok_and(|now| now != project) {
+        return Err(StoreError::Unsafe);
+    }
+    Ok(Arc::new(FsPlanStore::new(project, audit)?))
+}
+
+fn plan_store(project: PathBuf, audit: Arc<dyn AuditLog>, diag: Diag) -> Arc<dyn PlanStore> {
+    let store = LazyStore::new(
+        move || open_plan_dir(&project, audit.clone()),
+        move |why| {
+            if let Ok(mut d) = diag.lock() {
+                let _ = writeln!(d, "armature-monitor: {why}");
+            }
+        },
+    );
+    // Looked for at once, so the start-up sweep runs and any reason is logged now.
+    store.ready();
+    Arc::new(store)
+}
+
 /// Binds the loopback port, starts every task and prints the launch URL.
 pub async fn start(
     cli: &Cli,
@@ -89,26 +116,22 @@ pub async fn start(
         .map_err(|e| format!("cannot listen on port {}: {}", cli.port, e.kind()))?;
     let addr = listener.local_addr().map_err(|e| e.kind().to_string())?;
 
-    // Without `docs/plan` the docs routes answer 404; the monitor still runs.
+    // Until `docs/plan` can be opened the docs routes answer 404 and the gate is hidden.
     let audit: Arc<StreamAudit> = Arc::new(StreamAudit::new(diag.clone()));
-    let plan: Option<Arc<dyn PlanStore>> = FsPlanStore::new(&project, audit.clone())
-        .ok()
-        .map(|s| Arc::new(s) as Arc<dyn PlanStore>);
+    let plan = plan_store(project.clone(), audit.clone(), diag.clone());
     // The one holder of the approval handle. The state actor and the ingest tasks started below
     // are given none, so no transcript line can approve.
-    let gate = plan.clone().map(|store| {
-        Arc::new(GateService::new(
-            store,
-            audit,
-            Arc::new(SystemClock),
-            Box::new(OsEntropy),
-        ))
-    });
+    let gate = Arc::new(GateService::new(
+        plan.clone(),
+        audit,
+        Arc::new(SystemClock),
+        Box::new(OsEntropy),
+    ));
     let state = spawn_state(cli.active_window_secs.saturating_mul(1000));
-    if let Some(store) = plan.clone() {
-        // Read-only: the feed holds a closure over the store's reads, not the approval service.
-        spawn_gate_feed(state.clone(), move || gate_from_disk(&*store), GATE_POLL);
-    }
+    // The feed holds the store narrowed to its two reads, and no approval service.
+    // Each poll also looks again for a plan directory that was not there before.
+    let read = ReadOnlyGate::new(plan.clone());
+    spawn_gate_feed(state.clone(), move || gate_from_disk(&read), GATE_POLL);
     spawn_ticker(state.clone(), Arc::new(SystemClock), Duration::from_secs(1));
     spawn_plan_feed(
         state.clone(),
@@ -131,7 +154,14 @@ pub async fn start(
     let url = launch
         .launch_url(addr.port())
         .ok_or_else(|| "launch code unavailable".to_string())?;
-    let app = crate::http::app(launch, addr.port(), state, diag.clone(), plan, gate);
+    let app = crate::http::app(
+        launch,
+        addr.port(),
+        state,
+        diag.clone(),
+        Some(plan),
+        Some(gate),
+    );
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -246,7 +276,7 @@ mod tests {
             .insert("Origin", format!("http://{host}").parse().unwrap());
         req.headers_mut().insert(
             "Sec-WebSocket-Protocol",
-            format!("monitor.{token}").parse().unwrap(),
+            format!("monitor, monitor.{token}").parse().unwrap(),
         );
         let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
         let seen = tokio::time::timeout(Duration::from_secs(5), async {
@@ -286,7 +316,7 @@ mod tests {
             .insert("Origin", format!("http://{host}").parse().unwrap());
         req.headers_mut().insert(
             "Sec-WebSocket-Protocol",
-            format!("monitor.{token}").parse().unwrap(),
+            format!("monitor, monitor.{token}").parse().unwrap(),
         );
         let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -368,7 +398,7 @@ mod tests {
             .insert("Origin", format!("http://{host}").parse().unwrap());
         req.headers_mut().insert(
             "Sec-WebSocket-Protocol",
-            format!("monitor.{token}").parse().unwrap(),
+            format!("monitor, monitor.{token}").parse().unwrap(),
         );
         let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
         // No approval line is ticked and there is no marker, so the gate asks for a review.
@@ -444,6 +474,72 @@ mod tests {
                 .status,
             404
         );
+    }
+
+    #[tokio::test]
+    async fn a_plan_directory_created_after_start_gets_a_gate_and_docs_without_restart() {
+        use crate::http::testing::request;
+        let rig = rig(false);
+        let docs = rig.cli.project.join("docs/plan");
+        std::fs::remove_dir_all(&docs).unwrap();
+        let (addr, out, diag) = boot(&rig, &Recorder::default()).await;
+        let host = format!("127.0.0.1:{}", addr.port());
+        let page = get_raw(addr, &host, &format!("/?launch={}", code_of(&out))).await;
+        let token = page_token(&page.body).to_string();
+        let origin = format!("http://{host}");
+        let h = [
+            ("x-monitor-token", token.as_str()),
+            ("origin", origin.as_str()),
+            ("content-type", "application/json"),
+            ("sec-fetch-site", "same-origin"),
+        ];
+        let call = |method, path| request(addr, method, path, &host, &h, b"{}");
+        assert_eq!(call("GET", "/api/docs").await.status, 404);
+        let dialog = call("POST", "/api/gate/dialog").await;
+        assert!(dialog.body.contains("gate_hidden"), "{}", dialog.body);
+
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(docs.join("plan.md"), "- [ ] Plan approved\n").unwrap();
+
+        // The page is told by the socket, which is what makes the editor list again.
+        assert!(socket_shows(addr, &token, "ReviewAndApprove").await);
+        let list = call("GET", "/api/docs").await;
+        assert_eq!(list.status, 200);
+        assert!(list.body.contains("plan.md"), "{}", list.body);
+        // The reason was logged once, however often the directory was looked for.
+        let logged = diag_text(&diag);
+        assert_eq!(logged.matches("no docs/plan").count(), 1, "{logged}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_linked_plan_directory_is_refused_with_the_reason_logged_and_no_path() {
+        let rig = rig(false);
+        let docs = rig.cli.project.join("docs/plan");
+        let aside = rig.cli.project.join("aside");
+        std::fs::rename(&docs, &aside).unwrap();
+        std::os::unix::fs::symlink(&aside, &docs).unwrap();
+        let (_, _, diag) = boot(&rig, &Recorder::default()).await;
+        let logged = diag_text(&diag);
+        assert!(logged.contains("docs/plan refused"), "{logged}");
+        assert!(
+            !logged.contains(rig.cli.project.to_str().unwrap()),
+            "{logged}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_swapped_for_a_link_after_start_gets_no_plan_store() {
+        let rig = rig(false);
+        let project = rig.cli.project.clone();
+        let audit = Arc::new(StreamAudit::new(Arc::new(Mutex::new(Vec::new()))));
+        assert!(open_plan_dir(&project, audit.clone()).is_ok());
+        let moved = project.with_file_name("moved");
+        std::fs::rename(&project, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &project).unwrap();
+        let got = open_plan_dir(&project, audit);
+        assert!(matches!(got, Err(StoreError::Unsafe)));
     }
 
     #[tokio::test]

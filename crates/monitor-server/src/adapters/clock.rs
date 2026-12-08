@@ -23,6 +23,8 @@ impl Clock for SystemClock {
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
     }
 
+    /// `Instant` stands still while a Mac sleeps, so a caller that needs real age must also
+    /// compare `now_ms`.
     fn monotonic_ms(&self) -> u64 {
         u64::try_from(started().elapsed().as_millis()).unwrap_or(u64::MAX)
     }

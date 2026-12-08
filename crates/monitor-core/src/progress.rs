@@ -288,7 +288,8 @@ mod tests {
         let rows = parse_progress(&md);
         let task_lines = md.lines().filter(|l| is_task_line(l)).count();
         assert!(task_lines > 0);
-        assert_eq!(rows.len(), task_lines);
+        // The parser keeps the newest rows only, so the count is capped as it is.
+        assert_eq!(rows.len(), task_lines.min(MAX_PROGRESS_ROWS));
         assert!(rows.iter().all(|r| r.turn <= 4));
     }
 
@@ -543,6 +544,32 @@ mod tests {
                     prop_assert!(!r.id.is_empty());
                     prop_assert!(r.id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')));
                     prop_assert!(r.turn <= 4);
+                }
+            }
+
+            /// The id cell is arbitrary, inside an otherwise valid row, so the id
+            /// branches are reached on every case.
+            #[test]
+            fn an_arbitrary_id_cell_is_reduced_to_the_safe_charset(
+                cell in any::<String>(),
+                st in arb_state(),
+                turn in 0u8..=4,
+            ) {
+                let cell = cell.replace(['|', '\n'], "");
+                let md = format!("| {cell} | {} | {turn} | x |", name(st));
+                let rows = parse_progress(&md);
+                let want: String = cell
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+                    .take(MAX_ID_CHARS)
+                    .collect();
+                if is_slice_row(&cell) || want == "." || want == ".." {
+                    prop_assert!(rows.is_empty());
+                } else {
+                    let expect = if want.is_empty() { "unnamed" } else { want.as_str() };
+                    prop_assert_eq!(rows.len(), 1);
+                    prop_assert_eq!(rows[0].id.as_str(), expect);
+                    prop_assert_eq!(rows[0].turn, turn);
                 }
             }
 

@@ -29,6 +29,38 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT INT TERM
+
+forget_pid() { # drop a reaped PID so cleanup never signals a recycled one
+  local keep=() p
+  for p in ${pids[@]+"${pids[@]}"}; do [ "$p" = "$1" ] || keep+=("$p"); done
+  pids=(${keep[@]+"${keep[@]}"})
+}
+
+# Runs a command with a time limit in seconds (macOS has no timeout(1)); a hung
+# command is killed and the call returns non-zero.
+with_timeout() {
+  local limit="$1"
+  shift
+  "$@" &
+  local cmd=$! waited=0
+  while kill -0 "$cmd" 2>/dev/null; do
+    if [ "$waited" -ge "$((limit * 10))" ]; then
+      kill "$cmd" 2>/dev/null || true
+      wait "$cmd" 2>/dev/null || true
+      echo "timed out after ${limit} s: $1" >&2
+      return 124
+    fi
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  wait "$cmd"
+}
+
+# Tags become spaces, then the common HTML entities are decoded (ampersand last).
+dom_text() {
+  sed -e 's/<[^>]*>/ /g' -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' \
+    -e "s/&#39;/'/g" -e 's/&amp;/\&/g' "$1" | tr -s ' \n' | grep -v '^ *$' || true
+}
 mkdir -p "$work/app" "$work/home"
 
 start_server() {
@@ -78,25 +110,32 @@ if [ -z "$chrome" ]; then
   echo "No headless Chrome found (set CHROME=...). Manual step: scripts/verify-s1.sh --serve," >&2
   echo "open the URL, press Enter, and save a screenshot to docs/proof/s1-walking-skeleton.png." >&2
   wait "$replay_pid"
+  forget_pid "$replay_pid"
   exit 0
 fi
 
 # Wait out the replay, then the window, so the page shows the end state: edits in, agents asleep.
 wait "$replay_pid"
+forget_pid "$replay_pid"
 sleep "$((window + 2))"
 mkdir -p "$(dirname "$proof")"
 # Headless Chrome sometimes dumps before the socket has delivered the snapshot
 # ("Connecting..."), so try up to five times. Each try needs a fresh launch
 # code, hence a fresh server on the same finished session.
 for attempt in 1 2 3 4 5; do
-  "$chrome" --headless=new --disable-gpu --no-first-run --user-data-dir="$work/chrome$attempt" \
-    --virtual-time-budget=8000 --dump-dom "$url" >"$work/dom.html" 2>/dev/null || true
-  if grep -q 'asleep' "$work/dom.html"; then break; fi
+  with_timeout 60 "$chrome" --headless=new --disable-gpu --no-first-run \
+    --user-data-dir="$work/chrome$attempt" --virtual-time-budget=8000 \
+    --dump-dom "$url" >"$work/dom.html" 2>/dev/null || true
+  text="$(dom_text "$work/dom.html")"
+  # Both agents must show asleep, or the page had not caught up with the finished session.
+  if printf '%s' "$text" | grep -qF "developer asleep" &&
+    printf '%s' "$text" | grep -qF "code-reviewer asleep"; then break; fi
   echo "attempt $attempt: page had not connected, retrying" >&2
   kill "$server_pid" 2>/dev/null || true
+  wait "$server_pid" 2>/dev/null || true
+  forget_pid "$server_pid"
   start_server
 done
-text="$(sed -e 's/<[^>]*>/ /g' "$work/dom.html" | tr -s ' \n' | grep -v '^ *$' || true)"
 
 fail=0
 check() { # description, grep -F needle, expected presence

@@ -1,10 +1,25 @@
 //! Approval nonce lifecycle. One outstanding nonce; the caller supplies ids (from the entropy
-//! port) and the clock, so this stays pure.
+//! port) and the time, so this stays pure.
 
 use super::hash::BlobHash;
 
 /// 10 minutes.
 pub const NONCE_TTL_MS: u64 = 600_000;
+
+/// Both clocks at one moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockPair {
+    pub mono_ms: u64,
+    pub wall_ms: u64,
+}
+
+/// How old a nonce is: the longer of the two elapsed times. The monotonic clock stops while the
+/// machine sleeps and the wall clock can be set back, so neither is enough alone. A clock that
+/// reads earlier than at issue counts as no time passed.
+pub fn nonce_age_ms(issued: ClockPair, now: ClockPair) -> u64 {
+    let mono = now.mono_ms.saturating_sub(issued.mono_ms);
+    mono.max(now.wall_ms.saturating_sub(issued.wall_ms))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NonceStatus {
@@ -209,6 +224,40 @@ mod tests {
         assert!(matches!(b.status().unwrap().1, NonceStatus::Issued { .. }));
         b.tick(NONCE_TTL_MS);
         assert_eq!(b.status().unwrap().1, &NonceStatus::Expired);
+    }
+
+    fn at(mono_ms: u64, wall_ms: u64) -> ClockPair {
+        ClockPair { mono_ms, wall_ms }
+    }
+
+    #[test]
+    fn age_is_the_longer_of_the_two_elapsed_times() {
+        // Asleep: the monotonic clock stood still. Set back: the wall clock ran backwards.
+        assert_eq!(nonce_age_ms(at(5, 100), at(5, 900)), 800);
+        assert_eq!(nonce_age_ms(at(5, 100), at(45, 0)), 40);
+    }
+
+    /// Readings anywhere, and readings within a few lives of each other.
+    fn readings() -> impl Strategy<Value = (u64, u64)> {
+        prop_oneof![
+            (any::<u64>(), any::<u64>()),
+            (0..4 * NONCE_TTL_MS, 0..4 * NONCE_TTL_MS),
+            (0..NONCE_TTL_MS).prop_map(|a| (a, a + NONCE_TTL_MS)),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(1024))]
+
+        #[test]
+        fn expires_when_either_elapsed_time_reaches_the_life(m in readings(), w in readings()) {
+            let (at_issue, now) = (at(m.0, w.0), at(m.1, w.1));
+            let past = |from: u64, to: u64| to.checked_sub(from).is_some_and(|d| d >= NONCE_TTL_MS);
+            // The book is given ages: issued at zero.
+            let mut b = issued("n1", 0);
+            let got = b.redeem(&id("n1"), &h(2), nonce_age_ms(at_issue, now));
+            prop_assert_eq!(got.is_err(), past(m.0, m.1) || past(w.0, w.1));
+        }
     }
 
     #[test]

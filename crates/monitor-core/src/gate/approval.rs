@@ -16,10 +16,18 @@ pub enum Step {
     PlanUnchanged,
     MarkerWritten,
     Done,
-    /// A step failed; the nonce is still live and must be consumed next.
+    /// A step failed. The trace ends here when the failure came before any nonce was spent.
     Failed(Failure),
     /// The nonce is consumed after a failure, so a retry needs a fresh dialog.
     FailedConsumed(Failure),
+}
+
+/// The one store action a step waits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    TickPlan,
+    WriteMarker,
+    ConsumeNonce,
 }
 
 /// What the store reported for the step that just ran.
@@ -57,6 +65,17 @@ impl Step {
                 from: self,
                 outcome,
             }),
+        }
+    }
+
+    /// The action to run next, or `None` once the run is over. The plan is always ticked
+    /// before the marker is written, and a failure still consumes the nonce.
+    pub fn next_action(self) -> Option<Action> {
+        match self {
+            Step::Validated => Some(Action::TickPlan),
+            Step::PlanTicked | Step::PlanUnchanged => Some(Action::WriteMarker),
+            Step::MarkerWritten | Step::Failed(_) => Some(Action::ConsumeNonce),
+            Step::Done | Step::FailedConsumed(_) => None,
         }
     }
 
@@ -207,16 +226,16 @@ mod tests {
     fn run(store: &mut Store, fault: Fault) -> Step {
         let date = ApprovalDate::new(3, 12, 2026).unwrap();
         let mut step = Step::START;
-        for action in 0..3 {
+        let mut index = 0;
+        while let Some(action) = step.next_action() {
             match fault {
-                Fault::Crash(n) if n == action => return step,
-                Fault::Fail(n) if n == action => {
-                    let f = [
-                        Failure::PlanWrite,
-                        Failure::MarkerWrite,
-                        Failure::MarkerWrite,
-                    ][action];
-                    // Consumption is infallible, so action 2 cannot fail. A failure still
+                Fault::Crash(n) if n == index => return step,
+                Fault::Fail(n) if n == index => {
+                    let f = match action {
+                        Action::TickPlan => Failure::PlanWrite,
+                        _ => Failure::MarkerWrite,
+                    };
+                    // Consumption is infallible, so that action cannot fail. A failure still
                     // consumes the nonce: a retry needs a fresh dialog.
                     return step
                         .apply(Outcome::Failed(f))
@@ -226,7 +245,7 @@ mod tests {
                 _ => {}
             }
             let outcome = match action {
-                0 => {
+                Action::TickPlan => {
                     let t = tick_plan_approved(&store.plan).expect("generated plan ticks");
                     store.plan = t.bytes;
                     if t.changed {
@@ -235,7 +254,7 @@ mod tests {
                         Outcome::AlreadyTicked
                     }
                 }
-                1 => {
+                Action::WriteMarker => {
                     let m = Marker {
                         date,
                         hash: BlobHash::of_blob(&store.plan),
@@ -244,11 +263,31 @@ mod tests {
                     store.marker_written = true;
                     Outcome::MarkerWritten
                 }
-                _ => Outcome::NonceConsumed,
+                Action::ConsumeNonce => Outcome::NonceConsumed,
             };
             step = step.apply(outcome).expect("driver only takes legal steps");
+            index += 1;
         }
         step
+    }
+
+    #[test]
+    fn next_action_is_the_one_legal_action_per_step() {
+        let outcome_of = |a: Action| match a {
+            Action::TickPlan => Outcome::Ticked,
+            Action::WriteMarker => Outcome::MarkerWritten,
+            Action::ConsumeNonce => Outcome::NonceConsumed,
+        };
+        for s in STEPS {
+            for a in [Action::TickPlan, Action::WriteMarker, Action::ConsumeNonce] {
+                assert_eq!(
+                    s.apply(outcome_of(a)).is_ok(),
+                    s.next_action() == Some(a),
+                    "{s:?} {a:?}"
+                );
+            }
+            assert_eq!(s.next_action().is_none(), s.is_terminal(), "{s:?}");
+        }
     }
 
     fn plan(approved_state: char, tail: &str) -> Vec<u8> {
@@ -299,9 +338,11 @@ mod tests {
             let before = s.gate();
             prop_assert!(!approved(before));
             let step = run(&mut s, f);
+            // The model's own flag decides, not the store's: Approved needs the marker step.
             if approved(s.gate()) {
-                prop_assert!(s.marker_written);
+                prop_assert!(step.marker_reached());
             }
+            prop_assert_eq!(step.marker_reached(), s.marker_written);
             if matches!(f, Fault::Fail(_)) {
                 prop_assert!(matches!(step, Step::FailedConsumed(_)));
             }

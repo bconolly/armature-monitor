@@ -54,6 +54,11 @@ impl EditorUi {
         request
     }
 
+    /// The generation a read just sent was issued under; its reply is tagged with it.
+    pub fn read_generation(&self) -> u64 {
+        self.core.read_generation()
+    }
+
     fn draw<D: Form>(&self, dom: &D, v: &View) {
         self.draw_docs(dom, v);
         if let Some(l) = dom.by_id(LABEL_ID) {
@@ -77,7 +82,7 @@ impl EditorUi {
             }
         }
         if let Some(n) = dom.by_id(NOTE_ID) {
-            dom.set_text(&n, v.notice.unwrap_or_default());
+            dom.set_text(&n, v.notice.as_deref().unwrap_or_default());
         }
         self.draw_diff(dom, v);
     }

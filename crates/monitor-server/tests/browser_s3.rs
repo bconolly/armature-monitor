@@ -30,6 +30,16 @@ macro_rules! chrome_or_skip {
     };
 }
 
+/// The hash cross-check needs git itself; without it the test skips with a message.
+macro_rules! git_or_skip {
+    () => {
+        if Command::new("git").arg("--version").output().is_err() {
+            eprintln!("SKIP browser_s3: git not found, the hash cross-check needs it");
+            return;
+        }
+    };
+}
+
 /// Git's own blob hash of some bytes; the oracle the marker is checked against. Used
 /// here only: the monitor never shells out to git.
 fn git_hash_stdin(bytes: &[u8]) -> String {
@@ -75,10 +85,24 @@ async fn shot(page: &mut Page, rig: &Rig, name: &str) {
     assert_eq!(&std::fs::read(&png).unwrap()[1..4], b"PNG");
 }
 
-/// Requests the page has made whose URL contains `path`.
+/// Counts the page's XHRs at `send`, in a list the page itself keeps, so a request still in
+/// flight is counted (Resource Timing only lists finished ones). Call once the page is up.
+async fn track_requests(page: &mut Page) {
+    page.eval(
+        "(() => { window.__sent = []; const o = XMLHttpRequest.prototype.open, s = XMLHttpRequest.prototype.send; \
+         XMLHttpRequest.prototype.open = function (m, u) { this.__u = String(u); return o.apply(this, arguments); }; \
+         XMLHttpRequest.prototype.send = function () { window.__sent.push(this.__u); return s.apply(this, arguments); }; \
+         return true; })()",
+    )
+    .await;
+}
+
+/// Requests sent since `track_requests` whose URL contains `path`. The short pause lets an
+/// event handler queued by the last click or key run before the count is read.
 async fn requests(page: &mut Page, path: &str) -> u64 {
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let js = format!(
-        "performance.getEntriesByType('resource').filter(e => e.name.includes({})).length",
+        "window.__sent.filter(u => u.includes({})).length",
         json!(path)
     );
     page.eval(&js).await.as_u64().unwrap()
@@ -157,10 +181,12 @@ fn is_date(s: &str) -> bool {
 
 #[tokio::test]
 async fn gate_runs_from_hidden_through_approval_and_back_to_plan_changed() {
+    git_or_skip!();
     let browser = chrome_or_skip!();
     let rig = Rig::start_with_plan_dir();
     let mut page = browser.open(&rig.launch_url()).await;
     page.wait_for_text("Connected").await;
+    track_requests(&mut page).await;
 
     // AC-14: no plan.md, no control in the DOM and no space kept for it.
     let hidden = page
@@ -369,13 +395,13 @@ async fn a_crash_after_the_plan_write_never_reads_approved() {
         .eval("document.getElementById('gate-note').innerText")
         .await;
     assert!(note.as_str().unwrap().contains("not accepted"), "{note}");
-    assert!(!gate_text(&mut page).await.starts_with("Plan approved"));
 
     // With the fault gone, the ticked plan and no marker read Plan changed, never Approved.
     std::fs::remove_file(marker_path(&rig)).unwrap();
     rig.write_plan(TICKED); // same bytes: wakes the watcher
     page.click("#gate-cancel").await;
     page.wait_for_text("Plan changed: re-approve").await;
+    assert_eq!(gate_text(&mut page).await, "Plan changed: re-approve");
     assert!(!page.text().await.contains("Plan approved 0"));
     // The refused approval is the one failed request Chrome logs.
     assert_console_errors(&mut page, &["/api/gate/approve"]).await;
@@ -383,6 +409,7 @@ async fn a_crash_after_the_plan_write_never_reads_approved() {
 
 #[tokio::test]
 async fn a_ticked_plan_with_no_marker_or_an_old_one_reads_plan_changed_never_approved() {
+    git_or_skip!();
     let browser = chrome_or_skip!();
     let rig = Rig::start_with_plan_dir();
     let mut page = browser.open(&rig.launch_url()).await;
@@ -393,7 +420,10 @@ async fn a_ticked_plan_with_no_marker_or_an_old_one_reads_plan_changed_never_app
     page.wait_for_text("Plan changed: re-approve").await;
     assert_eq!(gate_text(&mut page).await, "Plan changed: re-approve");
 
-    // Or the previous marker, whose hash cannot be the ticked plan's.
+    // Or the previous marker, whose hash cannot be the ticked plan's. Move the gate to
+    // another state first so waiting for Plan changed proves a fresh push.
+    rig.write_plan(PLAN);
+    page.wait_for_text("Review and approve plan").await;
     let old = git_hash_stdin(PLAN.as_bytes());
     std::fs::write(marker_path(&rig), format!("01/12/2026\n{old}\n")).unwrap();
     rig.write_plan(&format!("{TICKED}x\n"));

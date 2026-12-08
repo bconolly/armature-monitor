@@ -637,7 +637,7 @@ mod tests {
         fn each_shape_in_arbitrary_text_is_redacted_and_idempotent(
             pre in "[^Q]{0,60}",
             post in "[^Q]{0,60}",
-            which in 0usize..21,
+            which in 0..shapes().len(),
             pad in prop::option::of(16_300usize..16_420),
         ) {
             let secret = shapes()[which].clone();

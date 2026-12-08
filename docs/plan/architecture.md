@@ -128,6 +128,8 @@ What is defended: other web pages in any browser (CSRF), DNS rebinding, other OS
 
 What is not defended, and accepted by the owner (D-1): a process running as the owner's own user. An agent with shell access can start its own copy of the monitor, read the token it prints, and curl the approve endpoint, or simply run the same `printf` the `plan-approval` skill runs. The monitor adds no capability that same-user shell access does not already have. The controls against that are Claude Code's permission rules on Bash and the `ask` rule on `docs/plan/APPROVED`, not this server. Also not defended: the microsecond window between the final hash check and the rename. Note too that Armature's `plan-gate.sh` checks only that `APPROVED` exists, so "Plan changed: re-approve" in the monitor is information for the owner; agents are not blocked by it until the marker is removed.
 
+Note on `--open`: the launch URL is passed to the OS opener as a command-line argument, and the browser it starts may keep it in its own arguments, so the code can show in the process list before it has been redeemed. Another OS user who reads it and redeems it first gets the browser token; the owner's page is then refused and the terminal prints the "already used" hint, so restart. Starting without `--open` keeps the URL off any command line until the owner opens it.
+
 ## How to run it
 
 - Boot: `bash scripts/build.sh && ./target/release/armature-monitor --project <dir> --open` (flags: `--project`, `--session`, `--port`, `--open`, `--claude-home` for tests and replays, `--active-window` default 30 s).

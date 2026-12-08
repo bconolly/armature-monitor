@@ -15,6 +15,7 @@ Add a row when a defect is found after both reviewers passed. A second row for t
 | 03/12/2026 | T32 | No bench or shelf is drawn, so sleeping crabs float although AC-2 asks for them resting on the bench | judge | code-reviewer | 1 |
 | 03/12/2026 | T35 | No test that the typing-in animation stops under reduced motion, which AC-29 asks to be checked by test | judge | code-reviewer | 1 |
 | 03/12/2026 | T34 | A reviewing crab with no tool use shows no role line, which AC-3 asks for | judge | code-reviewer | 1 |
+| 08/12/2026 | T49 | The swap race test depended on timing and failed on CI; neither reviewer ran it repeatedly or under load (fixed in SH-fix2, not yet confirmed on Linux CI) | CI | code-reviewer | 1 |
 
 ## Results
 
@@ -23,3 +24,4 @@ Add a row when a defect is found after both reviewers passed. A second row for t
 | 03/12/2026 | armature-monitor | S4 | Acceptance criteria | fail | SCORE: 3 of 7 met |
 | 03/12/2026 | armature-monitor | S4 | Acceptance criteria | fail | SCORE: 6 of 7 met |
 | 03/12/2026 | armature-monitor | S4 | Acceptance criteria | pass | SCORE: 7 of 7 met |
+| 08/12/2026 | armature-monitor | SH | Acceptance criteria | pass | SCORE: 20 of 20 met |

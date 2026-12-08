@@ -1,13 +1,15 @@
 //! `/api/docs`: list, read and compare-and-write the allow-listed plan
 //! documents. This layer checks the guard, the content type and the body cap,
-//! and maps the service's reply; the rules live in `app::docs`.
+//! and maps the service's reply; the rules live in `app::docs`. The guard wraps
+//! each route, so it answers before any path or body is parsed.
 
 use std::fmt;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -19,7 +21,8 @@ use crate::ports::PlanStore;
 /// Browsers omit Origin on same-origin GET fetches, so a missing one is
 /// accepted on reads. A present Origin must still match exactly, and the token
 /// header (which a foreign page cannot send without a failed preflight) and the
-/// exact Host are still required. Writes stay exact.
+/// exact Host are still required. Writes stay exact. An Origin-less read whose
+/// fetch metadata names another site is refused too.
 pub const GET_ORIGIN_RULE: OriginRule = OriginRule::AbsentOrExact;
 
 pub struct DocsState {
@@ -35,23 +38,53 @@ impl fmt::Debug for DocsState {
 }
 
 pub fn router(guard: Guard, store: Option<Arc<dyn PlanStore>>) -> Router {
+    let state = Arc::new(DocsState { guard, store });
+    // A method router's layer also covers its 405 answer.
+    let check = from_fn_with_state(state.clone(), guarded);
     Router::new()
-        .route("/api/docs", get(list))
-        .route("/api/docs/{name}", get(read).put(write))
-        .with_state(Arc::new(DocsState { guard, store }))
+        .route("/api/docs", get(list).layer(check.clone()))
+        .route("/api/docs/{name}", get(read).put(write).layer(check))
+        .with_state(state)
 }
 
 pub(crate) const TOKEN_HEADER: &str = "x-monitor-token";
 
-impl DocsState {
-    fn allowed(&self, headers: &HeaderMap, rule: OriginRule) -> bool {
-        let presented = Presented {
-            host: headers.get(header::HOST).map(|v| v.as_bytes()),
-            origin: headers.get(header::ORIGIN).map(|v| v.as_bytes()),
-            token: headers.get(TOKEN_HEADER).map(|v| v.as_bytes()),
-        };
-        self.guard.check(&presented, rule).is_ok()
+/// Host, Origin under `rule`, and token.
+pub(crate) fn passes(guard: &Guard, headers: &HeaderMap, rule: OriginRule) -> bool {
+    let presented = Presented {
+        host: headers.get(header::HOST).map(|v| v.as_bytes()),
+        origin: headers.get(header::ORIGIN).map(|v| v.as_bytes()),
+        token: headers.get(TOKEN_HEADER).map(|v| v.as_bytes()),
+    };
+    guard.check(&presented, rule).is_ok()
+}
+
+const FETCH_SITE: &str = "sec-fetch-site";
+
+/// Browsers set `Sec-Fetch-Site` themselves and a page cannot change it. A non-browser client
+/// can forge it, so this narrows the callers and is not a control on its own.
+pub(crate) fn same_origin_fetch(headers: &HeaderMap) -> bool {
+    headers
+        .get(FETCH_SITE)
+        .is_some_and(|v| v.as_bytes() == b"same-origin")
+}
+
+async fn guarded(State(st): State<Arc<DocsState>>, req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    let read = matches!(*req.method(), Method::GET | Method::HEAD);
+    let rule = if read {
+        GET_ORIGIN_RULE
+    } else {
+        OriginRule::Exact
+    };
+    // Without an Origin, fetch metadata is the only other word on where a read came from.
+    let elsewhere = !headers.contains_key(header::ORIGIN)
+        && headers.contains_key(FETCH_SITE)
+        && !same_origin_fetch(headers);
+    if !passes(&st.guard, headers, rule) || elsewhere {
+        return StatusCode::FORBIDDEN.into_response();
     }
+    next.run(req).await
 }
 
 /// The store calls block on disk IO, so they run off the async threads.
@@ -79,21 +112,11 @@ pub(crate) fn send(reply: Reply) -> Response {
         .into_response()
 }
 
-async fn list(State(st): State<Arc<DocsState>>, headers: HeaderMap) -> Response {
-    if !st.allowed(&headers, GET_ORIGIN_RULE) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
+async fn list(State(st): State<Arc<DocsState>>) -> Response {
     run(&st, |store| docs::list(store)).await
 }
 
-async fn read(
-    State(st): State<Arc<DocsState>>,
-    headers: HeaderMap,
-    Path(name): Path<String>,
-) -> Response {
-    if !st.allowed(&headers, GET_ORIGIN_RULE) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
+async fn read(State(st): State<Arc<DocsState>>, Path(name): Path<String>) -> Response {
     run(&st, move |store| docs::get(store, &name)).await
 }
 
@@ -112,9 +135,6 @@ async fn write(
     req: Request<Body>,
 ) -> Response {
     let (parts, body) = req.into_parts();
-    if !st.allowed(&parts.headers, OriginRule::Exact) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
     if !is_json(&parts.headers) {
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     }
@@ -132,6 +152,7 @@ mod tests {
     use crate::http::testing::{request, serve};
     use crate::ports::{AuditLine, AuditLog};
     use monitor_core::gate::BlobHash;
+    use proptest::prelude::*;
     use std::net::SocketAddr;
     use std::sync::Mutex;
 
@@ -162,7 +183,7 @@ mod tests {
         let store = FsPlanStore::new(dir.path(), audit.clone()).unwrap();
         let l = crate::http::bind_loopback(0).await.unwrap();
         let addr = l.local_addr().unwrap();
-        let guard = Guard::new(addr.port(), TOKEN);
+        let guard = Guard::new(addr.port(), TOKEN).expect("token");
         serve(l, router(guard, Some(Arc::new(store))));
         Rig {
             dir,
@@ -341,7 +362,7 @@ mod tests {
             .await;
             assert_eq!(res.status, 415, "{ct:?}");
         }
-        let mut h = r.headers(&[("content-type", "Application/JSON; charset=utf-8")]);
+        let h = r.headers(&[("content-type", "Application/JSON; charset=utf-8")]);
         let res = request(
             r.addr,
             "PUT",
@@ -352,7 +373,6 @@ mod tests {
         )
         .await;
         assert_eq!(res.status, 200);
-        h.clear();
         assert_eq!(r.plan_on_disk(), b"n");
     }
 
@@ -392,7 +412,10 @@ mod tests {
     async fn without_a_plan_directory_every_route_is_404() {
         let l = crate::http::bind_loopback(0).await.unwrap();
         let addr = l.local_addr().unwrap();
-        serve(l, router(Guard::new(addr.port(), TOKEN), None));
+        serve(
+            l,
+            router(Guard::new(addr.port(), TOKEN).expect("token"), None),
+        );
         let host = format!("127.0.0.1:{}", addr.port());
         let origin = format!("http://{host}");
         let h = [("x-monitor-token", TOKEN), ("origin", origin.as_str())];
@@ -449,5 +472,76 @@ mod tests {
         .await;
         assert_eq!(res.status, 403);
         assert_eq!(r.plan_on_disk(), b"old\n");
+    }
+
+    #[tokio::test]
+    async fn a_bad_encoding_without_the_token_is_403_not_400() {
+        let r = rig().await;
+        for method in ["GET", "PUT"] {
+            let res = request(r.addr, method, "/api/docs/%ff", &r.host, &[], b"{}").await;
+            assert_eq!(res.status, 403, "{method}");
+        }
+        // With the token the path is parsed as before.
+        assert_eq!(r.get("/api/docs/%ff").await.status, 400);
+    }
+
+    #[tokio::test]
+    async fn an_origin_less_get_that_says_it_is_not_same_origin_is_refused() {
+        let r = rig().await;
+        for path in ["/api/docs", "/api/docs/plan.md"] {
+            for (site, status) in [
+                ("cross-site", 403),
+                ("same-site", 403),
+                ("none", 403),
+                ("", 403),
+                ("same-origin", 200),
+            ] {
+                let h = [("x-monitor-token", TOKEN), ("sec-fetch-site", site)];
+                for method in ["GET", "HEAD"] {
+                    let res = request(r.addr, method, path, &r.host, &h, b"").await;
+                    assert_eq!(res.status, status, "{method} {path} {site:?}");
+                }
+            }
+        }
+    }
+
+    /// One path segment: plain bytes, valid and broken percent escapes.
+    const SEGMENT: &str = "([A-Za-z0-9._~-]|%[0-9a-fA-F]{2}|%[g-z]{0,2}|%){1,12}";
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn without_the_token_every_docs_request_is_403(
+            segment in SEGMENT,
+            list_route in any::<bool>(),
+            query in "(\\?[a-z=&%]{0,8})?",
+            method in prop::sample::select(vec!["GET", "HEAD", "PUT", "POST", "DELETE", "OPTIONS"]),
+            token in prop::option::of("[0-9a-f]{0,40}"),
+            origin in any::<bool>(),
+            json in any::<bool>(),
+            body in prop::collection::vec(any::<u8>(), 0..64),
+        ) {
+            let path = if list_route {
+                format!("/api/docs{query}")
+            } else {
+                format!("/api/docs/{segment}{query}")
+            };
+            let status = tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let r = rig().await;
+                let mut h = Vec::new();
+                if let Some(t) = &token {
+                    h.push(("x-monitor-token", t.as_str()));
+                }
+                if origin {
+                    h.push(("origin", r.origin.as_str()));
+                }
+                if json {
+                    h.push(("content-type", "application/json"));
+                }
+                request(r.addr, method, &path, &r.host, &h, &body).await.status
+            });
+            prop_assert_eq!(status, 403, "{} {}", method, path);
+        }
     }
 }

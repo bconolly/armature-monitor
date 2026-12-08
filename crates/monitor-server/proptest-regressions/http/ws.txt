@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc eda14409104a0f68c62c0c1d908251e4b1f33a37da37abd5236e53a6f34fca9f # shrinks to lines = [["monitor.0123456789abcdef0123456789abcdef"]]

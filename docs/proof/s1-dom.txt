@@ -1,13 +1,23 @@
-# S1 DOM text, headless Chrome, replayed fake session (2026-12-02T11:30:55Z)
+# S1 DOM text, headless Chrome, replayed fake session (2026-12-07T01:05:08Z)
 # The launch URL and token are not recorded.
  Armature Monitor 
  Armature Monitor 
  Connected. 
+ Approve plan 
+ Cancel 
+ Approve plan 
+ Plan documents 
+ Edit document 
+ Review diff 
+ Save 
+ Reload from disk 
+ Scene 
+ WebGPU required 
  Agents 
  developer asleep code-reviewer asleep 
+ Tasks 
  Recent edits 
- /work/src/parser.rs by developer const KEY: &amp;str = "[REDACTED]";
-fn parse() { todo!() } 
+ /work/src/parser.rs 1 - fn parse () {} 1 + const KEY : & str = "[REDACTED]" ; 2 + fn parse () { todo !() } 
 ok   roster lists the developer
 ok   roster lists the code-reviewer
 ok   the developer is asleep after the window

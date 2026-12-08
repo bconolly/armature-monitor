@@ -38,7 +38,7 @@ async fn headless_chrome_reads_the_live_page() {
     rig.append_edit("src/second.rs", "fn second() {}");
     page.wait_for_text("src/second.rs").await;
 
-    // Keyboard: a tall page scrolls on PageDown and End (AC-13 keyboard scroll).
+    // Keyboard: a tall page scrolls on PageDown, and Home takes it back (AC-13 keyboard scroll).
     page.eval("document.body.style.minHeight='5000px'; window.scrollY")
         .await;
     page.press_key("PageDown").await;
@@ -60,4 +60,17 @@ async fn headless_chrome_reads_the_live_page() {
         .filter(|e| !e.contains("/favicon.ico"))
         .collect();
     assert!(errors.is_empty(), "console errors: {errors:?}");
+}
+
+/// A mistyped `CHROME` must fail the run loudly, not skip every browser test.
+#[test]
+#[should_panic(expected = "is not a file")]
+fn a_bad_explicit_chrome_path_panics() {
+    common::browser::resolve_chrome(Some("/no/such/chrome".into()));
+}
+
+#[test]
+fn no_explicit_chrome_path_falls_back_to_the_search() {
+    // Whatever the machine has, an unset variable never panics.
+    let _ = common::browser::resolve_chrome(None);
 }

@@ -6,15 +6,19 @@
 //! lines shown here are clipped again before they are highlighted, so the
 //! highlighter never sees more than the diff caps allow.
 
-use crate::diff::{diff_lines, DiffKind, DiffLine, MAX_LINE_LEN};
+use crate::diff::{diff, Diff, DiffKind, MAX_LINE_LEN};
 use crate::highlight::{highlight_line, Span};
 use crate::{Activity, Edit, Snapshot};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 /// Most gutter rows drawn for one edit; the rest are counted in `more`.
 pub const MAX_ROWS: usize = 400;
 
-/// The agent writing a tab's file. `class` is one of a fixed set of CSS
-/// class names, never text taken from the agent name.
+/// The agent writing a tab's file. `class` is the whole class attribute, one
+/// of a fixed set of compile-time strings, never text taken from the agent
+/// name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chip {
     pub agent: String,
@@ -47,26 +51,27 @@ pub struct CodeView {
     pub more: usize,
 }
 
-/// Fixed persona classes; the colours live in the stylesheet.
+/// Fixed chip classes (`chip` plus the persona); the colours live in the
+/// stylesheet.
 pub fn persona_class(name: &str) -> &'static str {
     let n = name.to_ascii_lowercase();
     let has = |s: &str| n.contains(s);
     if has("security") {
-        "p-security"
+        "chip p-security"
     } else if has("code") && has("review") {
-        "p-code-reviewer"
+        "chip p-code-reviewer"
     } else if has("architect") {
-        "p-architect"
+        "chip p-architect"
     } else if has("developer") {
-        "p-developer"
+        "chip p-developer"
     } else if has("judge") {
-        "p-judge"
+        "chip p-judge"
     } else if has("designer") {
-        "p-designer"
+        "chip p-designer"
     } else if has("reader") {
-        "p-reader"
+        "chip p-reader"
     } else {
-        "p-generic"
+        "chip p-generic"
     }
 }
 
@@ -87,6 +92,63 @@ pub fn build(snap: &Snapshot) -> CodeView {
 /// The panel with `path`'s tab showing its latest edit, as a click on that
 /// tab would; an unknown path shows the latest edit's file.
 pub fn view_of(snap: &Snapshot, path: &str) -> CodeView {
+    view_with(snap, path, rows)
+}
+
+/// Rows already built for an edit, so a redraw that did not change the shown
+/// edit does not rerun the diff and the highlighter. Keyed by edit id and
+/// guarded by a hash of the edit's content, so a reused id never serves stale
+/// rows; ids no longer in `recent_edits` are dropped on each build.
+#[derive(Default)]
+pub struct RowCache {
+    map: HashMap<String, (u64, (Vec<Row>, usize))>,
+}
+
+impl RowCache {
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    fn rows(&mut self, e: &Edit) -> (Vec<Row>, usize) {
+        let mut h = DefaultHasher::new();
+        (e.old.as_str(), e.new.as_str()).hash(&mut h);
+        let key = h.finish();
+        match self.map.get(&e.id) {
+            Some((k, v)) if *k == key => v.clone(),
+            _ => {
+                let v = rows(e);
+                self.map.insert(e.id.clone(), (key, v.clone()));
+                v
+            }
+        }
+    }
+}
+
+/// [`build`] through a [`RowCache`]; the result is equal to the uncached one.
+pub fn build_cached(snap: &Snapshot, cache: &mut RowCache) -> CodeView {
+    match snap.recent_edits.last() {
+        Some(latest) => view_of_cached(snap, &latest.path, cache),
+        None => CodeView::default(),
+    }
+}
+
+/// [`view_of`] through a [`RowCache`].
+pub fn view_of_cached(snap: &Snapshot, path: &str, cache: &mut RowCache) -> CodeView {
+    cache
+        .map
+        .retain(|id, _| snap.recent_edits.iter().any(|e| &e.id == id));
+    view_with(snap, path, |e| cache.rows(e))
+}
+
+fn view_with(
+    snap: &Snapshot,
+    path: &str,
+    rows_of: impl FnOnce(&Edit) -> (Vec<Row>, usize),
+) -> CodeView {
     let edits = &snap.recent_edits;
     let Some(latest) = edits.last() else {
         return CodeView::default();
@@ -106,7 +168,7 @@ pub fn view_of(snap: &Snapshot, path: &str) -> CodeView {
         t.active = t.path == shown.path;
         t.chip = chip_for(snap, &t.path);
     }
-    let (rows, more) = rows(shown);
+    let (rows, more) = rows_of(shown);
     CodeView { tabs, rows, more }
 }
 
@@ -133,34 +195,9 @@ fn clip(s: &str) -> &str {
     &s[..end]
 }
 
-/// Every line of `text` as `kind`; an empty text has none.
-fn one_sided(text: &str, kind: DiffKind) -> Vec<DiffLine> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-    text.split('\n')
-        .zip(1..)
-        .map(|(line, no)| DiffLine {
-            kind,
-            text: line.to_owned(),
-            old_no: (kind == DiffKind::Removed).then_some(no),
-            new_no: (kind == DiffKind::Added).then_some(no),
-        })
-        .collect()
-}
-
 fn rows(edit: &Edit) -> (Vec<Row>, usize) {
-    let (old, new) = (edit.old.as_str(), edit.new.as_str());
-    // An empty side is "no lines", not one empty line, so it is never diffed:
-    // the diff would pair it with a blank line on the other side.
-    let lines = if old.is_empty() {
-        one_sided(new, DiffKind::Added)
-    } else if new.is_empty() {
-        one_sided(old, DiffKind::Removed)
-    } else {
-        diff_lines(old, new)
-    };
-    let more = lines.len().saturating_sub(MAX_ROWS);
+    let Diff { lines, omitted } = diff(edit.old.as_str(), edit.new.as_str());
+    let more = omitted.saturating_add(lines.len().saturating_sub(MAX_ROWS));
     let rows = lines
         .into_iter()
         .take(MAX_ROWS)
@@ -235,12 +272,36 @@ mod tests {
         let chip = build(&s).tabs[0].chip.clone().expect("working");
         assert_eq!(
             (chip.agent.as_str(), chip.class),
-            ("Developer", "p-developer")
+            ("Developer", "chip p-developer")
         );
         s.apply(&Event::Tick {
             now_ms: 1_000 + s.active_window_ms + 1,
         });
         assert_eq!(build(&s).tabs[0].chip, None, "asleep");
+    }
+
+    #[test]
+    fn a_reused_edit_id_with_new_text_is_not_served_stale() {
+        let mut s = Snapshot::default();
+        let mut cache = RowCache::default();
+        s.apply(&edit(1, "a.rs", None, "", "one"));
+        let first = build_cached(&s, &mut cache);
+        let mut other = Snapshot::default();
+        other.apply(&edit(1, "a.rs", None, "", "two"));
+        let second = build_cached(&other, &mut cache);
+        assert_ne!(second, first);
+        assert_eq!(second, build(&other));
+    }
+
+    #[test]
+    fn the_cache_drops_ids_that_left_the_recent_edits() {
+        let mut s = Snapshot::default();
+        let mut cache = RowCache::default();
+        for i in 0..600 {
+            s.apply(&edit(i, "a.rs", None, "", "x"));
+            build_cached(&s, &mut cache);
+        }
+        assert!(cache.len() <= s.recent_edits.len());
     }
 
     #[test]
@@ -305,7 +366,7 @@ mod tests {
 
     #[test]
     fn an_empty_side_never_pairs_with_a_blank_line() {
-        assert_eq!(signs_of("a\n", ""), ["-", "-"]);
+        assert_eq!(signs_of("a\n", ""), ["-"]);
         assert_eq!(signs_of("", "\nx"), ["+", "+"]);
     }
 
@@ -329,6 +390,17 @@ mod tests {
         let long = "é".repeat(MAX_LINE_LEN);
         s.apply(&edit(2, "b.rs", None, "", &long));
         assert!(text(&build(&s).rows[0]).len() <= MAX_LINE_LEN);
+    }
+
+    #[test]
+    fn rows_left_out_by_the_diff_are_still_counted() {
+        let mut s = Snapshot::default();
+        let body = "y\n".repeat(crate::diff::MAX_ROWS_OUT + 9);
+        s.apply(&edit(1, "a.rs", None, "", &body));
+        let held = s.recent_edits[0].new.as_str().lines().count();
+        assert!(held > crate::diff::MAX_ROWS_OUT, "{held}");
+        let v = build(&s);
+        assert_eq!((v.rows.len(), v.more), (MAX_ROWS, held - MAX_ROWS));
     }
 
     #[test]
@@ -375,6 +447,22 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn cached_view_equals_uncached_for_any_edit_sequence(
+            evs in prop::collection::vec(event(), 0..30),
+            path in "[a-c]\\.rs",
+        ) {
+            let mut s = Snapshot::default();
+            let mut cache = RowCache::default();
+            for e in &evs {
+                s.apply(e);
+                prop_assert_eq!(build_cached(&s, &mut cache), build(&s));
+                prop_assert_eq!(view_of_cached(&s, &path, &mut cache), view_of(&s, &path));
+            }
+            // Second pass is served from the cache and must not drift.
+            prop_assert_eq!(build_cached(&s, &mut cache), build(&s));
+        }
+
         #[test]
         fn tabs_are_distinct_and_the_latest_edit_is_the_active_tab(
             evs in prop::collection::vec(event(), 0..40)
@@ -433,6 +521,13 @@ mod tests {
         }
 
         #[test]
+        fn an_empty_old_text_gives_only_added_rows(new in "[a \n]{0,40}") {
+            let mut s = Snapshot::default();
+            s.apply(&edit(1, "a.rs", None, "", &new));
+            prop_assert!(build(&s).rows.iter().all(|r| r.kind == DiffKind::Added));
+        }
+
+        #[test]
         fn rows_rebuild_both_sides_with_blank_lines(old in "[a\n]{0,12}", new in "[a\n]{0,12}") {
             let mut s = Snapshot::default();
             s.apply(&edit(1, "a.rs", None, &old, &new));
@@ -440,8 +535,12 @@ mod tests {
             for (skip, side) in [(DiffKind::Added, &old), (DiffKind::Removed, &new)] {
                 let shown: Vec<String> =
                     rows.iter().filter(|r| r.kind != skip).map(text).collect();
-                let want: Vec<&str> =
-                    if side.is_empty() { vec![] } else { side.split('\n').collect() };
+                // A trailing newline both texts share (or the only text has) is no row.
+                let ends_alike = |s: &str| s.is_empty() || s.ends_with('\n');
+                let mut want: Vec<&str> = side.split('\n').collect();
+                if side.is_empty() || (ends_alike(&old) && ends_alike(&new)) {
+                    want.pop();
+                }
                 prop_assert_eq!(shown, want);
             }
         }

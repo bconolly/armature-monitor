@@ -14,6 +14,7 @@ use axum::Router;
 
 use crate::app::launch::Launch;
 use crate::http::guard::Guard;
+use crate::http::launch_guard;
 
 const INDEX: &str = include_str!("../../../../web/index.html");
 const TOKEN_SLOT: &str = "__MONITOR_TOKEN__";
@@ -24,6 +25,11 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         "/style.css",
         "text/css; charset=utf-8",
         include_bytes!("../../../../web/style.css"),
+    ),
+    (
+        "/favicon.svg",
+        "image/svg+xml",
+        include_bytes!("../../../../web/favicon.svg"),
     ),
     (
         "/boot.js",
@@ -54,7 +60,7 @@ struct Site {
 }
 
 pub fn router(launch: Arc<Launch>, port: u16, diag: Diag) -> Router {
-    let guard = Guard::new(port, launch.token());
+    let guard = launch_guard(port, &launch);
     Router::new()
         .route("/", get(index))
         .fallback(get(asset))
@@ -99,8 +105,9 @@ async fn index(
     match site.launch.redeem(code.as_bytes()) {
         Some(token) => page(token),
         None => {
-            // A burned code usually means another process used it first.
-            if site.launch.is_burned() && !site.hinted.swap(true, Ordering::Relaxed) {
+            // The real code a second time usually means another process used it
+            // first. Any page can send other guesses, so those say nothing.
+            if site.launch.is_spent(code.as_bytes()) && !site.hinted.swap(true, Ordering::Relaxed) {
                 if let Ok(mut d) = site.diag.lock() {
                     let _ = writeln!(
                         d,
@@ -131,6 +138,15 @@ mod tests {
     use super::*;
     use crate::adapters::entropy::OsEntropy;
     use crate::http::testing::{get_raw, serve};
+
+    #[test]
+    fn the_page_links_an_embedded_same_origin_icon() {
+        // A `data:` icon would be blocked by the CSP, which logs a console error.
+        assert!(INDEX.contains(r#"<link rel="icon" type="image/svg+xml" href="/favicon.svg">"#));
+        assert!(ASSETS
+            .iter()
+            .any(|(p, ct, _)| *p == "/favicon.svg" && *ct == "image/svg+xml"));
+    }
 
     struct Rig {
         addr: std::net::SocketAddr,
@@ -208,6 +224,19 @@ mod tests {
             "{logged}"
         );
         assert!(!logged.contains(&token) && !logged.contains(&c));
+    }
+
+    #[tokio::test]
+    async fn only_a_reuse_of_the_real_code_prints_the_hint() {
+        let r = rig().await;
+        let path = format!("/?launch={}", code(&r));
+        get_raw(r.addr, &host(&r), &path).await;
+        // Any page can make the browser send a guess; it must not mislead the owner.
+        let guess = get_raw(r.addr, &host(&r), "/?launch=nope").await;
+        assert_eq!(guess.status, 403);
+        assert!(r.log.lock().unwrap().is_empty());
+        get_raw(r.addr, &host(&r), &path).await;
+        assert!(!r.log.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

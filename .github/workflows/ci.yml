@@ -28,6 +28,8 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152,cargo-audit@0.23.0,cargo-cyclonedx@0.5.10
       - run: cargo fmt --all --check
+      # Hash check of the committed client, no rebuild: see scripts/dist-hash.sh.
+      - run: bash scripts/dist-hash.sh check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo clippy --locked -p monitor-core -p monitor-client --target wasm32-unknown-unknown -- -D warnings
       - run: cargo nextest run --locked --workspace

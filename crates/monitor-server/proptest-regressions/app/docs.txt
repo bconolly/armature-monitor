@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 922b95b8ddf60b5dc11a5e1eb916284c84cc99c2a69896747d0866a77e9a341f # shrinks to name = "", bytes = []
+cc 8467d3188f9d0a99729318fde8f056f9c0fd24097cd00f3bcfb59a302cd9d838 # shrinks to name = "plan.md", structured = true, current_base = false, text = "", noise = []

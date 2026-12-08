@@ -193,13 +193,41 @@ mod tests {
 
         #[test]
         fn parse_is_total_and_reformats_canonically(bytes in proptest::collection::vec(any::<u8>(), 0..120)) {
-            if let Some(m) = Marker::parse(&bytes) {
-                let mut want = bytes.clone();
-                if !want.ends_with(b"\n") {
-                    want.push(b'\n');
-                }
-                prop_assert_eq!(m.format().into_bytes(), want);
-            }
+            check_reformat(&bytes)?;
         }
+
+        /// Valid markers, with and without the final newline, then damaged at
+        /// one byte, so the accepted and the near-miss inputs both run.
+        #[test]
+        fn structured_inputs_reformat_or_are_refused(
+            m in marker(),
+            strip in any::<bool>(),
+            at in any::<prop::sample::Index>(),
+            byte in any::<u8>(),
+            damage in any::<bool>(),
+        ) {
+            let mut bytes = m.format().into_bytes();
+            if strip {
+                bytes.pop();
+            }
+            if !damage {
+                prop_assert_eq!(Marker::parse(&bytes), Some(m));
+            } else {
+                let i = at.index(bytes.len());
+                bytes[i] = byte;
+            }
+            check_reformat(&bytes)?;
+        }
+    }
+
+    fn check_reformat(bytes: &[u8]) -> Result<(), TestCaseError> {
+        if let Some(m) = Marker::parse(bytes) {
+            let mut want = bytes.to_vec();
+            if !want.ends_with(b"\n") {
+                want.push(b'\n');
+            }
+            prop_assert_eq!(m.format().into_bytes(), want);
+        }
+        Ok(())
     }
 }

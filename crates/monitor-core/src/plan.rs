@@ -232,9 +232,7 @@ mod tests {
     #[test]
     fn real_plan_parses_robustly() {
         let p = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/plan/plan.md");
-        let Ok(md) = std::fs::read_to_string(p) else {
-            return;
-        };
+        let md = std::fs::read_to_string(p).expect("docs/plan/plan.md exists");
         let t = parse_plan(&md);
         assert!(t.iter().any(|t| t.id == "T54" && t.slice == "SH Hardening"));
         let mut ids = std::collections::HashSet::new();
@@ -290,6 +288,37 @@ mod tests {
         fn never_panics_on_any_input(s in any::<String>()) {
             let t = parse_plan(&s);
             prop_assert!(t.len() <= MAX_PLAN_TASKS);
+        }
+
+        /// A fixed header puts the fuzz rows under a real task table, with the id
+        /// column first, last or in the middle.
+        #[test]
+        fn rows_under_a_real_header_stay_bounded_and_safe(
+            layout in 0usize..3,
+            body in "(\\|[^\\n|]{0,8}){0,5}\\|?(\\n(\\|[^\\n|]{0,8}){0,5}\\|?){0,12}",
+        ) {
+            let header = ["| id | slice | name |", "| slice | name | id |", "| slice | id | name |"][layout];
+            let t = parse_plan(&format!("{header}\n|-|-|-|\n{body}"));
+            prop_assert!(t.len() <= MAX_PLAN_TASKS);
+            let mut seen = std::collections::HashSet::new();
+            for t in &t {
+                prop_assert!(seen.insert(t.id.clone()));
+                prop_assert!(t.id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')));
+            }
+        }
+
+        /// Whatever column holds the id, a well-formed row is found under it.
+        #[test]
+        fn the_id_column_is_found_wherever_it_sits(layout in 0usize..3, n in 1usize..8) {
+            let header = ["| id | slice | name |", "| slice | name | id |", "| slice | id | name |"][layout];
+            let mut md = format!("{header}\n|-|-|-|\n");
+            for i in 0..n {
+                let cells = [format!("T{i}"), "S".to_string(), format!("n{i}")];
+                let order = [[0, 1, 2], [1, 2, 0], [1, 0, 2]][layout];
+                md.push_str(&format!("| {} | {} | {} |\n", cells[order[0]], cells[order[1]], cells[order[2]]));
+            }
+            let ids: Vec<String> = parse_plan(&md).into_iter().map(|t| t.id).collect();
+            prop_assert_eq!(ids, (0..n).map(|i| format!("T{i}")).collect::<Vec<_>>());
         }
 
         #[test]

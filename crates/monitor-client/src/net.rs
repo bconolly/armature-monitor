@@ -5,7 +5,9 @@ use monitor_core::{Event, Snapshot};
 use serde_json::Value;
 
 /// A snapshot is at most 50 edits of 16 KiB plus agents; anything larger is
-/// not from this server.
+/// not from this server. The browser has already buffered a frame before this
+/// check runs, so the cap bounds parsing work, not memory; that is acceptable
+/// because the socket is same-origin and token-authenticated.
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 /// What the page offers: the plain name the server answers with, and the

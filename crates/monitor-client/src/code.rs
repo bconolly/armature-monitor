@@ -3,9 +3,10 @@
 //! this module only maps it onto the DOM, and every string goes in as text.
 
 use crate::Dom;
-use monitor_core::code_view::{CodeView, Row, Tab};
+use monitor_core::code_view::{build_cached, CodeView, Row, RowCache, Tab};
 use monitor_core::diff::DiffKind;
 use monitor_core::palette::TokenKind;
+use monitor_core::Snapshot;
 use std::cell::RefCell;
 
 pub const PANEL_ID: &str = "code";
@@ -51,7 +52,7 @@ fn render_tab<D: Dom>(dom: &D, tab: &Tab) -> D::Node {
     dom.append(&b, with_text(dom, "span", &tab.path));
     if let Some(c) = &tab.chip {
         let chip = with_text(dom, "span", &format!("{}: writing", c.agent));
-        dom.set_attr(&chip, "class", &format!("chip {}", c.class));
+        dom.set_attr(&chip, "class", c.class);
         dom.append(&b, chip);
     }
     b
@@ -76,9 +77,17 @@ fn render_row<D: Dom>(dom: &D, r: &Row, typing: bool) -> D::Node {
 #[derive(Default)]
 pub struct CodePanel {
     last: RefCell<Option<CodeView>>,
+    rows: RefCell<RowCache>,
 }
 
 impl CodePanel {
+    /// Build the view for `snap` (diff and highlight are cached per edit id)
+    /// and draw it.
+    pub fn draw_snapshot<D: Dom>(&self, dom: &D, panel: &D::Node, snap: &Snapshot) {
+        let view = build_cached(snap, &mut self.rows.borrow_mut());
+        self.draw(dom, panel, &view);
+    }
+
     pub fn draw<D: Dom>(&self, dom: &D, panel: &D::Node, view: &CodeView) {
         let mut last = self.last.borrow_mut();
         if last.as_ref() == Some(view) {
@@ -232,6 +241,40 @@ mod tests {
                     .is_some_and(|c| c.contains("typing"))
             })
             .count()
+    }
+
+    /// Typing rows currently in the panel (the fake keeps cleared nodes).
+    fn live_typing(dom: &FakeDom) -> usize {
+        let Some(&pane) = dom.children_of(1).get(1) else {
+            return 0;
+        };
+        dom.children_of(pane)
+            .iter()
+            .filter(|r| {
+                dom.attr_of(**r, "class")
+                    .is_some_and(|c| c.contains("typing"))
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_chip_only_change_redraws_without_typing() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Tick { now_ms: 1 });
+        s.apply(&edit("1", "a.rs", Some("Developer"), "", "one"));
+        let before = build(&s);
+        s.apply(&Event::Activity {
+            agent: "Developer".into(),
+            ts_ms: 1,
+        });
+        let after = build(&s);
+        assert_ne!(before.tabs, after.tabs, "the chip changed");
+        assert_eq!(before.rows, after.rows, "the rows did not");
+        let (dom, panel) = (FakeDom::with_containers(), CodePanel::default());
+        panel.draw(&dom, &1, &before);
+        assert_eq!(live_typing(&dom), 1, "first draw animates");
+        panel.draw(&dom, &1, &after);
+        assert_eq!(live_typing(&dom), 0, "unchanged rows do not replay typing");
     }
 
     #[test]

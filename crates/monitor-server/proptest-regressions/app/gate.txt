@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc bf833cf3df2deb24d9ff87cde3e5e384ad714c20ad44797f0ae2aba64b45bb6a # shrinks to bytes = []
 cc d53223fac81b015e01538571ea4d9c76d85395ef0011144f20f403dac8969263 # shrinks to f = BadNonce, start = "# Plan\n\n## Planning gate checklist\n\n- [ ] Plan approved\n\n## Next\n", retry = true
+cc d8aa798c7949009cd2a9922ff3510a6c03ed5a2c94d933e99d1e13ccf0fe9268 # shrinks to f = None, start = "# Plan\n\n## Planning gate checklist\n\n- [x] Plan approved\n\n## Next\n", retry = false

@@ -1,14 +1,15 @@
 //! `/api/gate/dialog` and `/api/gate/approve`. This layer checks the guard, the fetch metadata,
 //! the content type and the body cap, then maps the service's reply; the rules live in
-//! `app::gate`. Both routes are `POST` only and need the exact `Origin`: there is no
-//! absent-Origin allowance here.
+//! `app::gate`. Both routes are `POST` only, need the exact `Origin` (there is no
+//! absent-Origin allowance here) and `Sec-Fetch-Site: same-origin`.
 
 use std::fmt;
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
@@ -16,8 +17,8 @@ use serde_json::{json, Value};
 
 use crate::app::docs::Reply;
 use crate::app::gate::{GateService, MAX_BODY_BYTES};
-use crate::http::docs::{is_json, send, TOKEN_HEADER};
-use crate::http::guard::{Guard, OriginRule, Presented};
+use crate::http::docs::{is_json, passes, same_origin_fetch, send};
+use crate::http::guard::{Guard, OriginRule};
 
 struct GateRoutes {
     guard: Guard,
@@ -32,31 +33,23 @@ impl fmt::Debug for GateRoutes {
 }
 
 pub fn router(guard: Guard, service: Option<Arc<GateService>>) -> Router {
+    let state = Arc::new(GateRoutes { guard, service });
+    let check = from_fn_with_state(state.clone(), guarded);
     Router::new()
-        .route("/api/gate/dialog", post(dialog))
-        .route("/api/gate/approve", post(approve))
-        .with_state(Arc::new(GateRoutes { guard, service }))
+        .route("/api/gate/dialog", post(dialog).layer(check.clone()))
+        .route("/api/gate/approve", post(approve).layer(check))
+        .with_state(state)
 }
 
-impl GateRoutes {
-    /// Host, exact Origin and token. A missing Origin is refused: unlike a read, an approval is
-    /// never a request a browser may send without one.
-    fn allowed(&self, headers: &HeaderMap) -> bool {
-        let presented = Presented {
-            host: headers.get(header::HOST).map(|v| v.as_bytes()),
-            origin: headers.get(header::ORIGIN).map(|v| v.as_bytes()),
-            token: headers.get(TOKEN_HEADER).map(|v| v.as_bytes()),
-        };
-        self.guard.check(&presented, OriginRule::Exact).is_ok()
+/// Runs before the body is touched. A missing Origin is refused: unlike a read, an approval is
+/// never a request a browser may send without one.
+async fn guarded(State(st): State<Arc<GateRoutes>>, req: Request<Body>, next: Next) -> Response {
+    // Other methods only ever get the 405, so they are not asked for fetch metadata.
+    let foreign = req.method() == Method::POST && !same_origin_fetch(req.headers());
+    if !passes(&st.guard, req.headers(), OriginRule::Exact) || foreign {
+        return StatusCode::FORBIDDEN.into_response();
     }
-}
-
-/// Browsers set `Sec-Fetch-Site` themselves and a page cannot change it. A non-browser client
-/// can forge it, so this narrows the callers and is not a control on its own.
-fn same_origin_fetch(headers: &HeaderMap) -> bool {
-    headers
-        .get("sec-fetch-site")
-        .is_some_and(|v| v.as_bytes() == b"same-origin")
+    next.run(req).await
 }
 
 /// The JSON body, read to the cap; a refusal otherwise.
@@ -88,9 +81,6 @@ fn bad_body() -> Response {
 
 async fn dialog(State(st): State<Arc<GateRoutes>>, req: Request<Body>) -> Response {
     let (parts, body) = req.into_parts();
-    if !st.allowed(&parts.headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
     let bytes = match json_body(&parts.headers, body).await {
         Ok(b) => b,
         Err(refusal) => return refusal,
@@ -109,9 +99,6 @@ async fn dialog(State(st): State<Arc<GateRoutes>>, req: Request<Body>) -> Respon
 
 async fn approve(State(st): State<Arc<GateRoutes>>, req: Request<Body>) -> Response {
     let (parts, body) = req.into_parts();
-    if !st.allowed(&parts.headers) || !same_origin_fetch(&parts.headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
     let bytes = match json_body(&parts.headers, body).await {
         Ok(b) => b,
         Err(refusal) => return refusal,
@@ -135,6 +122,7 @@ mod tests {
     use crate::http::testing::{request, serve, Res};
     use crate::ports::{AuditLine, AuditLog, Clock};
     use monitor_core::gate::{ApprovalDate, BlobHash};
+    use proptest::prelude::*;
     use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
 
@@ -186,7 +174,10 @@ mod tests {
         let addr = l.local_addr().unwrap();
         serve(
             l,
-            router(Guard::new(addr.port(), TOKEN), Some(Arc::new(svc))),
+            router(
+                Guard::new(addr.port(), TOKEN).expect("token"),
+                Some(Arc::new(svc)),
+            ),
         );
         Rig {
             dir,
@@ -204,7 +195,7 @@ mod tests {
             request(self.addr, "POST", path, &self.host, &h, body).await
         }
         async fn dialog(&self) -> serde_json::Value {
-            let r = self.post("/api/gate/dialog", &[JSON], b"{}").await;
+            let r = self.post("/api/gate/dialog", &[JSON, SAME], b"{}").await;
             assert_eq!(r.status, 200, "{}", r.body);
             serde_json::from_str(&r.body).unwrap()
         }
@@ -364,9 +355,12 @@ mod tests {
                 .status,
             413
         );
-        assert_eq!(r.post("/api/gate/dialog", &[JSON], &big).await.status, 413);
         assert_eq!(
-            r.post("/api/gate/dialog", &[JSON], b"not json")
+            r.post("/api/gate/dialog", &[JSON, SAME], &big).await.status,
+            413
+        );
+        assert_eq!(
+            r.post("/api/gate/dialog", &[JSON, SAME], b"not json")
                 .await
                 .status,
             400
@@ -406,7 +400,10 @@ mod tests {
     async fn without_a_plan_directory_the_dialog_is_closed() {
         let l = crate::http::bind_loopback(0).await.unwrap();
         let addr = l.local_addr().unwrap();
-        serve(l, router(Guard::new(addr.port(), TOKEN), None));
+        serve(
+            l,
+            router(Guard::new(addr.port(), TOKEN).expect("token"), None),
+        );
         let host = format!("127.0.0.1:{}", addr.port());
         let origin = format!("http://127.0.0.1:{}", addr.port());
         let h = [
@@ -427,5 +424,52 @@ mod tests {
         )
         .await;
         assert_eq!(a.status, 409);
+    }
+
+    #[tokio::test]
+    async fn the_dialog_needs_same_origin_fetch_metadata_too() {
+        let r = rig().await;
+        for value in [None, Some("cross-site"), Some("same-site"), Some("none")] {
+            let mut extra = vec![JSON];
+            if let Some(v) = value {
+                extra.push(("sec-fetch-site", v));
+            }
+            let res = r.post("/api/gate/dialog", &extra, b"{}").await;
+            assert_eq!(res.status, 403, "{value:?}");
+        }
+        r.dialog().await;
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn without_the_token_every_gate_request_is_403(
+            approve in any::<bool>(),
+            query in "(\\?[a-z=&%]{0,8})?",
+            method in prop::sample::select(vec!["GET", "HEAD", "PUT", "POST", "DELETE", "OPTIONS"]),
+            token in prop::option::of("[0-9a-f]{0,40}"),
+            json in any::<bool>(),
+            same in any::<bool>(),
+            body in prop::collection::vec(any::<u8>(), 0..64),
+        ) {
+            let name = if approve { "approve" } else { "dialog" };
+            let path = format!("/api/gate/{name}{query}");
+            let status = tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let r = rig().await;
+                let mut h = vec![("origin", r.origin.as_str())];
+                if let Some(t) = &token {
+                    h.push(("x-monitor-token", t.as_str()));
+                }
+                if json {
+                    h.push(JSON);
+                }
+                if same {
+                    h.push(SAME);
+                }
+                request(r.addr, method, &path, &r.host, &h, &body).await.status
+            });
+            prop_assert_eq!(status, 403, "{} {}", method, path);
+        }
     }
 }

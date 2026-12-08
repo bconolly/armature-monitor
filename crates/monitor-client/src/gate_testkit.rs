@@ -87,7 +87,7 @@ impl Dom for Page {
     fn set_text(&self, node: &usize, text: &str) {
         self.nodes.borrow_mut()[*node].text = text.into();
     }
-    fn set_attr(&self, node: &usize, name: &str, value: &str) {
+    fn set_attr(&self, node: &usize, name: &'static str, value: &str) {
         let mut n = self.nodes.borrow_mut();
         n[*node].attrs.retain(|(k, _)| k != name);
         n[*node].attrs.push((name.into(), value.into()));
