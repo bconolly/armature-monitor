@@ -16,16 +16,22 @@
 <div id="announcer" class="visually-hidden" aria-live="polite" aria-atomic="false"></div>
 <div id="gate"></div>
 </header>
-<dialog id="gate-dialog" aria-labelledby="gate-dialog-h">
-<h2 id="gate-dialog-h">Approve plan</h2>
-<p id="gate-info"></p>
-<p id="gate-note" role="alert"></p>
-<pre id="gate-plan" tabindex="0"></pre>
-<p class="gate-actions">
-<button type="button" id="gate-cancel" autofocus>Cancel</button>
-<button type="button" id="gate-approve">Approve plan</button>
-</p>
-</dialog>
+<section class="panel-scene" aria-labelledby="stage-h">
+<h2 id="stage-h">Scene</h2>
+<div id="stage"></div>
+</section>
+<section class="panel-roster" aria-labelledby="roster-h">
+<h2 id="roster-h">Agents</h2>
+<ul id="roster"></ul>
+</section>
+<section class="panel-code" aria-labelledby="code-h">
+<h2 id="code-h">Recent edits</h2>
+<div id="code"></div>
+</section>
+<section class="panel-lane" aria-labelledby="lane-h">
+<h2 id="lane-h">Tasks</h2>
+<div id="lane"></div>
+</section>
 <section id="editor" class="panel-editor" aria-labelledby="editor-h">
 <h2 id="editor-h">Plan documents</h2>
 <ul id="editor-docs"></ul>
@@ -39,22 +45,16 @@
 <p id="editor-note" role="alert"></p>
 <pre id="editor-diff" aria-label="Changes against the file on disk"></pre>
 </section>
-<section class="panel-scene" aria-labelledby="stage-h">
-<h2 id="stage-h">Scene</h2>
-<div id="stage"></div>
-</section>
-<section class="panel-roster" aria-labelledby="roster-h">
-<h2 id="roster-h">Agents</h2>
-<ul id="roster"></ul>
-</section>
-<section class="panel-lane" aria-labelledby="lane-h">
-<h2 id="lane-h">Tasks</h2>
-<div id="lane"></div>
-</section>
-<section class="panel-code" aria-labelledby="code-h">
-<h2 id="code-h">Recent edits</h2>
-<div id="code"></div>
-</section>
+<dialog id="gate-dialog" aria-labelledby="gate-dialog-h">
+<h2 id="gate-dialog-h">Approve plan</h2>
+<p id="gate-info"></p>
+<p id="gate-note" role="alert"></p>
+<pre id="gate-plan" tabindex="0"></pre>
+<p class="gate-actions">
+<button type="button" id="gate-cancel" autofocus>Cancel</button>
+<button type="button" id="gate-approve">Approve plan</button>
+</p>
+</dialog>
 </main>
 <script type="module" src="/boot.js"></script>
 </body>

@@ -56,6 +56,23 @@ async fn shot(page: &mut Page, rig: &Rig, name: &str) {
     assert_eq!(&std::fs::read(&png).unwrap()[1..4], b"PNG");
 }
 
+/// Waits for the typing-in animation to finish, then two animation frames, so a shot after a
+/// resize sees a fully painted page.
+async fn settle(page: &mut Page) {
+    page.wait_for_js("document.getAnimations().every(a => a.playState !== 'running')")
+        .await;
+    page.eval(
+        "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))",
+    )
+    .await;
+}
+
+async fn shot_at(page: &mut Page, rig: &Rig, w: u32, h: u32, name: &str) {
+    page.set_viewport(w, h).await;
+    settle(page).await;
+    shot(page, rig, name).await;
+}
+
 const RECT: &str = "(id) => { const r = document.querySelector(id).getBoundingClientRect(); \
     return [r.left, r.top, r.width, r.height]; }";
 
@@ -96,6 +113,7 @@ async fn panels_sit_side_by_side_above_840_and_stack_at_or_below() {
         "lane below: {r}"
     );
     assert!(f(top, 1) < f(stage, 1));
+    settle(&mut page).await;
     shot(&mut page, &rig, "t36-900.png").await;
 
     for w in [840u32, 768, 390] {
@@ -119,22 +137,33 @@ async fn on_a_phone_the_lane_is_one_column_and_the_gate_button_is_full_width() {
     let browser = chrome_or_skip!();
     let rig = Rig::start();
     let mut page = ready(&browser, &rig).await;
+    // Only what changes at the 520px and 840px breakpoints, so it fails on the desktop CSS.
+    let probe = "(() => { const b = document.querySelector('#gate-button').getBoundingClientRect(); \
+         const g = document.querySelector('#gate').getBoundingClientRect(); \
+         const li = document.querySelector('#lane li'); \
+         const lefts = [...document.querySelectorAll('#lane li')].map(x => x.getBoundingClientRect().left); \
+         return [b.width, g.width, new Set(lefts).size, li.getBoundingClientRect().height, \
+         getComputedStyle(li).flexWrap, getComputedStyle(li).justifyContent]; })()";
+    page.set_viewport(900, 900).await;
+    let wide = page.eval(probe).await;
+    assert!(
+        wide[0].as_f64().unwrap() < wide[1].as_f64().unwrap() - 1.0,
+        "gate button is narrower than its box at 900: {wide}"
+    );
+    assert!(wide[3].as_f64().unwrap() < 44.0, "{wide}");
+    assert_eq!(wide[4], json!("nowrap"), "{wide}");
+
     page.set_viewport(520, 900).await;
-    let v = page
-        .eval(
-            "(() => { const b = document.querySelector('#gate-button').getBoundingClientRect(); \
-             const g = document.querySelector('#gate').getBoundingClientRect(); \
-             const lefts = [...document.querySelectorAll('#lane li')].map(li => li.getBoundingClientRect().left); \
-             return [b.width, g.width, new Set(lefts).size]; })()",
-        )
-        .await;
+    let v = page.eval(probe).await;
     assert!(
         (v[0].as_f64().unwrap() - v[1].as_f64().unwrap()).abs() < 1.0,
         "{v}"
     );
     assert_eq!(v[2], json!(1), "{v}");
-    page.set_viewport(390, 844).await;
-    shot(&mut page, &rig, "t36-390.png").await;
+    assert!(v[3].as_f64().unwrap() >= 44.0, "{v}");
+    assert_eq!(v[4], json!("wrap"), "{v}");
+    assert_eq!(v[5], json!("space-between"), "{v}");
+    shot_at(&mut page, &rig, 390, 844, "t36-390.png").await;
 }
 
 #[tokio::test]
@@ -153,8 +182,7 @@ async fn touch_targets_are_40px_high_on_tablet_and_phone() {
             .await;
         assert_eq!(small, json!([]), "width {w}");
     }
-    page.set_viewport(768, 1024).await;
-    shot(&mut page, &rig, "t36-768.png").await;
+    shot_at(&mut page, &rig, 768, 1024, "t36-768.png").await;
 }
 
 #[tokio::test]
@@ -173,6 +201,80 @@ async fn wide_code_and_diff_scroll_inside_their_own_region() {
             .await;
         assert_eq!(v, json!([true, "auto", true]), "width {w}");
     }
-    page.set_viewport(1440, 900).await;
-    shot(&mut page, &rig, "t36-1440.png").await;
+    shot_at(&mut page, &rig, 1440, 900, "t36-1440.png").await;
+}
+
+#[tokio::test]
+async fn a_long_plan_line_never_widens_the_diff_or_the_page() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start();
+    let mut page = ready(&browser, &rig).await;
+    page.set_viewport(390, 900).await;
+    page.click("#editor-docs button[data-doc='plan.md']").await;
+    page.wait_for_js("document.getElementById('editor-text').value.length > 0")
+        .await;
+    page.eval("(() => { document.getElementById('editor-text').focus(); return true; })()")
+        .await;
+    page.insert_text(&format!("{}\n", "y".repeat(400))).await;
+    page.type_into("#editor-text", "x").await;
+    page.wait_for_js("!document.getElementById('editor-review').disabled")
+        .await;
+    page.click("#editor-review").await;
+    page.wait_for_js("document.querySelectorAll('#editor-diff div').length > 0")
+        .await;
+    let v = page
+        .eval(
+            "(() => { const d = document.querySelector('#editor-diff'); \
+             const m = document.querySelector('main').getBoundingClientRect(); \
+             const r = d.getBoundingClientRect(); \
+             return [r.right <= m.right + 1, r.width <= document.documentElement.clientWidth, \
+             document.documentElement.scrollWidth <= document.documentElement.clientWidth]; })()",
+        )
+        .await;
+    assert_eq!(v, json!([true, true, true]), "{v}");
+}
+
+#[tokio::test]
+async fn tab_and_reading_order_match_the_screen_top_to_bottom() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start();
+    let mut page = ready(&browser, &rig).await;
+    // DOM order of the panels, with each box, for a given width.
+    let probe =
+        "(() => [...document.querySelectorAll('main > header, main > section')].map(e => { \
+         const r = e.getBoundingClientRect(); return [e.id || e.className, r.top, r.bottom]; }))()";
+    page.set_viewport(390, 900).await;
+    let v = page.eval(probe).await;
+    let rows = v.as_array().unwrap();
+    let names: Vec<_> = rows.iter().map(|r| r[0].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "top",
+            "panel-scene",
+            "panel-roster",
+            "panel-code",
+            "panel-lane",
+            "editor"
+        ],
+        "{v}"
+    );
+    for pair in rows.windows(2) {
+        assert!(
+            pair[0][2].as_f64().unwrap() <= pair[1][1].as_f64().unwrap() + 1.0,
+            "390: not top to bottom: {v}"
+        );
+    }
+    // Two columns: the left column (scene, roster) then the right (code), then the full-width rows.
+    page.set_viewport(900, 900).await;
+    let v = page.eval(probe).await;
+    let r = v.as_array().unwrap();
+    let f = |i: usize, j: usize| r[i][j].as_f64().unwrap();
+    assert!(f(0, 2) <= f(1, 1) + 1.0 && f(0, 2) <= f(3, 1) + 1.0, "{v}");
+    assert!(f(1, 2) <= f(2, 1) + 1.0, "roster under scene: {v}");
+    assert!(
+        f(3, 2) <= f(4, 1) + 1.0 && f(2, 2) <= f(4, 1) + 1.0,
+        "lane last-but-one: {v}"
+    );
+    assert!(f(4, 2) <= f(5, 1) + 1.0, "editor last: {v}");
 }
