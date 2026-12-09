@@ -159,6 +159,15 @@ async fn assert_axe_clean(page: &mut Page, state: &str) -> Value {
         })
         .collect();
     assert!(bad.is_empty(), "{state}: serious or critical: {bad:#?}");
+    // "Needs review" items are not passes: a serious or critical one fails too.
+    let unsure: Vec<String> = r["incomplete"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| matches!(v["impact"].as_str(), Some("serious" | "critical")))
+        .map(|v| format!("{} {}: {}", v["id"], v["impact"], v["help"]))
+        .collect();
+    assert!(unsure.is_empty(), "{state}: needs review: {unsure:#?}");
     eprintln!(
         "AXE {state}: passes={} violations={} incomplete={}\n  violations: {}\n  incomplete: {}",
         r["passes"],
@@ -302,6 +311,9 @@ async fn every_named_width_has_no_sideways_scroll_the_right_stacking_and_big_tar
     );
     for (w, h) in [(1440u32, 900u32), (900, 900), (768, 1024), (390, 844)] {
         page.set_viewport(w, h).await;
+        // The wide edit is on show, so the checks below judge the 400-character line.
+        page.eval("document.querySelector('#code [role=tab]:last-of-type').click()")
+            .await;
         settle(&mut page).await;
         // AC-33: no horizontal scroll at page level.
         let v = page
@@ -344,27 +356,86 @@ async fn every_named_width_has_no_sideways_scroll_the_right_stacking_and_big_tar
         let code = page
             .eval(
                 "(() => { const c = document.querySelector('#code .code'); \
-                 return [getComputedStyle(c).overflowX, c.scrollWidth >= c.clientWidth]; })()",
+                 return [getComputedStyle(c).overflowX, c.scrollWidth > c.clientWidth, \
+                 document.querySelector('#code [role=tab][aria-selected=true]').textContent]; })()",
             )
             .await;
         assert_eq!(code[0], json!("auto"), "{w}: {code}");
-        page.eval("document.querySelector('#code [role=tab]:last-of-type').click()")
-            .await;
+        assert_eq!(
+            code[1],
+            json!(true),
+            "{w}: the long line scrolls inside the code box: {code}"
+        );
         shot_full(&mut page, &format!("s5-width-{w}.png")).await;
     }
-    // AC-35: at 520 and below the lane is one column and the gate button spans the width.
+    // AC-35: at 520 and below the gate button spans the width and a task row wraps its parts
+    // onto lines; just above 520 neither happens. Three tasks with long names, so a row has
+    // something to wrap.
+    let long = "Parse every transcript line into typed events and keep each unknown field";
+    rig.write_plan(&format!(
+        "# Plan\n\n| Task id | Slice | AC ids | Name | Status |\n|---|---|---|---|---|\n\
+         | T1 | S1 Walking skeleton | AC-1 | {long} one | planned |\n\
+         | T2 | S1 Walking skeleton | AC-1 | {long} two | planned |\n\
+         | T3 | S1 Walking skeleton | AC-1 | {long} three | planned |\n\n\
+         ## Planning gate checklist\n\n- [ ] Plan approved\n"
+    ));
+    page.wait_for_js("document.querySelectorAll('#lane li').length >= 3")
+        .await;
+    let measure = "(() => { const b = document.querySelector('#gate-button').getBoundingClientRect(); \
+         const g = document.querySelector('#gate').getBoundingClientRect(); \
+         const rows = [...document.querySelectorAll('#lane li')].map(li => { \
+           const tops = [...li.children].map(c => Math.round(c.getBoundingClientRect().top)); \
+           return Math.max(...tops) - Math.min(...tops); }); \
+         return { full: Math.abs(b.width - g.width) < 1, height: b.height, wrapped: rows.filter(r => r > 0).length, rows: rows.length }; })()";
+    page.set_viewport(900, 900).await;
+    settle(&mut page).await;
+    let wide = page.eval(measure).await;
+    assert_eq!(
+        wide["full"],
+        json!(false),
+        "above 520 the button is not full width: {wide}"
+    );
+    assert_eq!(
+        wide["wrapped"],
+        json!(0),
+        "above 520 task rows stay on one line: {wide}"
+    );
     page.set_viewport(520, 900).await;
+    settle(&mut page).await;
+    let v = page.eval(measure).await;
+    assert_eq!(v["full"], json!(true), "{v}");
+    assert!(v["rows"].as_u64().unwrap() >= 3, "{v}");
+    assert_eq!(v["wrapped"], v["rows"], "every task row wraps at 520: {v}");
+    assert!(v["height"].as_f64().unwrap() >= 44.0, "{v}");
+}
+
+#[tokio::test]
+async fn a_400_character_line_in_the_editor_and_its_diff_never_widens_the_page_at_390() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with_plan_dir();
+    let mut page = ready(&browser, &rig).await;
+    page.set_viewport(390, 844).await;
+    settle(&mut page).await;
+    page.click("#editor-docs button[data-doc='plan.md']").await;
+    page.wait_for_js("document.getElementById('editor-text').value.length > 0")
+        .await;
+    page.type_into("#editor-text", &format!("{}\n", "w".repeat(400)))
+        .await;
+    page.wait_for_js("!document.getElementById('editor-review').disabled")
+        .await;
+    page.click("#editor-review").await;
+    page.wait_for_js("document.getElementById('editor-diff').textContent.includes('wwww')")
+        .await;
     let v = page
         .eval(
-            "(() => { const b = document.querySelector('#gate-button').getBoundingClientRect(); \
-             const g = document.querySelector('#gate').getBoundingClientRect(); \
-             const lefts = [...document.querySelectorAll('#lane li')].map(x => x.getBoundingClientRect().left); \
-             return [Math.abs(b.width - g.width) < 1, new Set(lefts).size, b.height]; })()",
+            "(() => { const d = document.getElementById('editor-diff'), r = d.getBoundingClientRect(); \
+             return [document.documentElement.scrollWidth <= document.documentElement.clientWidth, \
+             r.right <= document.documentElement.clientWidth + 1, d.scrollWidth <= d.clientWidth + 1, \
+             document.getElementById('editor-text').scrollWidth <= document.documentElement.clientWidth]; })()",
         )
         .await;
-    assert_eq!(v[0], json!(true), "{v}");
-    assert_eq!(v[1], json!(1), "{v}");
-    assert!(v[2].as_f64().unwrap() >= 44.0, "{v}");
+    // The diff view wraps the long line inside its own box; the page does not scroll sideways.
+    assert_eq!(v, json!([true, true, true, true]), "{v}");
 }
 
 async fn shot_full(page: &mut Page, name: &str) {
@@ -411,46 +482,99 @@ const CONTRAST: &str = r#"(() => {
   return { out, skipped };
 })()"#;
 
-#[tokio::test]
-async fn text_contrast_is_at_least_4_5_to_1_as_rendered_in_the_monitor_and_reconnecting_states() {
-    let browser = chrome_or_skip!();
-    let rig = Rig::start_with_plan_dir();
-    let mut page = ready(&browser, &rig).await;
-    for state in ["monitor", "reconnecting"] {
-        if state == "reconnecting" {
-            drop_link(&mut page).await;
-        }
-        let r = page.eval(CONTRAST).await;
-        let rows = r["out"].as_array().unwrap();
-        assert!(
-            rows.len() > 15,
-            "{state}: only {} text nodes judged",
-            rows.len()
-        );
-        let low: Vec<_> = rows
-            .iter()
-            .filter(|x| x[1].as_f64().unwrap() < 4.5)
-            .collect();
-        assert!(low.is_empty(), "{state}: under 4.5:1: {low:?}");
-        let min = rows
-            .iter()
-            .map(|x| x[1].as_f64().unwrap())
-            .fold(f64::MAX, f64::min);
-        eprintln!(
-            "CONTRAST {state}: judged={} lowest={min} skipped(disabled control or background image)={:?}",
-            rows.len(),
-            r["skipped"]
-        );
-    }
+/// Judges every visible text node (WCAG 1.4.3: 4.5:1) and fails on any under it.
+async fn assert_text_contrast(page: &mut Page, state: &str, at_least_judged: usize) {
+    let r = page.eval(CONTRAST).await;
+    let rows = r["out"].as_array().unwrap();
+    assert!(
+        rows.len() >= at_least_judged,
+        "{state}: only {} text nodes judged",
+        rows.len()
+    );
+    let low: Vec<_> = rows
+        .iter()
+        .filter(|x| x[1].as_f64().unwrap() < 4.5)
+        .collect();
+    assert!(low.is_empty(), "{state}: under 4.5:1: {low:?}");
+    let min = rows
+        .iter()
+        .map(|x| x[1].as_f64().unwrap())
+        .fold(f64::MAX, f64::min);
+    eprintln!(
+        "CONTRAST {state}: judged={} lowest={min} skipped(disabled control or background image)={:?}",
+        rows.len(),
+        r["skipped"]
+    );
+}
+
+/// Opens plan.md in the editor, adds a line and reviews the diff, so every editor control and
+/// the diff colours are on screen.
+async fn open_editor_with_diff(page: &mut Page) {
+    page.click("#editor-docs button[data-doc='plan.md']").await;
+    page.wait_for_js("document.getElementById('editor-text').value.length > 0")
+        .await;
+    page.type_into("#editor-text", "More.\n").await;
+    page.wait_for_js("!document.getElementById('editor-review').disabled")
+        .await;
+    page.click("#editor-review").await;
+    page.wait_for_js("!document.getElementById('editor-save').disabled")
+        .await;
+}
+
+async fn open_dialog(page: &mut Page) {
+    page.click("#gate-button").await;
+    page.wait_for_js(
+        "document.getElementById('gate-dialog').open \
+         && document.getElementById('gate-plan').innerText.length > 0",
+    )
+    .await;
 }
 
 #[tokio::test]
-async fn the_focus_ring_and_control_borders_are_at_least_3_to_1_against_their_surroundings() {
+async fn text_contrast_is_at_least_4_5_to_1_as_rendered_in_every_state() {
     let browser = chrome_or_skip!();
     let rig = Rig::start_with_plan_dir();
     let mut page = ready(&browser, &rig).await;
-    // The ring is drawn outside the element, so its backdrop is the parent's background.
-    let probe = r#"(() => {
+    assert_text_contrast(&mut page, "monitor", 15).await;
+    open_dialog(&mut page).await;
+    assert_text_contrast(&mut page, "dialog open", 15).await;
+    page.click("#gate-cancel").await;
+    page.wait_for_js("!document.getElementById('gate-dialog').open")
+        .await;
+    open_editor_with_diff(&mut page).await;
+    assert_text_contrast(&mut page, "editor with diff", 15).await;
+    drop_link(&mut page).await;
+    assert_text_contrast(&mut page, "reconnecting", 15).await;
+
+    let rig = Rig::start();
+    rig.append_edit_by(common::rig::DEV_ID, "src/b.rs", "", "fn b() {}");
+    let mut page = browser.open(&rig.launch_url()).await;
+    page.wait_for_js(
+        "document.getElementById('banner').textContent.includes('No plan found in docs/plan/') \
+         && document.querySelectorAll('#roster li').length > 0 \
+         && document.getAnimations().every(a => a.playState !== 'running')",
+    )
+    .await;
+    assert_text_contrast(&mut page, "no plan", 5).await;
+
+    let rig = Rig::start_with_plan_dir();
+    let mut page = ready_with(
+        &browser,
+        &rig,
+        vec!["delete Navigator.prototype.gpu;".into()],
+    )
+    .await;
+    page.wait_for_js("document.querySelectorAll('#stage [role=alert]').length === 1")
+        .await;
+    assert_text_contrast(&mut page, "no WebGPU", 15).await;
+}
+
+const ALL_CONTROLS: &str = "button, #code [role=tab], a.skip-link, textarea";
+
+/// The ring is drawn outside the element, so its backdrop is the parent's background.
+/// `scope` is a selector list of the controls to judge.
+fn ring_probe(scope: &str) -> String {
+    r#"(() => {
       const cv = document.createElement('canvas'); cv.width = cv.height = 1;
       const cx = cv.getContext('2d', { willReadFrequently: true });
       const rgb = c => { cx.clearRect(0, 0, 1, 1); cx.fillStyle = c; cx.fillRect(0, 0, 1, 1);
@@ -462,7 +586,7 @@ async fn the_focus_ring_and_control_borders_are_at_least_3_to_1_against_their_su
         const c = getComputedStyle(n).backgroundColor; const v = rgb(c);
         if (!/rgba\(.*, 0\)|transparent/.test(c)) return v; } return [255, 255, 255]; };
       const rows = [];
-      for (const e of document.querySelectorAll('button, #code [role=tab], a.skip-link, textarea')) {
+      for (const e of document.querySelectorAll(SCOPE)) {
         if (e.getClientRects().length === 0) continue;
         e.focus({ focusVisible: true });
         const s = getComputedStyle(e), bg = back(e);
@@ -470,26 +594,65 @@ async fn the_focus_ring_and_control_borders_are_at_least_3_to_1_against_their_su
         if (parseFloat(s.borderTopWidth) > 0) rows.push([e.id || e.className || e.tagName, 'border', ratio(rgb(s.borderTopColor), bg)]);
       }
       document.activeElement.blur();
-      return rows; })()"#;
+      return rows; })()"#
+        .replace("SCOPE", &json!(scope).to_string())
+}
+
+/// Focuses each control in `scope` and judges its ring and border against its backdrop.
+async fn assert_rings(page: &mut Page, state: &str, scope: &str, at_least: usize) {
     page.press_key("Tab").await; // a key press makes script focus count as keyboard focus
-    let rows = page.eval(probe).await;
+    let rows = page.eval(&ring_probe(scope)).await;
     let rows = rows.as_array().unwrap();
     assert!(
-        rows.iter().filter(|r| r[1] == "ring").count() >= 5,
-        "{rows:?}"
+        rows.iter().filter(|r| r[1] == "ring").count() >= at_least,
+        "{state}: {rows:?}"
     );
     let low: Vec<_> = rows
         .iter()
         .filter(|r| r[2].as_f64().unwrap() < 3.0)
         .collect();
-    assert!(low.is_empty(), "under 3:1: {low:?}");
+    assert!(low.is_empty(), "{state}: under 3:1: {low:?}");
     eprintln!(
-        "NONTEXT judged={} lowest={:?}",
+        "NONTEXT {state}: judged={} lowest={:?}",
         rows.len(),
         rows.iter()
             .map(|r| r[2].as_f64().unwrap())
             .fold(f64::MAX, f64::min)
     );
+}
+
+#[tokio::test]
+async fn the_focus_ring_and_control_borders_are_at_least_3_to_1_against_their_surroundings() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with_plan_dir();
+    let mut page = ready(&browser, &rig).await;
+    assert_rings(&mut page, "monitor", ALL_CONTROLS, 5).await;
+    // An open modal makes the rest of the page inert, so only its own controls take focus.
+    open_dialog(&mut page).await;
+    assert_rings(
+        &mut page,
+        "dialog open",
+        "#gate-dialog button, #gate-plan",
+        3,
+    )
+    .await;
+    page.click("#gate-cancel").await;
+    page.wait_for_js("!document.getElementById('gate-dialog').open")
+        .await;
+    open_editor_with_diff(&mut page).await;
+    assert_rings(&mut page, "editor with diff", ALL_CONTROLS, 8).await;
+    drop_link(&mut page).await;
+    assert_rings(&mut page, "reconnecting", ALL_CONTROLS, 5).await;
+
+    let rig = Rig::start();
+    rig.append_edit_by(common::rig::DEV_ID, "src/b.rs", "", "fn b() {}");
+    let mut page = browser.open(&rig.launch_url()).await;
+    page.wait_for_js(
+        "document.getElementById('banner').textContent.includes('No plan found in docs/plan/') \
+         && document.querySelectorAll('#code [role=tab]').length > 0",
+    )
+    .await;
+    assert_rings(&mut page, "no plan", ALL_CONTROLS, 1).await;
 }
 
 // ---- the keyboard walk (AC-26, AC-31, AC-32) --------------------------------------------------
@@ -498,6 +661,11 @@ async fn the_focus_ring_and_control_borders_are_at_least_3_to_1_against_their_su
 const WATCH_FETCH: &str = "(() => { const f = window.fetch; \
     window.fetch = function (u, o) { (window.__reqs = window.__reqs || []).push(((o || {}).method || 'GET') + ' ' + u); \
     return f.apply(this, arguments); }; })();";
+
+/// Counts `close` events anywhere (they do not bubble, so the capture phase), to tell when the
+/// dialog's close has been dispatched to the page.
+const COUNT_CLOSES: &str = "document.addEventListener('close', () => { \
+    window.__closes = (window.__closes || 0) + 1; }, true);";
 
 const ACTIVE: &str = "(() => { const e = document.activeElement; \
     return e.id || e.getAttribute('role') || e.className || e.tagName; })()";
@@ -519,7 +687,11 @@ async fn tab_order_follows_the_screen_with_a_visible_ring_and_the_dialog_never_a
     let mut page = ready_with(
         &browser,
         &rig,
-        vec![common::shared::WATCH.into(), WATCH_FETCH.into()],
+        vec![
+            common::shared::WATCH.into(),
+            WATCH_FETCH.into(),
+            COUNT_CLOSES.into(),
+        ],
     )
     .await;
     page.set_viewport(390, 844).await;
@@ -587,9 +759,12 @@ async fn tab_order_follows_the_screen_with_a_visible_ring_and_the_dialog_never_a
         json!("gate-button"),
         "focus returns"
     );
-    // A synthesised Enter right after Esc did not activate the button in this harness (a click
-    // does), so the second opening is by mouse; Cancel is then used by keyboard.
-    page.click("#gate-button").await;
+    // The dialog's `close` event is queued, and the page only learns of the close when it is
+    // dispatched; a click on the button before then is dropped as a click on a dialog that is
+    // still open. Wait for the dispatch, then reopen with the keyboard alone.
+    page.wait_for_js("window.__closes === 1").await;
+    assert_eq!(page.eval(ACTIVE).await, json!("gate-button"));
+    page.press_enter_to_activate().await;
     page.wait_for_js("document.getElementById('gate-dialog').open")
         .await;
     assert_eq!(
@@ -613,11 +788,75 @@ async fn tab_order_follows_the_screen_with_a_visible_ring_and_the_dialog_never_a
         "plan untouched"
     );
     assert!(
+        !rig.project().join("docs/plan/APPROVED").exists(),
+        "no approval marker written"
+    );
+    assert!(
         page.eval("!!document.getElementById('gate-button')")
             .await
             .as_bool()
             .unwrap(),
         "the gate is still offered"
+    );
+}
+
+#[tokio::test]
+async fn the_editor_opens_edits_reviews_and_saves_by_keyboard_alone() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with_plan_dir();
+    let mut page = ready(&browser, &rig).await;
+    let plan = rig.project().join("docs/plan/plan.md");
+    let before = std::fs::read_to_string(&plan).unwrap();
+    page.press_key("Tab").await; // a key press first, so the focus counts as keyboard focus
+    page.eval("document.querySelector('#editor-docs button[data-doc=\\'plan.md\\']').focus()")
+        .await;
+    assert_eq!(
+        page.eval("document.activeElement.dataset.doc").await,
+        json!("plan.md")
+    );
+    page.press_enter_to_activate().await;
+    page.wait_for_js("document.getElementById('editor-text').value.length > 0")
+        .await;
+    // Tab on to the text box (the other document buttons sit between), then type there.
+    for _ in 0..6 {
+        if page.eval(ACTIVE).await == json!("editor-text") {
+            break;
+        }
+        page.press_key("Tab").await;
+    }
+    assert_eq!(page.eval(ACTIVE).await, json!("editor-text"));
+    page.eval("(() => { const t = document.getElementById('editor-text'); t.setSelectionRange(t.value.length, t.value.length); return true; })()")
+        .await;
+    page.insert_text("Typed by keyboard.\n").await;
+    page.wait_for_js("!document.getElementById('editor-review').disabled")
+        .await;
+    page.press_key("Tab").await;
+    assert_eq!(page.eval(ACTIVE).await, json!("editor-review"));
+    page.press_enter_to_activate().await;
+    page.wait_for_js("!document.getElementById('editor-save').disabled")
+        .await;
+    assert!(
+        page.eval(
+            "document.getElementById('editor-diff').textContent.includes('Typed by keyboard.')"
+        )
+        .await
+        .as_bool()
+        .unwrap(),
+        "the diff shows the change"
+    );
+    page.press_key("Tab").await;
+    assert_eq!(page.eval(ACTIVE).await, json!("editor-save"));
+    page.press_enter_to_activate().await;
+    let want = format!("{before}Typed by keyboard.\n");
+    for _ in 0..50 {
+        if std::fs::read_to_string(&plan).unwrap() == want {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!(
+        "saved file on disk is {:?}, wanted {want:?}",
+        std::fs::read_to_string(&plan).unwrap()
     );
 }
 
