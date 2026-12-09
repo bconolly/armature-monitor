@@ -238,6 +238,14 @@ async fn an_open_approval_dialog_is_closed_by_a_drop_and_does_not_come_back() {
         down[2].as_str().unwrap().contains("connection dropped"),
         "{down}"
     );
+    let focus = page
+        .eval("[document.activeElement === document.body, document.activeElement.id]")
+        .await;
+    assert_eq!(
+        focus,
+        json!([false, "gate"]),
+        "focus fell to the page: {focus}"
+    );
     shot(&mut page, "t39-dialog-closed-by-drop.png", "").await;
 
     page.eval("window.__down = false").await;

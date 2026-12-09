@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc db2d57ba4c8198346e57311ae0dfdf296ce81dc2e98119fd1f442f95d9f8fd56 # shrinks to acts = [Writes(false), Ev(Listed(["plan.md", "intent.md", "ux.md", "architecture.md", "security.md"])), Ev(Open("plan.md")), Ev(Loaded(Ok(Loaded { content: "old\n", hash: "1111111111111111111111111111111111111111" }))), Ev(Edit("")), Ev(Review), Ev(Save)]

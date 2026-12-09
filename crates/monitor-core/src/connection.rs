@@ -203,11 +203,18 @@ mod tests {
 
     proptest! {
         #[test]
-        fn backoff_never_decreases_and_never_exceeds_the_cap(a in 1u32..u32::MAX, j in 0u32..5000) {
+        fn backoff_never_decreases_and_never_exceeds_the_cap(
+            a in prop_oneof![3 => 1u32..12, 1 => any::<u32>()],
+            j in prop_oneof![3 => 0u32..=MAX_JITTER_PERMILLE, 1 => any::<u32>()],
+        ) {
             let now = backoff_ms(a, j);
-            prop_assert!(now <= CAP_MS);
+            let jc = u64::from(j.min(MAX_JITTER_PERMILLE));
+            // Jitter shortens the capped delay, so the cap bound shrinks with it.
+            prop_assert!(now <= CAP_MS - CAP_MS * jc / 1000);
             prop_assert!(now >= 1);
             prop_assert!(backoff_ms(a.saturating_add(1), j) >= now);
+            // A larger jitter never lengthens the delay.
+            prop_assert!(backoff_ms(a, j.saturating_add(1)) <= now);
         }
 
         #[test]

@@ -109,3 +109,72 @@ fn a_dialog_that_was_loading_when_the_link_dropped_never_opens() {
     g.handle(&page, Input::Loaded(generation, Ok(opened())));
     assert!(!page.log().contains(&"show_modal".to_string()));
 }
+
+#[test]
+fn a_drop_hands_focus_to_the_gate_container_because_the_button_is_now_disabled() {
+    let (mut g, page) = open_dialog();
+    g.handle(&page, Input::Writes(false));
+    assert_eq!(page.log(), ["close_modal", "focus gate"]);
+    // A dialog still loading is dropped the same way.
+    let (mut g, page) = ready();
+    g.handle(&page, Input::GateClick { trusted: true });
+    page.clear_log();
+    g.handle(&page, Input::Writes(false));
+    assert_eq!(page.log(), ["close_modal", "focus gate"]);
+}
+
+mod no_write_after_a_drop {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn step() -> impl Strategy<Value = Input> {
+        // Replies are tagged with generation 0 or 1..=3 so some match the live dialog.
+        let gen = 0u64..4;
+        prop_oneof![
+            any::<bool>().prop_map(Input::Writes),
+            Just(Input::State(GateState::ReviewAndApprove)),
+            any::<bool>().prop_map(|trusted| Input::GateClick { trusted }),
+            gen.clone().prop_map(|g| Input::Loaded(g, Ok(opened()))),
+            gen.clone()
+                .prop_map(|g| Input::Approved(g, Ok("02/12/2026".into()))),
+            gen.prop_map(|g| Input::Approved(g, Err(ApproveError::Stale))),
+            Just(Input::Dismissed),
+            any::<bool>().prop_map(|trusted| Input::ApproveClick { trusted }),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        #[test]
+        fn an_approval_is_sent_only_on_a_trusted_click_while_writes_are_on_in_a_dialog_opened_after_the_last_drop(
+            steps in proptest::collection::vec(step(), 0..50)
+        ) {
+            let page = Page::new();
+            let mut g = Gate::default();
+            let mut writes_on = true;
+            let mut opened_since_drop = false;
+            for input in steps {
+                if let Input::Writes(on) = &input {
+                    writes_on = *on;
+                    if !on {
+                        opened_since_drop = false;
+                    }
+                }
+                page.clear_log();
+                let sent = g.handle(&page, input.clone());
+                if page.log().contains(&"show_modal".to_string()) {
+                    opened_since_drop = true;
+                }
+                if matches!(sent, Some(Request::Approve { .. })) {
+                    prop_assert_eq!(&input, &Input::ApproveClick { trusted: true });
+                    prop_assert!(writes_on, "approval sent while writes were off");
+                    prop_assert!(opened_since_drop, "approval from a dialog that predates the drop");
+                }
+                if matches!(sent, Some(Request::Dialog)) {
+                    prop_assert!(writes_on, "dialog requested while writes were off");
+                }
+            }
+        }
+    }
+}

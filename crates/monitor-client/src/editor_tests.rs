@@ -263,3 +263,62 @@ fn a_draw_while_writes_are_off_keeps_save_disabled() {
     ui.handle(&page, Event::Review);
     assert!(!page.on(SAVE_ID), "review enables Save only on a live link");
 }
+
+mod no_save_while_writes_are_off {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[derive(Debug, Clone)]
+    enum Act {
+        Writes(bool),
+        Ev(Event),
+    }
+
+    fn act() -> impl Strategy<Value = Act> {
+        prop_oneof![
+            any::<bool>().prop_map(Act::Writes),
+            Just(Act::Ev(Event::Start)),
+            Just(Act::Ev(Event::Listed(
+                DOCS.iter().map(|d| d.to_string()).collect()
+            ))),
+            Just(Act::Ev(Event::Open("plan.md".into()))),
+            Just(Act::Ev(loaded("old\n", H1))),
+            "[a-z\n]{0,6}".prop_map(|t| Act::Ev(Event::Edit(t))),
+            Just(Act::Ev(Event::Review)),
+            Just(Act::Ev(Event::Save)),
+            Just(Act::Ev(Event::Saved(Ok(H2.into())))),
+            Just(Act::Ev(Event::Reload)),
+            Just(Act::Ev(Event::Pushed)),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        #[test]
+        fn a_put_is_returned_only_for_a_save_while_writes_are_on(
+            acts in proptest::collection::vec(act(), 0..60)
+        ) {
+            let (page, mut ui) = (Page::new(), EditorUi::default());
+            let mut off = false;
+            for a in acts {
+                match a {
+                    Act::Writes(on) => {
+                        off = !on;
+                        ui.set_writes_off(&page, off);
+                    }
+                    Act::Ev(e) => {
+                        let is_save = e == Event::Save;
+                        let r = ui.handle(&page, e);
+                        if matches!(r, Some(Request::Put { .. })) {
+                            prop_assert!(is_save && !off, "put sent: save={is_save} off={off}");
+                        }
+                        if off {
+                            prop_assert!(!page.on(SAVE_ID), "Save is enabled while writes are off");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -104,6 +104,9 @@ enum Effect {
     Close,
     FocusCancel,
     FocusGate,
+    /// The button is disabled (the link dropped), so focus goes to the container that holds
+    /// the notice instead of falling to the page.
+    FocusContainer,
 }
 
 const STALE: &str = "The plan changed after this dialog opened, or the approval expired. Close this dialog and reopen it to review the current plan.";
@@ -123,6 +126,7 @@ impl Gate {
                 Effect::Close => (DIALOG_ID, D::close_modal),
                 Effect::FocusCancel => (CANCEL_ID, D::focus),
                 Effect::FocusGate => (BUTTON_ID, D::focus),
+                Effect::FocusContainer => (GATE_ID, D::focus),
             };
             if let Some(n) = dom.by_id(id) {
                 run(dom, &n);
@@ -162,9 +166,11 @@ impl Gate {
                 if !on && !matches!(phase, Phase::Closed) {
                     // Any answer still on its way belongs to a dialog that no longer exists.
                     self.generation += 1;
-                    let out = self.close();
+                    let (request, mut effects) = self.close();
+                    effects.pop();
+                    effects.push(Effect::FocusContainer);
                     self.notice = Some(DROPPED.to_string());
-                    return out;
+                    return (request, effects);
                 }
             }
             (Input::GateClick { trusted: true }, Phase::Closed)
