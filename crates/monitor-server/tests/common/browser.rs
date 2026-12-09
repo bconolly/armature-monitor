@@ -352,6 +352,19 @@ impl Page {
         }
     }
 
+    /// Enter as a keyboard user presses it on a focused button: the key event carries
+    /// its text, so Chrome runs the button's activation (a bare raw key down does not).
+    pub async fn press_enter_to_activate(&mut self) {
+        for kind in ["keyDown", "keyUp"] {
+            let mut p =
+                json!({"type": kind, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13});
+            if kind == "keyDown" {
+                p["text"] = json!("\r");
+            }
+            self.send("Input.dispatchKeyEvent", p).await;
+        }
+    }
+
     /// A real (trusted) mouse click at the centre of the first element matching
     /// `selector`, as a person's click: `element.click()` is not trusted and the page
     /// ignores it.

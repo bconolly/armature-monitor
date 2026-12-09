@@ -145,6 +145,41 @@ async fn the_gate_button_shows_a_visible_ring_on_the_keyboard() {
     shot(&mut page, &rig, "t37-focus-ring.png").await;
 }
 
+const RING: &str = "(() => { const e = document.activeElement; \
+    return [e.id, getComputedStyle(e).outlineStyle, e.matches(':focus-visible')]; })()";
+
+#[tokio::test]
+async fn the_gate_and_its_status_keep_the_ring_when_focus_arrives_from_the_keyboard() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start();
+    let mut page = ready(&browser, &rig).await;
+    // A key press makes a script focus count as keyboard focus.
+    page.press_key("Tab").await;
+    page.eval("document.getElementById('gate').focus()").await;
+    assert_eq!(page.eval(RING).await, json!(["gate", "solid", true]));
+
+    // Approve by keyboard: focus lands on the status text, which shows the ring.
+    for _ in 0..4 {
+        if page.eval(ACTIVE).await == json!("gate-button") {
+            break;
+        }
+        page.press_key("Tab").await;
+    }
+    page.press_enter_to_activate().await;
+    page.wait_for_js("document.getElementById('gate-dialog').open")
+        .await;
+    page.press_key("Tab").await;
+    page.press_enter_to_activate().await;
+    page.wait_for_js("!!document.getElementById('gate-status')")
+        .await;
+    assert_eq!(
+        page.eval(RING).await,
+        json!(["gate-status", "solid", true]),
+        "the status text shows a ring after a keyboard approval"
+    );
+    shot(&mut page, &rig, "t38-status-focus-ring.png").await;
+}
+
 #[tokio::test]
 async fn the_tablist_has_roles_one_tab_stop_and_arrow_home_end_keys() {
     let browser = chrome_or_skip!();

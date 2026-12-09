@@ -159,11 +159,16 @@ fn pairs(t: &Tokens) -> (Pairs, Pairs) {
         t.opaque("--chip-bg"),
         t.opaque("--page-bg"),
     );
-    nt(
-        "focus ring on page",
-        t.opaque("--focus-ring"),
-        t.opaque("--page-bg"),
-    );
+    // The ring's top edge paints over the selected tab and the code panel, and an
+    // inactive tab's ring overlaps its neighbour, so it is measured on the dark fill too.
+    for (l, bg) in [
+        ("focus ring on page", "--page-bg"),
+        ("focus ring on code", "--code-bg"),
+        ("focus ring on selected tab", "--tab-selected-bg"),
+        ("focus ring on chip", "--chip-bg"),
+    ] {
+        nt(l, t.opaque("--focus-ring"), t.opaque(bg));
+    }
     (text, non)
 }
 

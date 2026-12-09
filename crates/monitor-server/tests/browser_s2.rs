@@ -267,6 +267,11 @@ async fn code_panel_shows_tabs_chip_signs_and_readable_colour() {
         std::fs::create_dir_all(&out).unwrap();
         page.eval("document.getElementById('code').scrollIntoView()")
             .await;
+        // The typing-in animation clips new rows until it ends.
+        page.wait_for_js(
+            "document.querySelector('#code').getAnimations({subtree: true}).every(a => a.playState === 'finished') && !!document.querySelector('#code .chip')",
+        )
+        .await;
         page.screenshot(&out.join("t38-tabs-chip-tinted-lines.png"))
             .await;
     }
