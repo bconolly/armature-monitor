@@ -491,3 +491,193 @@ async fn the_focus_ring_and_control_borders_are_at_least_3_to_1_against_their_su
             .fold(f64::MAX, f64::min)
     );
 }
+
+// ---- the keyboard walk (AC-26, AC-31, AC-32) --------------------------------------------------
+
+/// Also records `fetch`, so a write by any route shows in `__reqs`.
+const WATCH_FETCH: &str = "(() => { const f = window.fetch; \
+    window.fetch = function (u, o) { (window.__reqs = window.__reqs || []).push(((o || {}).method || 'GET') + ' ' + u); \
+    return f.apply(this, arguments); }; })();";
+
+const ACTIVE: &str = "(() => { const e = document.activeElement; \
+    return e.id || e.getAttribute('role') || e.className || e.tagName; })()";
+
+fn writes(reqs: &Value) -> Vec<String> {
+    reqs.as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_str().unwrap().to_string())
+        .filter(|r| !r.starts_with("GET "))
+        .collect()
+}
+
+#[tokio::test]
+async fn tab_order_follows_the_screen_with_a_visible_ring_and_the_dialog_never_approves_on_esc_or_cancel(
+) {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with_plan_dir();
+    let mut page = ready_with(
+        &browser,
+        &rig,
+        vec![common::shared::WATCH.into(), WATCH_FETCH.into()],
+    )
+    .await;
+    page.set_viewport(390, 844).await;
+    settle(&mut page).await;
+    let plan = rig.project().join("docs/plan/plan.md");
+    let before = std::fs::read_to_string(&plan).unwrap();
+
+    // The skip link first, then every control top to bottom, each with a 3px ring.
+    let mut seen: Vec<(String, f64)> = Vec::new();
+    for _ in 0..16 {
+        page.press_key("Tab").await;
+        let v = page
+            .eval(
+                "(() => { const e = document.activeElement; const c = getComputedStyle(e); \
+                 const lab = e.id || e.getAttribute('role') || e.className || e.tagName; \
+                 return [lab, e.getBoundingClientRect().top + window.scrollY, \
+                 parseFloat(c.outlineWidth), c.outlineStyle, e.matches(':focus-visible')]; })()",
+            )
+            .await;
+        if v[0] == json!("BODY") {
+            break;
+        }
+        assert!(v[2].as_f64().unwrap() >= 3.0, "ring under 3px: {v}");
+        assert_ne!(v[3], json!("none"), "{v}");
+        assert_eq!(v[4], json!(true), "{v}");
+        if seen.is_empty() {
+            shot_full(&mut page, "s5-keyboard-skip-link.png").await;
+        }
+        seen.push((v[0].as_str().unwrap().to_string(), v[1].as_f64().unwrap()));
+    }
+    let names: Vec<&str> = seen.iter().map(|s| s.0.as_str()).collect();
+    assert_eq!(names[0], "skip-link", "{names:?}");
+    assert!(
+        names.contains(&"gate-button") && names.contains(&"tab"),
+        "{names:?}"
+    );
+    // Stacked at 390: after the skip link, tab order never moves up the page.
+    for w in seen[1..].windows(2) {
+        assert!(
+            w[0].1 <= w[1].1 + 1.0,
+            "tab order leaves screen order: {seen:?}"
+        );
+    }
+
+    // Esc and Cancel close the dialog and send nothing.
+    page.set_viewport(1280, 900).await;
+    settle(&mut page).await;
+    // Tabbing past the last control left the page; a click gives it keyboard focus back.
+    page.click("#status").await;
+    page.eval("document.getElementById('gate-button').focus()")
+        .await;
+    page.press_key("Tab").await; // key press first so the ring shows
+    page.eval("document.getElementById('gate-button').focus()")
+        .await;
+    assert_eq!(page.eval(ACTIVE).await, json!("gate-button"));
+    page.press_enter_to_activate().await;
+    page.wait_for_js("document.getElementById('gate-dialog').open")
+        .await;
+    shot_full(&mut page, "s5-dialog-open.png").await;
+    page.press_key("Escape").await;
+    page.wait_for_js("!document.getElementById('gate-dialog').open")
+        .await;
+    assert_eq!(
+        page.eval(ACTIVE).await,
+        json!("gate-button"),
+        "focus returns"
+    );
+    // A synthesised Enter right after Esc did not activate the button in this harness (a click
+    // does), so the second opening is by mouse; Cancel is then used by keyboard.
+    page.click("#gate-button").await;
+    page.wait_for_js("document.getElementById('gate-dialog').open")
+        .await;
+    assert_eq!(
+        page.eval(ACTIVE).await,
+        json!("gate-cancel"),
+        "Cancel has focus"
+    );
+    page.press_enter_to_activate().await;
+    page.wait_for_js("!document.getElementById('gate-dialog').open")
+        .await;
+    let reqs = page.eval("window.__reqs").await;
+    // Opening the dialog posts a request for the plan text; nothing else is written.
+    assert_eq!(
+        writes(&reqs),
+        ["POST /api/gate/dialog", "POST /api/gate/dialog"],
+        "no approval: {reqs}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&plan).unwrap(),
+        before,
+        "plan untouched"
+    );
+    assert!(
+        page.eval("!!document.getElementById('gate-button')")
+            .await
+            .as_bool()
+            .unwrap(),
+        "the gate is still offered"
+    );
+}
+
+#[tokio::test]
+async fn the_tablist_moves_with_arrows_and_selects_with_enter_and_space_and_states_carry_symbols() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with_plan_dir();
+    let mut page = ready(&browser, &rig).await;
+    let st = "[...document.querySelectorAll('#code [role=tab]')].map(t => t.getAttribute('aria-selected'))";
+    let focused =
+        "[...document.querySelectorAll('#code [role=tab]')].indexOf(document.activeElement)";
+    // `a.rs` is the newest edit, so it is the tab on show (index 1).
+    assert_eq!(page.eval(st).await, json!(["false", "true"]));
+    page.eval("document.querySelectorAll('#code [role=tab]')[1].focus()")
+        .await;
+    page.press_key("ArrowLeft").await;
+    assert_eq!(page.eval(focused).await, json!(0));
+    assert_eq!(
+        page.eval(st).await,
+        json!(["false", "true"]),
+        "arrows only move focus"
+    );
+    page.press_key("Enter").await;
+    assert_eq!(
+        page.eval(st).await,
+        json!(["true", "false"]),
+        "Enter selects"
+    );
+    page.press_key("ArrowRight").await;
+    page.press_key(" ").await;
+    assert_eq!(
+        page.eval(st).await,
+        json!(["false", "true"]),
+        "Space selects"
+    );
+    // The roles AC-31 names.
+    assert_eq!(
+        page.eval("[document.documentElement.lang, !!document.querySelector('#code [role=tablist]'), !!document.querySelector('#code [role=tabpanel]')]").await,
+        json!(["en", true, true])
+    );
+    // AC-32: a task state carries text and a symbol; diff lines carry + or -.
+    let states = page
+        .eval("[...document.querySelectorAll('#lane .state')].map(e => [e.textContent, getComputedStyle(e, '::before').content])")
+        .await;
+    let row = &states[0];
+    assert!(!row[0].as_str().unwrap().is_empty(), "{states}");
+    assert!(
+        !["none", "normal", "\"\""].contains(&row[1].as_str().unwrap()),
+        "{states}"
+    );
+    let signs = page
+        .eval("[...document.querySelectorAll('#code .ln.add s, #code .ln.del s')].map(e => e.textContent.trim())")
+        .await;
+    assert!(
+        !signs.as_array().unwrap().is_empty()
+            && signs
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s == "+" || s == "-"),
+        "{signs}"
+    );
+}
