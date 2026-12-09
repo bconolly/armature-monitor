@@ -36,6 +36,8 @@ pub trait Form: Dom {
 #[derive(Default)]
 pub struct EditorUi {
     core: Editor,
+    /// The link is down: Save is disabled and a save event is dropped.
+    writes_off: bool,
     /// What the textarea holds, so a redraw does not rewrite it.
     shown: RefCell<Option<String>>,
     /// What the list and diff were last built from.
@@ -49,9 +51,18 @@ impl EditorUi {
             // The box already holds this text; it came from there.
             *self.shown.borrow_mut() = Some(t.clone());
         }
+        if self.writes_off && event == Event::Save {
+            return None;
+        }
         let request = self.core.step(event);
         self.draw(dom, &self.core.view());
         request
+    }
+
+    /// Turn writes off (the link dropped) or back on (a fresh snapshot arrived), and redraw.
+    pub fn set_writes_off<D: Form>(&mut self, dom: &D, off: bool) {
+        self.writes_off = off;
+        self.draw(dom, &self.core.view());
     }
 
     /// The generation a read just sent was issued under; its reply is tagged with it.
@@ -74,7 +85,7 @@ impl EditorUi {
         }
         for (id, on) in [
             (REVIEW_ID, v.can_review),
-            (SAVE_ID, v.can_save),
+            (SAVE_ID, v.can_save && !self.writes_off),
             (RELOAD_ID, v.can_reload),
         ] {
             if let Some(b) = dom.by_id(id) {

@@ -50,6 +50,8 @@ pub enum Input {
     Approved(u64, Result<String, ApproveError>),
     /// Cancel, Esc, or the dialog closing by any other route.
     Dismissed,
+    /// `false` while the link to the server is not live: nothing can be sent.
+    Writes(bool),
 }
 
 /// The network call the page must make next.
@@ -76,6 +78,8 @@ pub struct Gate {
     generation: u64,
     phase: Phase,
     notice: Option<String>,
+    /// The link is down. Clicks are ignored and the button is disabled.
+    writes_off: bool,
     /// Set by an approval; the first push that replaces the button gives its status text focus.
     focus_status: bool,
     drawn: RefCell<Option<String>>,
@@ -88,6 +92,7 @@ impl Default for Gate {
             generation: 0,
             phase: Phase::Closed,
             notice: None,
+            writes_off: false,
             focus_status: false,
             drawn: RefCell::new(None),
         }
@@ -102,6 +107,7 @@ enum Effect {
 }
 
 const STALE: &str = "The plan changed after this dialog opened, or the approval expired. Close this dialog and reopen it to review the current plan.";
+const DROPPED: &str = "The connection dropped, so the approval dialog was closed. Check the plan once it reconnects and approve again if needed.";
 const FAILED: &str = "The approval was not accepted. Close this dialog and reopen it to try again.";
 
 impl Gate {
@@ -151,8 +157,18 @@ impl Gate {
         }
         match (input, &mut self.phase) {
             (Input::State(s), _) => self.state = s,
+            (Input::Writes(on), phase) => {
+                self.writes_off = !on;
+                if !on && !matches!(phase, Phase::Closed) {
+                    // Any answer still on its way belongs to a dialog that no longer exists.
+                    self.generation += 1;
+                    let out = self.close();
+                    self.notice = Some(DROPPED.to_string());
+                    return out;
+                }
+            }
             (Input::GateClick { trusted: true }, Phase::Closed)
-                if label(self.state).control == Control::Button =>
+                if !self.writes_off && label(self.state).control == Control::Button =>
             {
                 self.notice = None;
                 self.focus_status = false;
@@ -178,7 +194,7 @@ impl Gate {
                 });
             }
             (Input::ApproveClick { trusted: true }, Phase::Open { info, busy, stale })
-                if !*busy && stale.is_none() =>
+                if !self.writes_off && !*busy && stale.is_none() =>
             {
                 *busy = true;
                 let request = Request::Approve {
@@ -217,6 +233,9 @@ impl Gate {
             self.draw_control(dom, &container);
         }
         self.draw_dialog(dom);
+        if let Some(b) = dom.by_id(BUTTON_ID) {
+            dom.set_disabled(&b, self.writes_off);
+        }
     }
 
     /// Rebuilt only when what it shows changes, so a push that repeats the state keeps the
@@ -296,6 +315,10 @@ fn describe(info: &Opened) -> String {
 #[cfg(test)]
 #[path = "gate_testkit.rs"]
 mod testkit;
+
+#[cfg(test)]
+#[path = "gate_writes_tests.rs"]
+mod writes_tests;
 
 #[cfg(test)]
 mod tests {

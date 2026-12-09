@@ -108,9 +108,37 @@ pub struct Link {
     last_data_ms: Option<u64>,
 }
 
+/// What the page shows for the link's state.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LinkView {
+    /// Header text.
+    pub label: String,
+    /// Banner text while down, else none.
+    pub banner: Option<String>,
+    /// Value of `data-connection` on the root, which the stylesheet reads.
+    pub state: &'static str,
+    /// Whether Approve and Save may be used.
+    pub writes: bool,
+}
+
 impl Link {
     pub fn connection(&self) -> Connection {
         self.conn
+    }
+
+    pub fn view(&self) -> LinkView {
+        LinkView {
+            label: self.conn.label(),
+            banner: self.conn.banner().map(|b| {
+                format!("{b} Approve and Save are disabled until the connection returns.")
+            }),
+            state: match self.conn {
+                Connection::Connecting { .. } => "connecting",
+                Connection::Live => "live",
+                Connection::Reconnecting { .. } => "reconnecting",
+            },
+            writes: self.conn.writes_enabled(),
+        }
     }
 
     /// One text frame at wall-clock `now_ms`. A readable frame counts as data; a snapshot
@@ -316,6 +344,41 @@ mod tests {
         assert!(l.on_message("junk", 9_000).is_err());
         l.on_close(0);
         assert!(l.connection().banner().unwrap().contains("00:00:05"));
+    }
+
+    #[test]
+    fn the_view_tracks_the_connection_for_the_header_banner_and_stylesheet() {
+        let mut l = Link::default();
+        let v = l.view();
+        assert_eq!(
+            (v.label.as_str(), v.state, v.writes, v.banner.is_none()),
+            ("Connecting...", "connecting", false, true)
+        );
+        l.on_message(&snap(1), 8_000).unwrap();
+        let v = l.view();
+        assert_eq!(
+            (v.label.as_str(), v.state, v.writes, v.banner.is_none()),
+            ("Connected.", "live", true, true)
+        );
+        l.on_close(0);
+        l.on_close(0);
+        let v = l.view();
+        assert_eq!(v.label, "Reconnecting (attempt 2)");
+        assert_eq!((v.state, v.writes), ("reconnecting", false));
+        let banner = v.banner.unwrap();
+        assert!(banner.starts_with("Connection lost. Showing last known state from 00:00:08 UTC."));
+        assert!(banner.ends_with("Approve and Save are disabled until the connection returns."));
+    }
+
+    #[test]
+    fn a_link_that_never_got_data_says_so_in_the_banner() {
+        let mut l = Link::default();
+        l.on_close(0);
+        let b = l.view().banner.unwrap();
+        assert!(
+            b.starts_with("Connection lost. No data received yet."),
+            "{b}"
+        );
     }
 
     #[test]

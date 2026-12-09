@@ -233,3 +233,33 @@ fn a_failed_load_reports_without_opening_anything() {
     assert!(page.n(NOTE_ID).text.contains("UTF-8"));
     assert_eq!(page.n(LABEL_ID).text, "Edit document");
 }
+
+#[test]
+fn save_is_disabled_while_writes_are_off_and_a_save_event_sends_nothing() {
+    let (page, mut ui) = (Page::new(), EditorUi::default());
+    open_plan(&mut ui, &page);
+    type_in(&mut ui, &page, "new\n");
+    ui.handle(&page, Event::Review);
+    assert!(page.on(SAVE_ID));
+    ui.set_writes_off(&page, true);
+    assert!(!page.on(SAVE_ID));
+    assert!(page.on(TEXT_ID), "the owner can keep typing");
+    assert_eq!(ui.handle(&page, Event::Save), None);
+    // Still savable once the link is back: the refused save did not move the state.
+    ui.set_writes_off(&page, false);
+    assert!(page.on(SAVE_ID));
+    assert!(matches!(
+        ui.handle(&page, Event::Save),
+        Some(Request::Put { .. })
+    ));
+}
+
+#[test]
+fn a_draw_while_writes_are_off_keeps_save_disabled() {
+    let (page, mut ui) = (Page::new(), EditorUi::default());
+    open_plan(&mut ui, &page);
+    ui.set_writes_off(&page, true);
+    type_in(&mut ui, &page, "new\n");
+    ui.handle(&page, Event::Review);
+    assert!(!page.on(SAVE_ID), "review enables Save only on a live link");
+}
