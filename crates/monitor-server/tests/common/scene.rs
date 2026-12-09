@@ -69,7 +69,8 @@ pub const PROBE: &str = r#"(async (b64, boxes, colours, bg, shelf, tol) => {
   return boxes.map(b => {
     const sx = r.width / 960 * k, sy = r.height / 360 * k;
     const x0 = Math.round(r.x * k + b[0] * sx), y0 = Math.round(r.y * k + b[1] * sy);
-    const w = Math.max(1, Math.round((b[2] - b[0]) * sx)), h = Math.max(1, Math.round((b[3] - b[1]) * sy));
+    // A box never shrinks under 3 screen pixels, so a scene drawn below full size still has room to count a thin line.
+    const w = Math.max(3, Math.round((b[2] - b[0]) * sx)), h = Math.max(3, Math.round((b[3] - b[1]) * sy));
     const d = ctx.getImageData(x0, y0, w, h).data;
     const counts = colours.map(() => 0);
     let lowest = -1;

@@ -268,6 +268,13 @@ impl Page {
         }
     }
 
+    /// Emulates a viewport of `width` by `height` CSS pixels. Headless Chrome will not open a
+    /// window under about 500px, so the narrow widths come from the emulation override.
+    pub async fn set_viewport(&mut self, width: u32, height: u32) {
+        let p = json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false});
+        self.send("Emulation.setDeviceMetricsOverride", p).await;
+    }
+
     /// Evaluates JavaScript in the page and returns its value.
     pub async fn eval(&mut self, expr: &str) -> Value {
         let r = self
