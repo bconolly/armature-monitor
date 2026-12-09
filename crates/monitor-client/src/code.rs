@@ -22,6 +22,21 @@ fn token_class(k: TokenKind) -> &'static str {
     }
 }
 
+/// The tab to focus after `key` while tab `current` of `len` has focus (APG tablist keys: arrows
+/// wrap, Home and End jump). `None` for any other key, so the page leaves it alone.
+pub fn next_tab(len: usize, current: usize, key: &str) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    match key {
+        "ArrowRight" => Some((current + 1) % len),
+        "ArrowLeft" => Some((current + len - 1) % len),
+        "Home" => Some(0),
+        "End" => Some(len - 1),
+        _ => None,
+    }
+}
+
 fn row_class(r: &Row, typing: bool) -> &'static str {
     match r.kind {
         DiffKind::Added if typing => "ln add typing",
@@ -113,6 +128,9 @@ pub fn render<D: Dom>(dom: &D, panel: &D::Node, view: &CodeView, prev: Option<&C
     let pane = dom.create("div");
     dom.set_attr(&pane, "role", "tabpanel");
     dom.set_attr(&pane, "class", "code");
+    // A scrolling region must take focus so the keyboard can scroll it.
+    dom.set_attr(&pane, "tabindex", "0");
+    dom.set_attr(&pane, "aria-label", "Code of the selected file");
     for r in &view.rows {
         let typing = prev.is_none_or(|p| !p.rows.contains(r));
         dom.append(&pane, render_row(dom, r, typing));
@@ -179,6 +197,45 @@ mod tests {
             dom.attr_of(chip, "class").as_deref(),
             Some("chip p-developer")
         );
+    }
+
+    #[test]
+    fn arrow_home_and_end_move_between_tabs_and_wrap() {
+        assert_eq!(next_tab(3, 0, "ArrowRight"), Some(1));
+        assert_eq!(next_tab(3, 2, "ArrowRight"), Some(0));
+        assert_eq!(next_tab(3, 0, "ArrowLeft"), Some(2));
+        assert_eq!(next_tab(3, 1, "Home"), Some(0));
+        assert_eq!(next_tab(3, 1, "End"), Some(2));
+        assert_eq!(next_tab(3, 1, "a"), None);
+        assert_eq!(next_tab(0, 0, "Home"), None);
+    }
+
+    #[test]
+    fn the_pane_is_a_focusable_labelled_scroll_region() {
+        let mut s = Snapshot::default();
+        s.apply(&edit("1", "a.rs", None, "", "x"));
+        let dom = drawn(&s);
+        let pane = dom.children_of(1)[1];
+        assert_eq!(dom.attr_of(pane, "tabindex").as_deref(), Some("0"));
+        assert_eq!(
+            dom.attr_of(pane, "aria-label").as_deref(),
+            Some("Code of the selected file")
+        );
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn next_tab_is_always_in_range_and_arrows_cycle(len in 1usize..20, cur in 0usize..40) {
+            let cur = cur % len;
+            for k in ["ArrowRight", "ArrowLeft", "Home", "End"] {
+                proptest::prop_assert!(next_tab(len, cur, k).unwrap() < len);
+            }
+            let mut i = cur;
+            for _ in 0..len { i = next_tab(len, i, "ArrowRight").unwrap(); }
+            proptest::prop_assert_eq!(i, cur);
+            let back = next_tab(len, next_tab(len, cur, "ArrowRight").unwrap(), "ArrowLeft");
+            proptest::prop_assert_eq!(back, Some(cur));
+        }
     }
 
     #[test]

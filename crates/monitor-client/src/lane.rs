@@ -1,7 +1,7 @@
 //! The task lane: slices in plan order, each task as name, id and state text.
 
 use crate::Dom;
-use monitor_core::lane::LaneSlice;
+use monitor_core::lane::{LaneSlice, LaneState};
 
 pub const LANE_ID: &str = "lane";
 
@@ -9,6 +9,16 @@ fn text_child<D: Dom>(dom: &D, parent: &D::Node, tag: &str, text: &str) {
     let n = dom.create(tag);
     dom.set_text(&n, text);
     dom.append(parent, n);
+}
+
+/// The class whose `::before` draws the state's symbol; the state text stays beside it.
+fn state_class(s: LaneState) -> &'static str {
+    match s {
+        LaneState::NotStarted => "state st-todo",
+        LaneState::Building => "state st-build",
+        LaneState::InReview(_) => "state st-review",
+        LaneState::Done => "state st-done",
+    }
 }
 
 /// Every string reaches the page as text. Name comes first and id second, and
@@ -23,7 +33,10 @@ pub fn render<D: Dom>(dom: &D, container: &D::Node, lane: &[LaneSlice]) {
             let li = dom.create("li");
             text_child(dom, &li, "strong", &t.name);
             text_child(dom, &li, "code", &t.id);
-            text_child(dom, &li, "span", &t.state_text);
+            let state = dom.create("span");
+            dom.set_attr(&state, "class", state_class(t.state));
+            dom.set_text(&state, &t.state_text);
+            dom.append(&li, state);
             dom.append(&list, li);
         }
         dom.append(&section, list);
@@ -87,6 +100,26 @@ mod tests {
             .collect();
         assert_eq!(rows[0], ["Beta", "T2", "in review, turn 2"]);
         assert_eq!(rows[1], ["<b>x</b>", "T3", "not started"]);
+    }
+
+    #[test]
+    fn each_state_carries_its_own_class_for_the_symbol() {
+        let dom = FakeDom::with_containers();
+        render(&dom, &2, &lane());
+        let s2 = dom.children_of(2)[1];
+        let list = dom.children_of(s2)[1];
+        let classes: Vec<_> = dom
+            .children_of(list)
+            .into_iter()
+            .map(|li| dom.attr_of(dom.children_of(li)[2], "class").unwrap())
+            .collect();
+        assert_eq!(classes, ["state st-review", "state st-todo"]);
+        let s1 = dom.children_of(2)[0];
+        let li = dom.children_of(dom.children_of(s1)[1])[0];
+        assert_eq!(
+            dom.attr_of(dom.children_of(li)[2], "class").as_deref(),
+            Some("state st-done")
+        );
     }
 
     #[test]

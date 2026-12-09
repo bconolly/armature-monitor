@@ -195,6 +195,51 @@ fn listen(dom: &WebDom, id: &str, event: &str, mut f: impl FnMut(&Event) + 'stat
     cb.forget();
 }
 
+/// The position of the code tab that has focus, if one does.
+fn focused_tab(doc: &Document) -> Option<u32> {
+    let tab = doc.active_element()?.closest("[role=tab]").ok().flatten()?;
+    let list = tab.parent_element()?;
+    let tabs = list.children();
+    (0..tabs.length()).find(|i| tabs.item(*i).is_some_and(|t| t == tab))
+}
+
+/// Focus the tab at `index` of the code panel's tablist, if there is one.
+fn focus_tab(doc: &Document, index: u32) {
+    let tab = doc
+        .query_selector("#code [role=tablist]")
+        .ok()
+        .flatten()
+        .and_then(|l| l.children().item(index))
+        .and_then(|t| t.dyn_into::<HtmlElement>().ok());
+    if let Some(t) = tab {
+        let _ = t.focus();
+    }
+}
+
+/// Arrow, Home and End keys move focus along the code tabs. Which tab shows follows the newest
+/// edit, so moving focus only lets a keyboard user read the tab names.
+fn wire_tabs(dom: &Rc<WebDom>) {
+    let d = dom.clone();
+    listen(dom, crate::code::PANEL_ID, "keydown", move |e| {
+        let Some(key) = e.dyn_ref::<web_sys::KeyboardEvent>().map(|k| k.key()) else {
+            return;
+        };
+        let Some(current) = focused_tab(&d.doc) else {
+            return;
+        };
+        let len = d
+            .doc
+            .query_selector("#code [role=tablist]")
+            .ok()
+            .flatten()
+            .map_or(0, |l| l.children().length());
+        if let Some(next) = crate::code::next_tab(len as usize, current as usize, &key) {
+            e.prevent_default();
+            focus_tab(&d.doc, next as u32);
+        }
+    });
+}
+
 /// Only a click the browser made from a real user action counts; a script's `click()` or
 /// `dispatchEvent` has `isTrusted` false.
 fn wire_gate(page: &Rc<GatePage>) {
@@ -414,6 +459,7 @@ fn connect(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) -> Result
         token: token.clone(),
     });
     wire_editor(&editor_page);
+    wire_tabs(dom);
     // The editor first asks for the list once the gate says plan.md exists (the gate is Hidden
     // without it, and without `docs/plan/` the server answers 404, which the browser reports as
     // an error). It looks again on a change to the gate and never replaces text the owner typed.
@@ -437,7 +483,14 @@ fn connect(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) -> Result
             match s.apply_text(&text) {
                 Ok(true) => {
                     if let Some(snap) = s.snapshot() {
+                        // A redraw replaces the tabs, so keep the keyboard on the same one.
+                        let had = focused_tab(&dom.doc);
                         render(&*dom, snap, &code_panel);
+                        if let Some(i) = had {
+                            if focused_tab(&dom.doc).is_none() {
+                                focus_tab(&dom.doc, i);
+                            }
+                        }
                         if let Some(region) = dom.by_id(crate::roster::LIVE_ID) {
                             let rows = crate::roster::rows(snap);
                             crate::roster::announce(

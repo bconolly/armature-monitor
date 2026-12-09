@@ -18,6 +18,8 @@ use std::cell::RefCell;
 
 pub const GATE_ID: &str = "gate";
 pub const BUTTON_ID: &str = "gate-button";
+/// The status text shown in place of the button once the plan is approved.
+pub const STATUS_ID: &str = "gate-status";
 pub const DIALOG_ID: &str = "gate-dialog";
 pub const INFO_ID: &str = "gate-info";
 pub const NOTE_ID: &str = "gate-note";
@@ -74,6 +76,8 @@ pub struct Gate {
     generation: u64,
     phase: Phase,
     notice: Option<String>,
+    /// Set by an approval; the first push that replaces the button gives its status text focus.
+    focus_status: bool,
     drawn: RefCell<Option<String>>,
 }
 
@@ -84,6 +88,7 @@ impl Default for Gate {
             generation: 0,
             phase: Phase::Closed,
             notice: None,
+            focus_status: false,
             drawn: RefCell::new(None),
         }
     }
@@ -117,7 +122,20 @@ impl Gate {
                 run(dom, &n);
             }
         }
+        self.hand_focus_to_status(dom);
         request
+    }
+
+    /// The approved button is replaced by text, so focus would fall to the page. It goes to the
+    /// text once, and only after an approval.
+    fn hand_focus_to_status<D: Modal>(&mut self, dom: &D) {
+        if !self.focus_status || label(self.state).control == Control::Button {
+            return;
+        }
+        self.focus_status = false;
+        if let Some(n) = dom.by_id(STATUS_ID).or_else(|| dom.by_id(GATE_ID)) {
+            dom.focus(&n);
+        }
     }
 
     /// The generation of the newest dialog request; the page tags its replies with it.
@@ -137,6 +155,7 @@ impl Gate {
                 if label(self.state).control == Control::Button =>
             {
                 self.notice = None;
+                self.focus_status = false;
                 self.generation += 1;
                 self.phase = Phase::Loading;
                 return (Some(Request::Dialog), Vec::new());
@@ -168,7 +187,10 @@ impl Gate {
                 };
                 return (Some(request), Vec::new());
             }
-            (Input::Approved(_, Ok(_)), Phase::Open { .. }) => return self.close(),
+            (Input::Approved(_, Ok(_)), Phase::Open { .. }) => {
+                self.focus_status = true;
+                return self.close();
+            }
             (Input::Approved(_, Err(e)), Phase::Open { busy, stale, .. }) => {
                 *busy = false;
                 *stale = Some(match e {
@@ -209,7 +231,13 @@ impl Gate {
         dom.clear(container);
         let node = match l.control {
             Control::Absent => return,
-            Control::Status => dom.create("p"),
+            Control::Status => {
+                let p = dom.create("p");
+                dom.set_attr(&p, "id", STATUS_ID);
+                // Focusable by script only, so it is never an extra tab stop.
+                dom.set_attr(&p, "tabindex", "-1");
+                p
+            }
             Control::Button => {
                 let b = dom.create("button");
                 dom.set_attr(&b, "type", "button");
@@ -479,6 +507,33 @@ mod tests {
         page.clear_log();
         g.handle(&page, Input::Approved(1, Ok("02/12/2026".into())));
         assert_eq!(page.log(), ["close_modal", "focus gate-button"]);
+    }
+
+    #[test]
+    fn once_approved_the_replaced_button_hands_focus_to_the_status_text() {
+        let (mut g, page) = open_dialog();
+        g.handle(&page, Input::ApproveClick { trusted: true });
+        g.handle(&page, Input::Approved(1, Ok("02/12/2026".into())));
+        page.clear_log();
+        let date = ApprovalDate::new(2, 12, 2026).unwrap();
+        g.handle(&page, Input::State(GateState::Approved { date }));
+        assert_eq!(page.log(), ["focus gate-status"]);
+        let c = page.gate_children()[0];
+        assert_eq!(page.attr(c, "tabindex").as_deref(), Some("-1"));
+        // Later pushes do not take focus again.
+        page.clear_log();
+        g.handle(&page, Input::State(GateState::Hidden));
+        assert!(page.log().is_empty());
+    }
+
+    #[test]
+    fn a_dismissed_dialog_never_moves_focus_to_a_later_status() {
+        let (mut g, page) = open_dialog();
+        g.handle(&page, Input::Dismissed);
+        page.clear_log();
+        let date = ApprovalDate::new(2, 12, 2026).unwrap();
+        g.handle(&page, Input::State(GateState::Approved { date }));
+        assert!(page.log().is_empty());
     }
 
     #[test]

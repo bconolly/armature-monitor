@@ -9,12 +9,13 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<main>
+<a class="skip-link" href="#code-h">Skip to recent edits</a>
+<main id="main">
 <header id="top">
 <h1>Armature Monitor</h1>
 <p id="status" role="status">Starting...</p>
 <div id="announcer" class="visually-hidden" aria-live="polite" aria-atomic="false"></div>
-<div id="gate"></div>
+<div id="gate" tabindex="-1"></div>
 </header>
 <section class="panel-scene" aria-labelledby="stage-h">
 <h2 id="stage-h">Scene</h2>
@@ -25,7 +26,7 @@
 <ul id="roster"></ul>
 </section>
 <section class="panel-code" aria-labelledby="code-h">
-<h2 id="code-h">Recent edits</h2>
+<h2 id="code-h" tabindex="-1">Recent edits</h2>
 <div id="code"></div>
 </section>
 <section class="panel-lane" aria-labelledby="lane-h">
