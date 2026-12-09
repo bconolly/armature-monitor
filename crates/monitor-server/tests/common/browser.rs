@@ -11,6 +11,11 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+/// The vendored axe-core, read from the test tree only; nothing serves or embeds it.
+pub const AXE_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/vendor/axe-core-4.14.1/axe.min.js"
+);
 const WAIT: Duration = Duration::from_secs(15);
 const LAUNCH_WAIT: Duration = Duration::from_secs(8);
 const LAUNCH_ATTEMPTS: u32 = 4;
@@ -285,6 +290,46 @@ impl Page {
             .await;
         assert!(r.get("exceptionDetails").is_none(), "{expr}: {r}");
         r["result"]["value"].clone()
+    }
+
+    /// As `eval`, for a long script (the vendored axe source): a failure names `label` and
+    /// the error, never the 650 KB expression.
+    pub async fn eval_labelled(&mut self, label: &str, expr: &str) -> Value {
+        let r = self
+            .send(
+                "Runtime.evaluate",
+                json!({"expression": expr, "returnByValue": true, "awaitPromise": true}),
+            )
+            .await;
+        assert!(
+            r.get("exceptionDetails").is_none(),
+            "{label}: {}",
+            r["exceptionDetails"]["exception"]["description"]
+        );
+        r["result"]["value"].clone()
+    }
+
+    /// Runs the vendored axe-core over the live page (injected over CDP, so the page's CSP and
+    /// served files are untouched) and returns its report. The source is read from the test
+    /// tree only; it is injected once per page load.
+    pub async fn axe(&mut self, label: &str) -> Value {
+        let have = self.eval("typeof window.axe === 'object'").await;
+        if have != json!(true) {
+            let src = std::fs::read_to_string(AXE_PATH).expect("vendored axe.min.js");
+            self.eval_labelled("inject axe-core", &src).await;
+        }
+        assert_eq!(self.eval("axe.version").await, json!("4.14.1"), "{label}");
+        let run = "axe.run(document, { runOnly: { type: 'tag', values: \
+            ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] }, \
+            resultTypes: ['violations', 'incomplete'] }).then(r => JSON.stringify({ \
+            violations: r.violations.map(v => ({ id: v.id, impact: v.impact, help: v.help, \
+              nodes: v.nodes.map(n => ({ html: n.html.slice(0, 300), target: n.target, \
+              message: n.failureSummary })) })), \
+            incomplete: r.incomplete.map(v => ({ id: v.id, impact: v.impact, help: v.help, \
+              nodes: v.nodes.map(n => ({ html: n.html.slice(0, 300), target: n.target })) })), \
+            passes: r.passes.length }))";
+        let text = self.eval_labelled(&format!("axe.run {label}"), run).await;
+        serde_json::from_str(text.as_str().expect("axe report text")).expect("axe report json")
     }
 
     pub async fn text(&mut self) -> String {

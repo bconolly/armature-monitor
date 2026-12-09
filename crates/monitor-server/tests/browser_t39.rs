@@ -8,28 +8,10 @@
 
 mod common;
 
-use std::path::PathBuf;
-
-use common::browser::{Browser, Page, PageSetup};
+use common::browser::Browser;
 use common::rig::{Rig, DEV_ID};
+use common::shared::{drop_link, ready, shot};
 use serde_json::json;
-
-const PLAN: &str =
-    "# Plan\n\nBuild the thing.\n\n## Planning gate checklist\n\n- [ ] Plan approved\n";
-const PROGRESS: &str = "# Progress\n\n| id | state | turn | detail |\n|---|---|---|---|\n\
-| T1 | building | 0 | base: abc |\n";
-
-/// Records every socket and every request the page opens, and lets a test choose whether new
-/// sockets can reach the server.
-const WATCH: &str = "(() => { \
-  const O = window.WebSocket; window.__down = false; window.__socks = []; window.__urls = []; window.__reqs = []; \
-  window.WebSocket = function (u, p) { window.__urls.push(u); \
-    const s = new O(u, window.__down ? ['monitor'] : p); window.__socks.push(s); return s; }; \
-  window.WebSocket.prototype = O.prototype; \
-  for (const k of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) window.WebSocket[k] = O[k]; \
-  const open = XMLHttpRequest.prototype.open; \
-  XMLHttpRequest.prototype.open = function (m, u) { window.__reqs.push(m + ' ' + u); return open.apply(this, arguments); }; \
-})();";
 
 macro_rules! chrome_or_skip {
     () => {
@@ -41,55 +23,6 @@ macro_rules! chrome_or_skip {
             }
         }
     };
-}
-
-async fn ready(browser: &Browser, rig: &Rig) -> Page {
-    rig.write_plan(PLAN);
-    rig.write_progress(PROGRESS);
-    rig.append_edit_by(DEV_ID, "src/b.rs", "", "fn b() {}");
-    rig.append_edit_by(DEV_ID, "src/a.rs", "let a = 1;", "let a = 2;");
-    let setup = PageSetup {
-        init_scripts: vec![WATCH.to_string()],
-        ..PageSetup::default()
-    };
-    let mut page = browser.open_with(&rig.launch_url(), &setup).await;
-    page.wait_for_js(
-        "document.documentElement.dataset.connection === 'live' \
-         && document.querySelectorAll('#code [role=tab]').length === 2 \
-         && !!document.querySelector('#gate-button') \
-         && document.querySelectorAll('#editor-docs button').length > 0 \
-         && document.querySelectorAll('#roster li').length > 0 \
-         && document.getAnimations().every(a => a.playState !== 'running')",
-    )
-    .await;
-    page.eval("window.__marker = 'no reload'").await;
-    page
-}
-
-/// Closes the live socket; every retry fails until `__down` is cleared.
-async fn drop_link(page: &mut Page) {
-    page.eval("(() => { window.__down = true; window.__socks[window.__socks.length - 1].close(); return true; })()")
-        .await;
-    page.wait_for_js(
-        "/Reconnecting \\(attempt [2-9]\\)/.test(document.getElementById('status').textContent)",
-    )
-    .await;
-}
-
-/// A screenshot with `selector` scrolled to the top of the window (the page itself when empty).
-async fn shot(page: &mut Page, name: &str, selector: &str) {
-    let js = format!(
-        "(() => {{ const e = document.querySelector({} || 'body'); e.scrollIntoView(); return true; }})()",
-        json!(selector)
-    );
-    page.eval(&js).await;
-    let out = std::env::var_os("ARMATURE_PROOF_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    std::fs::create_dir_all(&out).unwrap();
-    let png = out.join(name);
-    page.screenshot(&png).await;
-    assert_eq!(&std::fs::read(&png).unwrap()[1..4], b"PNG");
 }
 
 #[tokio::test]

@@ -5,3 +5,4 @@
 pub mod browser;
 pub mod rig;
 pub mod scene;
+pub mod shared;
