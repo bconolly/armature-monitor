@@ -268,3 +268,226 @@ async fn axe_reports_a_known_fault_so_the_check_can_fail() {
     assert_eq!(impact("button-name"), Some(json!("critical")), "{r}");
     assert_eq!(impact("color-contrast"), Some(json!("serious")), "{r}");
 }
+
+// ---- widths (AC-33 to AC-37) ---------------------------------------------------------------
+
+const RECT: &str = "(id) => { const r = document.querySelector(id).getBoundingClientRect(); \
+    return [r.left, r.top, r.width, r.height]; }";
+
+async fn settle(page: &mut Page) {
+    page.wait_for_js("document.getAnimations().every(a => a.playState !== 'running')")
+        .await;
+    page.eval(
+        "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn every_named_width_has_no_sideways_scroll_the_right_stacking_and_big_targets() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with_plan_dir();
+    let mut page = ready(&browser, &rig).await;
+    // A very wide edit must never widen the page (AC-37).
+    rig.append_edit_by(
+        common::rig::DEV_ID,
+        "src/wide.rs",
+        "x",
+        &format!("fn wide() {{ let s = \"{}\"; }}", "x".repeat(400)),
+    );
+    page.wait_for_js("document.querySelectorAll('#code [role=tab]').length === 3")
+        .await;
+    let rects = format!(
+        "(() => {{ const f = {RECT}; return ['#top', '#stage', '#code', '#lane'].map(f); }})()"
+    );
+    for (w, h) in [(1440u32, 900u32), (900, 900), (768, 1024), (390, 844)] {
+        page.set_viewport(w, h).await;
+        settle(&mut page).await;
+        // AC-33: no horizontal scroll at page level.
+        let v = page
+            .eval("[document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+            .await;
+        assert_eq!(v[1], json!(w), "width {w}: {v}");
+        assert!(
+            v[0].as_u64() <= v[1].as_u64(),
+            "sideways scroll at {w}: {v}"
+        );
+        // AC-34: header, scene, code, lane in that order when stacked; side by side above 840.
+        let r = page.eval(&rects).await;
+        let f = |i: usize, j: usize| r[i][j].as_f64().unwrap();
+        if w > 840 {
+            assert!(f(1, 0) + f(1, 2) <= f(2, 0) + 1.0, "{w} side by side: {r}");
+            assert!(f(3, 1) >= f(2, 1) + f(2, 3) - 1.0, "{w} lane below: {r}");
+        } else {
+            assert!(f(0, 1) < f(1, 1), "{w}: {r}");
+            assert!(
+                f(1, 1) + f(1, 3) <= f(2, 1) + 1.0,
+                "{w} scene above code: {r}"
+            );
+            assert!(
+                f(2, 1) + f(2, 3) <= f(3, 1) + 1.0,
+                "{w} code above lane: {r}"
+            );
+        }
+        // AC-36: touch targets at least 40px high on tablet and phone.
+        if w <= 768 {
+            let small = page
+                .eval(
+                    "[...document.querySelectorAll('button, #code [role=tab], a[href]')] \
+                     .filter(e => e.getBoundingClientRect().height > 0 && e.getBoundingClientRect().height < 40) \
+                     .map(e => e.id || e.className || e.tagName)",
+                )
+                .await;
+            assert_eq!(small, json!([]), "targets under 40px at {w}");
+        }
+        // AC-37: the code panel scrolls inside its own region.
+        let code = page
+            .eval(
+                "(() => { const c = document.querySelector('#code .code'); \
+                 return [getComputedStyle(c).overflowX, c.scrollWidth >= c.clientWidth]; })()",
+            )
+            .await;
+        assert_eq!(code[0], json!("auto"), "{w}: {code}");
+        page.eval("document.querySelector('#code [role=tab]:last-of-type').click()")
+            .await;
+        shot_full(&mut page, &format!("s5-width-{w}.png")).await;
+    }
+    // AC-35: at 520 and below the lane is one column and the gate button spans the width.
+    page.set_viewport(520, 900).await;
+    let v = page
+        .eval(
+            "(() => { const b = document.querySelector('#gate-button').getBoundingClientRect(); \
+             const g = document.querySelector('#gate').getBoundingClientRect(); \
+             const lefts = [...document.querySelectorAll('#lane li')].map(x => x.getBoundingClientRect().left); \
+             return [Math.abs(b.width - g.width) < 1, new Set(lefts).size, b.height]; })()",
+        )
+        .await;
+    assert_eq!(v[0], json!(true), "{v}");
+    assert_eq!(v[1], json!(1), "{v}");
+    assert!(v[2].as_f64().unwrap() >= 44.0, "{v}");
+}
+
+async fn shot_full(page: &mut Page, name: &str) {
+    page.eval("window.scrollTo(0, 0)").await;
+    let png = common::shared::proof_dir().join(name);
+    page.screenshot(&png).await;
+    assert_eq!(&std::fs::read(&png).unwrap()[1..4], b"PNG");
+}
+
+// ---- contrast, computed in Chrome (AC-27) -----------------------------------------------
+
+/// Every visible text node's colour against its composited background, as contrast ratios.
+/// Elements over an image or gradient are listed apart, not judged. Colours of any syntax are
+/// resolved through a canvas pixel.
+const CONTRAST: &str = r#"(() => {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+  const cx = cv.getContext('2d', { willReadFrequently: true });
+  const rgba = c => { cx.clearRect(0, 0, 1, 1); cx.fillStyle = '#000'; cx.fillStyle = c;
+    cx.fillRect(0, 0, 1, 1); const d = cx.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255]; };
+  const lin = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  const lum = c => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const over = (f, b) => [0, 1, 2].map(i => f[i] * f[3] + b[i] * (1 - f[3])).concat([1]);
+  const bgOf = e => { const chain = []; for (let n = e; n; n = n.parentElement) chain.push(n);
+    let bg = [255, 255, 255, 1], unknown = false;
+    for (const n of chain.reverse()) { const s = getComputedStyle(n);
+      if (s.backgroundImage !== 'none') unknown = true;
+      const c = rgba(s.backgroundColor); if (c[3] > 0) bg = over(c, bg); }
+    return [bg, unknown]; };
+  const out = [], skipped = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let t; (t = walker.nextNode());) {
+    if (!t.textContent.trim()) continue;
+    const e = t.parentElement, s = getComputedStyle(e);
+    if (e.closest('canvas, [aria-hidden=true], .visually-hidden, script, style') || e.getClientRects().length === 0
+        || s.visibility === 'hidden' || e.closest('dialog:not([open])')) continue;
+    // WCAG 1.4.3 exempts text in an inactive (disabled) control.
+    if (e.closest('button:disabled, textarea:disabled')) { skipped.push('disabled: ' + (e.id || e.tagName)); continue; }
+    const [bg, unknown] = bgOf(e); const fg = over(rgba(s.color), bg);
+    const label = (e.id || e.className || e.tagName) + ': ' + t.textContent.trim().slice(0, 24);
+    if (unknown) { skipped.push(label); continue; }
+    out.push([label, Math.round(ratio(fg, bg) * 100) / 100]);
+  }
+  return { out, skipped };
+})()"#;
+
+#[tokio::test]
+async fn text_contrast_is_at_least_4_5_to_1_as_rendered_in_the_monitor_and_reconnecting_states() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with_plan_dir();
+    let mut page = ready(&browser, &rig).await;
+    for state in ["monitor", "reconnecting"] {
+        if state == "reconnecting" {
+            drop_link(&mut page).await;
+        }
+        let r = page.eval(CONTRAST).await;
+        let rows = r["out"].as_array().unwrap();
+        assert!(
+            rows.len() > 15,
+            "{state}: only {} text nodes judged",
+            rows.len()
+        );
+        let low: Vec<_> = rows
+            .iter()
+            .filter(|x| x[1].as_f64().unwrap() < 4.5)
+            .collect();
+        assert!(low.is_empty(), "{state}: under 4.5:1: {low:?}");
+        let min = rows
+            .iter()
+            .map(|x| x[1].as_f64().unwrap())
+            .fold(f64::MAX, f64::min);
+        eprintln!(
+            "CONTRAST {state}: judged={} lowest={min} skipped(disabled control or background image)={:?}",
+            rows.len(),
+            r["skipped"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_focus_ring_and_control_borders_are_at_least_3_to_1_against_their_surroundings() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with_plan_dir();
+    let mut page = ready(&browser, &rig).await;
+    // The ring is drawn outside the element, so its backdrop is the parent's background.
+    let probe = r#"(() => {
+      const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+      const cx = cv.getContext('2d', { willReadFrequently: true });
+      const rgb = c => { cx.clearRect(0, 0, 1, 1); cx.fillStyle = c; cx.fillRect(0, 0, 1, 1);
+        const d = cx.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2]]; };
+      const lin = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+      const lum = c => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+      const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+      const back = e => { for (let n = e.parentElement; n; n = n.parentElement) {
+        const c = getComputedStyle(n).backgroundColor; const v = rgb(c);
+        if (!/rgba\(.*, 0\)|transparent/.test(c)) return v; } return [255, 255, 255]; };
+      const rows = [];
+      for (const e of document.querySelectorAll('button, #code [role=tab], a.skip-link, textarea')) {
+        if (e.getClientRects().length === 0) continue;
+        e.focus({ focusVisible: true });
+        const s = getComputedStyle(e), bg = back(e);
+        rows.push([e.id || e.className || e.tagName, 'ring', ratio(rgb(s.outlineColor), bg)]);
+        if (parseFloat(s.borderTopWidth) > 0) rows.push([e.id || e.className || e.tagName, 'border', ratio(rgb(s.borderTopColor), bg)]);
+      }
+      document.activeElement.blur();
+      return rows; })()"#;
+    page.press_key("Tab").await; // a key press makes script focus count as keyboard focus
+    let rows = page.eval(probe).await;
+    let rows = rows.as_array().unwrap();
+    assert!(
+        rows.iter().filter(|r| r[1] == "ring").count() >= 5,
+        "{rows:?}"
+    );
+    let low: Vec<_> = rows
+        .iter()
+        .filter(|r| r[2].as_f64().unwrap() < 3.0)
+        .collect();
+    assert!(low.is_empty(), "under 3:1: {low:?}");
+    eprintln!(
+        "NONTEXT judged={} lowest={:?}",
+        rows.len(),
+        rows.iter()
+            .map(|r| r[2].as_f64().unwrap())
+            .fold(f64::MAX, f64::min)
+    );
+}
