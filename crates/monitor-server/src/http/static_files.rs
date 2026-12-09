@@ -22,6 +22,11 @@ const TOKEN_SLOT: &str = "__MONITOR_TOKEN__";
 /// Embedded assets: path, content type, bytes.
 const ASSETS: &[(&str, &str, &[u8])] = &[
     (
+        "/tokens.css",
+        "text/css; charset=utf-8",
+        include_bytes!("../../../../web/tokens.css"),
+    ),
+    (
         "/style.css",
         "text/css; charset=utf-8",
         include_bytes!("../../../../web/style.css"),
@@ -242,7 +247,7 @@ mod tests {
     #[tokio::test]
     async fn a_foreign_host_is_refused_everywhere() {
         let r = rig().await;
-        for path in ["/", "/style.css", "/nope"] {
+        for path in ["/", "/style.css", "/tokens.css", "/nope"] {
             assert_eq!(
                 get_raw(r.addr, "evil.example:80", path).await.status,
                 403,

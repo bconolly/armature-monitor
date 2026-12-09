@@ -16,22 +16,22 @@ main > * { min-width: 0; }
 #lane code { color: #555; }
 
 #code [role=tablist] { display: flex; gap: 4px; overflow-x: auto; }
-#code .tab { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border: 1px solid #2a3f50; border-bottom: 0; border-radius: 6px 6px 0 0; color: #8da1b1; background: transparent; font: inherit; font-size: 13px; white-space: nowrap; }
-#code .tab[aria-selected=true] { color: #f4efe6; background: #162431; border-color: #3b566b; }
-#code .chip { --c: #8da1b1; font-size: 12px; color: var(--c); border: 1px solid var(--c); padding: 0 8px; border-radius: 99px; }
-#code .p-architect { --c: #8fb8ff; }
-#code .p-developer { --c: #d9962b; }
-#code .p-code-reviewer { --c: #7fb069; }
-#code .p-security { --c: #e0705a; }
-#code .p-judge { --c: #c9a3ff; }
-#code .p-designer { --c: #ff9ecb; }
-#code .p-reader { --c: #58c9a8; }
+#code .tab { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border: 1px solid var(--tab-border); border-bottom: 0; border-radius: 6px 6px 0 0; color: var(--tab-fg); background: transparent; font: inherit; font-size: 13px; white-space: nowrap; }
+#code .tab[aria-selected=true] { color: var(--tab-selected-fg); background: var(--tab-selected-bg); border-color: var(--tab-selected-border); }
+#code .chip { --c: var(--chip-default); font-size: 12px; background: var(--chip-bg); color: var(--c); border: 1px solid var(--c); padding: 0 8px; border-radius: 99px; }
+#code .p-architect { --c: var(--p-architect); }
+#code .p-developer { --c: var(--p-developer); }
+#code .p-code-reviewer { --c: var(--p-code-reviewer); }
+#code .p-security { --c: var(--p-security); }
+#code .p-judge { --c: var(--p-judge); }
+#code .p-designer { --c: var(--p-designer); }
+#code .p-reader { --c: var(--p-reader); }
 #code .code { padding: 10px 0; overflow: auto; max-width: 100%; background: #162431; color: #eee; font: 13px/1.7 ui-monospace, Menlo, monospace; }
 #code .ln { display: block; padding: 0 14px 0 6px; white-space: pre; }
-#code .ln i { display: inline-block; width: 34px; color: #8097aa; font-style: normal; text-align: right; margin-right: 6px; }
-#code .ln s { display: inline-block; width: 14px; text-decoration: none; color: #f4efe6; }
-#code .add { background: #58c9a818; box-shadow: inset 3px 0 #58c9a8; }
-#code .del { background: #e0705a18; box-shadow: inset 3px 0 #e0705a; }
+#code .ln i { display: inline-block; width: 34px; color: var(--gutter-fg); font-style: normal; text-align: right; margin-right: 6px; }
+#code .ln s { display: inline-block; width: 14px; text-decoration: none; color: var(--sign-fg); }
+#code .add { background: var(--add-bg); box-shadow: inset 3px 0 var(--add-bar); }
+#code .del { background: var(--del-bg); box-shadow: inset 3px 0 var(--del-bar); }
 #code .tok-plain { color: #eee; }
 #code .tok-keyword { color: #c9a3ff; }
 #code .tok-string { color: #58c9a8; }
@@ -59,8 +59,8 @@ main > * { min-width: 0; }
 .editor-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
 #editor-diff { max-height: 40vh; overflow: auto; border: 1px solid #888; padding: 0.5rem; font: 0.8125rem/1.5 ui-monospace, Menlo, monospace; }
 #editor-diff:empty { display: none; }
-#editor-diff .add { background: #58c9a830; }
-#editor-diff .del { background: #e0705a30; }
+#editor-diff .add { background: var(--diff-add-bg); }
+#editor-diff .del { background: var(--diff-del-bg); }
 #editor-diff div { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 #stage canvas { display: block; width: 100%; height: auto; aspect-ratio: 8 / 3; background: #0f1a24; border-radius: 6px; }
@@ -82,7 +82,7 @@ main > * { min-width: 0; }
 
 /* Keyboard: one ring of 3px on every control, and a skip link that shows on focus. */
 a:focus-visible, button:focus-visible, textarea:focus-visible, [tabindex]:focus-visible { outline: 3px solid #1a5fd0; outline-offset: 2px; }
-#code-h:focus, #gate:focus, #gate-status:focus { outline: none; }
+#code-h:focus, #gate:focus:not(:focus-visible), #gate-status:focus { outline: none; }
 .skip-link { position: absolute; left: 0.5rem; top: 0.5rem; z-index: 10; box-sizing: border-box; min-height: 44px; padding: 0.6rem 1rem; background: #fff; color: #0b2a66; border: 2px solid #1a5fd0; transform: translateY(-200%); }
 .skip-link:focus { transform: none; }
 

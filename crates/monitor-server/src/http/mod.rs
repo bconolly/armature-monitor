@@ -154,6 +154,7 @@ mod tests {
         for (path, status) in [
             ("/", 200),
             ("/style.css", 200),
+            ("/tokens.css", 200),
             ("/nope", 404),
             ("/ws", 403),
         ] {

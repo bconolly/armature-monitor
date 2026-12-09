@@ -1,0 +1,36 @@
+/* Colour tokens that carry a contrast rule. crates/monitor-core/tests/contrast_tokens.rs
+   reads this file and checks every text pair at 4.5:1 and every boundary at 3:1. */
+:root {
+  --page-bg: #ffffff;
+  --page-fg: #000000;
+  --code-bg: #162431;
+  --tok-plain: #eeeeee;
+  --tok-keyword: #c9a3ff;
+  --tok-string: #58c9a8;
+  --tok-comment: #8aa0b2;
+  --tok-number: #e6a73c;
+  --tok-punct: #bdbdbd;
+  --gutter-fg: #8fa4b6;
+  --sign-fg: #f4efe6;
+  --add-bg: #58c9a818;
+  --del-bg: #e0705a18;
+  --add-bar: #58c9a8;
+  --del-bar: #e0705a;
+  --tab-fg: #4a5c6a;
+  --tab-border: #2a3f50;
+  --tab-selected-fg: #f4efe6;
+  --tab-selected-bg: #162431;
+  --tab-selected-border: #3b566b;
+  --chip-bg: #162431;
+  --chip-default: #8da1b1;
+  --p-architect: #8fb8ff;
+  --p-developer: #d9962b;
+  --p-code-reviewer: #7fb069;
+  --p-security: #e0705a;
+  --p-judge: #c9a3ff;
+  --p-designer: #ff9ecb;
+  --p-reader: #58c9a8;
+  --diff-add-bg: #58c9a830;
+  --diff-del-bg: #e0705a30;
+  --focus-ring: #1a5fd0;
+}

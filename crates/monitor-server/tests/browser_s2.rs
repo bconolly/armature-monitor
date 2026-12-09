@@ -152,19 +152,36 @@ async fn assert_no_console_errors(page: &mut Page) {
     assert!(errors.is_empty(), "console errors: {errors:?}");
 }
 
-/// WCAG contrast of every syntax-coloured span against the panel background, computed
-/// from the browser's own styles. Returns the lowest ratio and the distinct colours.
+/// WCAG contrast of every syntax-coloured span against what it sits on: the panel
+/// background, with the line's translucent added or removed tint laid over it. Also the
+/// inactive tab label and the chip label against what is behind them, and each chip
+/// fill against the page. Computed from the browser's own styles.
 const CONTRAST_JS: &str = r#"(() => {
-  const lum = c => { const [r,g,b] = c.match(/\d+/g).slice(0,3).map(Number).map(v => {
+  const lum = c => { const [r,g,b] = c.map(v => {
     v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
     return 0.2126*r + 0.7152*g + 0.0722*b; };
   const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
     return (x + 0.05) / (y + 0.05); };
-  const bg = getComputedStyle(document.querySelector('#code .code')).backgroundColor;
+  const rgba = c => { const n = c.match(/[\d.]+/g).map(Number);
+    return { rgb: n.slice(0, 3), a: n.length > 3 ? n[3] : 1 }; };
+  const over = (f, base) => f.rgb.map((v, i) => v * f.a + base[i] * (1 - f.a));
+  const solid = el => { const c = rgba(getComputedStyle(el).backgroundColor);
+    return c.a === 1 ? c.rgb : over(c, [255, 255, 255]); };
+  const code = rgba(getComputedStyle(document.querySelector('#code .code')).backgroundColor).rgb;
   const spans = [...document.querySelectorAll('#code .code span[class^=tok-]')];
+  const under = s => { const ln = s.closest('.ln'); const t = rgba(getComputedStyle(ln).backgroundColor);
+    return t.a === 0 ? code : over(t, code); };
   const colours = new Set(spans.map(s => getComputedStyle(s).color));
-  const lowest = Math.min(...spans.map(s => ratio(getComputedStyle(s).color, bg)));
-  return { lowest, colours: colours.size, spans: spans.length, bg };
+  const lowest = Math.min(...spans.map(s => ratio(rgba(getComputedStyle(s).color).rgb, under(s))));
+  const tinted = spans.filter(s => /\b(add|del)\b/.test(s.closest('.ln').className)).length;
+  const page = [255, 255, 255];
+  const tabs = [...document.querySelectorAll('#code [role=tab][aria-selected=false]')];
+  const tabLowest = Math.min(...tabs.map(t => ratio(rgba(getComputedStyle(t).color).rgb, page)));
+  const chips = [...document.querySelectorAll('#code .chip')];
+  const chipText = Math.min(...chips.map(c => ratio(rgba(getComputedStyle(c).color).rgb, solid(c))));
+  const chipFill = Math.min(...chips.map(c => ratio(solid(c), page)));
+  return { lowest, colours: colours.size, spans: spans.length, tinted, tabs: tabs.length,
+    tabLowest, chips: chips.length, chipText, chipFill };
 })()"#;
 
 #[tokio::test]
@@ -238,6 +255,21 @@ async fn code_panel_shows_tabs_chip_signs_and_readable_colour() {
         "several token colours: {c}"
     );
     assert!(c["lowest"].as_f64().unwrap() >= 4.5, "contrast: {c}");
+    // AC-27: the tinted lines were measured, and the inactive tab and the chip read on
+    // the page background (T21-code-1, T21-code-2).
+    assert!(c["tinted"].as_u64().unwrap() >= 3, "tinted spans: {c}");
+    assert_eq!(c["tabs"], json!(1), "{c}");
+    assert!(c["tabLowest"].as_f64().unwrap() >= 4.5, "inactive tab: {c}");
+    assert!(c["chips"].as_u64().unwrap() >= 1, "{c}");
+    assert!(c["chipText"].as_f64().unwrap() >= 4.5, "chip text: {c}");
+    assert!(c["chipFill"].as_f64().unwrap() >= 3.0, "chip fill: {c}");
+    if let Some(out) = std::env::var_os("ARMATURE_PROOF_DIR").map(std::path::PathBuf::from) {
+        std::fs::create_dir_all(&out).unwrap();
+        page.eval("document.getElementById('code').scrollIntoView()")
+            .await;
+        page.screenshot(&out.join("t38-tabs-chip-tinted-lines.png"))
+            .await;
+    }
 
     // The chip shows only while the agent is working: it goes when the window passes.
     page.wait_for_js("!document.querySelector('#code .chip')")
