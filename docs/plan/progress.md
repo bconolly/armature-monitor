@@ -79,3 +79,4 @@
 | T36 | done | 2 | base: c578221e188ae152fab006c2227eebba88fc4fa5, head: f32971e4b65b6e8c51312b0d249b74bc9fae853c, code: PASS, sec: PASS, 0 deferred, closed: code-1@2f, code-2@2f, code-3@2f, code-4@2f |
 | T37 | done | 2 | base: 43b4f05a8950bf06f3579a078c37125769ed7cfb, head: e2b3ab84e30757f53d8594f4c871de9d32d78821, code: PASS, sec: PASS, 3 deferred, closed: code-1@2f, code-2@2f, sec-1@1d, sec-2@1d, sec-3@2d |
 | T38 | done | 2 | base: 70644ec04a65e7e109e28d7d31c7c5089202207b, head: 6926b8922c0e13996de9199d80aac12bfba2b823, code: PASS, sec: PASS, 0 deferred, closed: code-1@2f, code-2@2f, code-3@2f, code-4@2f |
+| T39 | done | 2 | base: 15f1952ef0c00d0ecf0b6b38433b38829fa960ad, head: 98ea091cfee485fff606c8c8a7f16264b4315954, code: PASS, sec: PASS, 5 deferred, closed: code-1@2f, code-2@2f, code-3@2f, sec-1@1d, sec-2@1d, sec-3@1d, sec-4@1d, sec-5@2d, msg: "Widen T39 to those 3 files (Recommended)" |

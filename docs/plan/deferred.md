@@ -323,3 +323,8 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T37-sec-1 | T37 | web/dist nothing ties the committed wasm to the reviewed Rust source except the recorded hash; same as the other wasm rows, a rebuild-and-compare in CI would close it | security-reviewer | open |
 | T37-sec-2 | T37 | web/style.css when the gate is hidden after approval focus falls back to the #gate div whose focus outline is turned off; accessibility point | security-reviewer | fixed in T38 |
 | T37-sec-3 | T37 | crates/monitor-client/src/web.rs choose holds the session borrow across redraw; safe only while render never runs a handler that borrows mutably | security-reviewer | open |
+| T39-sec-1 | T39 | crates/monitor-core/src/connection.rs a tab left open could reconnect to another local user's process that binds the freed port and turn Save back on; a per-run server id in the snapshot refused when it changes would close it | security-reviewer | open |
+| T39-sec-2 | T39 | crates/monitor-client/src/web.rs after a monitor restart the old tab retries forever with no hint to open the new launch URL | security-reviewer | open |
+| T39-sec-3 | T39 | crates/monitor-client/src/gate.rs draw sets the gate button disabled from writes_off and overrides any other disabled state; ui only | security-reviewer | open |
+| T39-sec-4 | T39 | crates/monitor-client/src/web.rs show_link drops a writes change if the editor or gate is busy; reapply at the end of dispatch if nesting ever becomes possible | security-reviewer | open |
+| T39-sec-5 | T39 | crates/monitor-client/src/gate.rs the drop focus fix pops the last effect of close and relies on its order; a unit test pins it | security-reviewer | open |
