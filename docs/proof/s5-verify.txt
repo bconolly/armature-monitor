@@ -1,0 +1,64 @@
+S5 VERIFY (T42): crates/monitor-server/tests/browser_s5.rs (AC-26, 27, 30, 31, 32, 33, 34, 35, 36, 37, 39, 40, 41, 42), shared helpers in
+tests/common/shared.rs, Page::axe and Page::eval_labelled in tests/common/browser.rs, Rig::stop_server and
+Rig::restart_on_same_port in tests/common/rig.rs. Run with
+  ARMATURE_PROOF_DIR=docs/proof cargo nextest run -p monitor-server --test browser_s5
+Real headless Chrome against the real server, fake content only. axe-core 4.14.1 is vendored under
+tests/vendor/axe-core-4.14.1/ (test-only, sha256 in tests/vendor/axe-core.sha256) and injected over CDP.
+
+Tests in browser_s5.rs (18):
+  a_changed_axe_file_fails_the_hash_check
+  axe_finds_no_serious_or_critical_issue_in_monitor_dialog_and_editor_states
+  a_dropped_socket_closes_the_open_dialog_without_approving_and_focus_stays_on_the_page
+  axe_finds_no_serious_or_critical_issue_with_no_plan
+  axe_finds_no_serious_or_critical_issue_while_reconnecting
+  axe_finds_no_serious_or_critical_issue_with_no_webgpu
+  axe_reports_a_known_fault_so_the_check_can_fail
+  the_focus_ring_and_control_borders_are_at_least_3_to_1_against_their_surroundings
+  the_server_embeds_no_vendor_or_axe_path_and_only_tests_read_the_file
+  every_named_width_has_no_sideways_scroll_the_right_stacking_and_big_targets
+  text_contrast_is_at_least_4_5_to_1_as_rendered_in_the_monitor_and_reconnecting_states
+  the_vendored_axe_file_matches_its_recorded_sha256_and_keeps_its_notices
+  tab_order_follows_the_screen_with_a_visible_ring_and_the_dialog_never_approves_on_esc_or_cancel
+  the_running_server_answers_404_for_axe_and_vendor_paths
+  killing_the_real_server_shows_reconnecting_and_a_restart_on_the_same_port_sends_no_write
+  a_dropped_socket_marks_the_page_disables_writes_and_restores_without_a_reload
+  the_tablist_moves_with_arrows_and_selects_with_enter_and_space_and_states_carry_symbols
+  with_no_plan_the_banner_says_so_nothing_offers_approval_and_agents_still_update
+
+Covered by name:
+AC-30  axe_finds_no_serious_or_critical_issue_in_monitor_dialog_and_editor_states (monitor 41 passes, dialog 22, editor 41),
+       _while_reconnecting (41), _with_no_plan (38), _with_no_webgpu (40): 0 violations of any impact in all six states.
+       Editor state: 1 needs-review item, aria-prohibited-attr on <pre id="editor-diff" aria-label=...> (serious, incomplete, not a violation).
+       axe_reports_a_known_fault_so_the_check_can_fail: image-alt and button-name critical, color-contrast serious.
+AC-33..37 every_named_width_has_no_sideways_scroll_the_right_stacking_and_big_targets (1440, 900, 768, 390, plus 520), screenshots s5-width-*.png
+AC-27  text_contrast_is_at_least_4_5_to_1_as_rendered_in_the_monitor_and_reconnecting_states (35 text nodes each, lowest 5.1:1; disabled
+       controls exempt, listed), the_focus_ring_and_control_borders_are_at_least_3_to_1_against_their_surroundings (18 rows, lowest 4.07:1)
+AC-26/31/32 tab_order_follows_the_screen_with_a_visible_ring_and_the_dialog_never_approves_on_esc_or_cancel,
+       the_tablist_moves_with_arrows_and_selects_with_enter_and_space_and_states_carry_symbols
+AC-40..42 a_dropped_socket_marks_the_page_disables_writes_and_restores_without_a_reload,
+       a_dropped_socket_closes_the_open_dialog_without_approving_and_focus_stays_on_the_page,
+       killing_the_real_server_shows_reconnecting_and_a_restart_on_the_same_port_sends_no_write
+AC-39  with_no_plan_the_banner_says_so_nothing_offers_approval_and_agents_still_update
+Vendored file: the_vendored_axe_file_matches_its_recorded_sha256_and_keeps_its_notices, a_changed_axe_file_fails_the_hash_check,
+       the_server_embeds_no_vendor_or_axe_path_and_only_tests_read_the_file, the_running_server_answers_404_for_axe_and_vendor_paths
+
+Screenshots (docs/proof): s5-width-1440.png s5-width-900.png s5-width-768.png s5-width-390.png s5-keyboard-skip-link.png
+s5-dialog-open.png s5-reconnecting.png s5-reconnected.png s5-no-plan.png
+
+Known open items found by this task (no production code changed):
+ 1. Focus: when the focused Review and approve plan button is disabled by a drop, document.activeElement becomes BODY.
+ 2. Editor state: aria-prohibited-attr needs review on #editor-diff (give the pre a role).
+ 3. A synthesised Enter right after Esc closed the dialog did not reopen it (a click did); not shown to be a page fault.
+ 4. After a real server restart the old page cannot reconnect (new per-boot token); it keeps trying and writes nothing; a new launch URL works.
+
+Full workspace run (cargo nextest run --workspace --no-fail-fast):
+     Summary [  69.766s] 1036 tests run: 1036 passed, 0 skipped
+cargo fmt --all --check:
+fmt exit 0
+cargo clippy --workspace --all-targets -- -D warnings:
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.74s
+clippy exit 0
+bash scripts/dist-hash.sh check:
+dist-hash: web/dist matches web/dist.sha256
+bash .github/scripts/check-commit-size.sh 2cf7f2b HEAD:
+size exit 0
