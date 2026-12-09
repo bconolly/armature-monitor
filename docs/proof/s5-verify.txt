@@ -5,60 +5,65 @@ Rig::restart_on_same_port in tests/common/rig.rs. Run with
 Real headless Chrome against the real server, fake content only. axe-core 4.14.1 is vendored under
 tests/vendor/axe-core-4.14.1/ (test-only, sha256 in tests/vendor/axe-core.sha256) and injected over CDP.
 
-Tests in browser_s5.rs (18):
+Tests in browser_s5.rs (21):
+  a_400_character_line_in_the_editor_and_its_diff_never_widens_the_page_at_390
   a_changed_axe_file_fails_the_hash_check
-  axe_finds_no_serious_or_critical_issue_in_monitor_dialog_and_editor_states
   a_dropped_socket_closes_the_open_dialog_without_approving_and_focus_stays_on_the_page
-  axe_finds_no_serious_or_critical_issue_with_no_plan
+  a_dropped_socket_marks_the_page_disables_writes_and_restores_without_a_reload
+  a_dropped_socket_moves_focus_off_the_gate_button_it_disables_and_keeps_it_on_the_page
+  axe_finds_no_serious_or_critical_issue_in_monitor_dialog_and_editor_states
   axe_finds_no_serious_or_critical_issue_while_reconnecting
+  axe_finds_no_serious_or_critical_issue_with_no_plan
   axe_finds_no_serious_or_critical_issue_with_no_webgpu
   axe_reports_a_known_fault_so_the_check_can_fail
-  the_focus_ring_and_control_borders_are_at_least_3_to_1_against_their_surroundings
-  the_server_embeds_no_vendor_or_axe_path_and_only_tests_read_the_file
   every_named_width_has_no_sideways_scroll_the_right_stacking_and_big_targets
-  text_contrast_is_at_least_4_5_to_1_as_rendered_in_the_monitor_and_reconnecting_states
-  the_vendored_axe_file_matches_its_recorded_sha256_and_keeps_its_notices
-  tab_order_follows_the_screen_with_a_visible_ring_and_the_dialog_never_approves_on_esc_or_cancel
-  the_running_server_answers_404_for_axe_and_vendor_paths
   killing_the_real_server_shows_reconnecting_and_a_restart_on_the_same_port_sends_no_write
-  a_dropped_socket_marks_the_page_disables_writes_and_restores_without_a_reload
+  tab_order_follows_the_screen_with_a_visible_ring_and_the_dialog_never_approves_on_esc_or_cancel
+  text_contrast_is_at_least_4_5_to_1_as_rendered_in_every_state
+  the_editor_opens_edits_reviews_and_saves_by_keyboard_alone
+  the_focus_ring_and_control_borders_are_at_least_3_to_1_against_their_surroundings
+  the_running_server_answers_404_for_axe_and_vendor_paths
+  the_server_embeds_no_vendor_or_axe_path_and_only_tests_read_the_file
   the_tablist_moves_with_arrows_and_selects_with_enter_and_space_and_states_carry_symbols
+  the_vendored_axe_file_matches_its_recorded_sha256_and_keeps_its_notices
   with_no_plan_the_banner_says_so_nothing_offers_approval_and_agents_still_update
 
-Covered by name:
-AC-30  axe_finds_no_serious_or_critical_issue_in_monitor_dialog_and_editor_states (monitor 41 passes, dialog 22, editor 41),
-       _while_reconnecting (41), _with_no_plan (38), _with_no_webgpu (40): 0 violations of any impact in all six states.
-       Editor state: 1 needs-review item, aria-prohibited-attr on <pre id="editor-diff" aria-label=...> (serious, incomplete, not a violation).
-       axe_reports_a_known_fault_so_the_check_can_fail: image-alt and button-name critical, color-contrast serious.
-AC-33..37 every_named_width_has_no_sideways_scroll_the_right_stacking_and_big_targets (1440, 900, 768, 390, plus 520), screenshots s5-width-*.png
-AC-27  text_contrast_is_at_least_4_5_to_1_as_rendered_in_the_monitor_and_reconnecting_states (35 text nodes each, lowest 5.1:1; disabled
-       controls exempt, listed), the_focus_ring_and_control_borders_are_at_least_3_to_1_against_their_surroundings (18 rows, lowest 4.07:1)
-AC-26/31/32 tab_order_follows_the_screen_with_a_visible_ring_and_the_dialog_never_approves_on_esc_or_cancel,
-       the_tablist_moves_with_arrows_and_selects_with_enter_and_space_and_states_carry_symbols
-AC-40..42 a_dropped_socket_marks_the_page_disables_writes_and_restores_without_a_reload,
-       a_dropped_socket_closes_the_open_dialog_without_approving_and_focus_stays_on_the_page,
-       killing_the_real_server_shows_reconnecting_and_a_restart_on_the_same_port_sends_no_write
-AC-39  with_no_plan_the_banner_says_so_nothing_offers_approval_and_agents_still_update
-Vendored file: the_vendored_axe_file_matches_its_recorded_sha256_and_keeps_its_notices, a_changed_axe_file_fails_the_hash_check,
-       the_server_embeds_no_vendor_or_axe_path_and_only_tests_read_the_file, the_running_server_answers_404_for_axe_and_vendor_paths
+browser_s5 run: Summary [  38.185s] 21 tests run: 21 passed, 0 skipped
+
+Measured output (cargo nextest run -p monitor-server --test browser_s5 --no-capture):
+AXE monitor: passes=41 violations=0 incomplete=0
+AXE dialog open: passes=22 violations=0 incomplete=0
+AXE editor: passes=41 violations=0 incomplete=0
+AXE reconnecting: passes=41 violations=0 incomplete=0
+AXE no plan: passes=38 violations=0 incomplete=0
+AXE no WebGPU: passes=40 violations=0 incomplete=0
+CONTRAST monitor: judged=35 lowest=5.1 skipped(disabled control or background image)=Array [String("disabled: editor-review"), String("disabled: editor-save"), String("disabled: editor-reload")]
+CONTRAST dialog open: judged=40 lowest=5.1 skipped(disabled control or background image)=Array [String("disabled: editor-review"), String("disabled: editor-save"), String("disabled: editor-reload")]
+CONTRAST editor with diff: judged=43 lowest=5.1 skipped(disabled control or background image)=Array [String("disabled: BUTTON"), String("disabled: editor-review")]
+CONTRAST reconnecting: judged=42 lowest=5.1 skipped(disabled control or background image)=Array [String("disabled: gate-button"), String("disabled: BUTTON"), String("disabled: editor-review"), String("disabled: editor-save")]
+CONTRAST no plan: judged=20 lowest=5.1 skipped(disabled control or background image)=Array []
+CONTRAST no WebGPU: judged=36 lowest=5.1 skipped(disabled control or background image)=Array [String("disabled: editor-review"), String("disabled: editor-save"), String("disabled: editor-reload")]
+NONTEXT monitor: judged=18 lowest=4.067009445205504
+NONTEXT dialog open: judged=6 lowest=3.5448862152994005
+NONTEXT editor with diff: judged=18 lowest=4.067009445205504
+NONTEXT reconnecting: judged=18 lowest=4.067009445205504
+NONTEXT no plan: judged=4 lowest=4.067009445205504
+
+Keyboard: Esc closes the dialog and focus returns to the gate button; the dialog's close event is
+dispatched a moment later, and an Enter before that dispatch is dropped (the page is still in the
+open phase). The test waits for the close event (counter 1), then reopens with Enter alone. The
+editor is opened, edited, reviewed and saved by keyboard alone and the file on disk is asserted.
+Dropped link with the gate button focused: focus moves to #gate (was BODY).
+AC-35: 3-task plan with long names; at 900 the button is not full width and rows do not wrap; at
+520 the button is full width and every row wraps. AC-37: the long line scrolls inside the code box
+at every width; the editor diff wraps inside its own box and the page does not scroll sideways at 390.
+Axe: any serious or critical violation or needs-review item fails; the editor pre has role=group.
 
 Screenshots (docs/proof): s5-width-1440.png s5-width-900.png s5-width-768.png s5-width-390.png s5-keyboard-skip-link.png
 s5-dialog-open.png s5-reconnecting.png s5-reconnected.png s5-no-plan.png
 
-Known open items found by this task (no production code changed):
- 1. Focus: when the focused Review and approve plan button is disabled by a drop, document.activeElement becomes BODY.
- 2. Editor state: aria-prohibited-attr needs review on #editor-diff (give the pre a role).
- 3. A synthesised Enter right after Esc closed the dialog did not reopen it (a click did); not shown to be a page fault.
- 4. After a real server restart the old page cannot reconnect (new per-boot token); it keeps trying and writes nothing; a new launch URL works.
-
 Full workspace run (cargo nextest run --workspace --no-fail-fast):
-     Summary [  69.766s] 1036 tests run: 1036 passed, 0 skipped
-cargo fmt --all --check:
-fmt exit 0
-cargo clippy --workspace --all-targets -- -D warnings:
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.74s
-clippy exit 0
-bash scripts/dist-hash.sh check:
-dist-hash: web/dist matches web/dist.sha256
-bash .github/scripts/check-commit-size.sh 2cf7f2b HEAD:
-size exit 0
+     Summary [  71.109s] 1041 tests run: 1041 passed, 0 skipped
+cargo fmt --all --check: exit 0
+cargo clippy --workspace --all-targets -- -D warnings: exit 0
+bash scripts/dist-hash.sh check: web/dist matches web/dist.sha256
