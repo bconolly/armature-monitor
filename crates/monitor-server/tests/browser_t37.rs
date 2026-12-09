@@ -176,6 +176,105 @@ async fn the_tablist_has_roles_one_tab_stop_and_arrow_home_end_keys() {
     assert_eq!(page.eval(idx).await, json!(2), "wraps back");
 }
 
+const TAB_STATE: &str = "[...document.querySelectorAll('#code [role=tab]')].map(t => \
+    [t.dataset.path, t.getAttribute('aria-selected')])";
+const FIRST_ROW: &str = "document.querySelector('#code [role=tabpanel] .ln').textContent";
+const FOCUSED_PATH: &str = "(document.activeElement.dataset || {}).path";
+
+#[tokio::test]
+async fn enter_space_and_click_select_a_tab_and_never_reach_approval() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start();
+    let mut page = ready(&browser, &rig).await;
+    let before = std::fs::read_to_string(rig.project().join("docs/plan/plan.md")).unwrap();
+    // The newest edit is in src/a.rs, so tab 0 (src/b.rs) is not the one on show.
+    assert_eq!(
+        page.eval(&format!("({TAB_STATE})[2][1]")).await,
+        json!("true")
+    );
+    page.eval("(() => { document.querySelectorAll('#code [role=tab]')[0].focus(); return 1; })()")
+        .await;
+    // Arrow keys only move focus: manual activation.
+    page.press_key("ArrowRight").await;
+    assert_eq!(page.eval(FOCUSED_PATH).await, json!("/work/src/c.rs"));
+    assert_eq!(
+        page.eval(&format!("({TAB_STATE})[2][1]")).await,
+        json!("true")
+    );
+    page.press_key("Home").await;
+    page.press_key("Enter").await;
+    let st = page.eval(TAB_STATE).await;
+    assert_eq!(
+        st,
+        json!([
+            ["/work/src/b.rs", "true"],
+            ["/work/src/c.rs", "false"],
+            ["/work/src/a.rs", "false"]
+        ])
+    );
+    assert!(page
+        .eval(FIRST_ROW)
+        .await
+        .as_str()
+        .unwrap()
+        .contains("fn b()"));
+    assert_eq!(
+        page.eval(FOCUSED_PATH).await,
+        json!("/work/src/b.rs"),
+        "focus stays"
+    );
+    page.press_key("ArrowRight").await;
+    page.press_key(" ").await;
+    assert!(page
+        .eval(FIRST_ROW)
+        .await
+        .as_str()
+        .unwrap()
+        .contains("fn c()"));
+    page.click("#code [role=tab][data-path=\"/work/src/a.rs\"]")
+        .await;
+    assert!(page
+        .eval(FIRST_ROW)
+        .await
+        .as_str()
+        .unwrap()
+        .contains("let a"));
+    // A newer edit to another file keeps the owner's choice.
+    page.click("#code [role=tab][data-path=\"/work/src/c.rs\"]")
+        .await;
+    rig.append_edit_by(DEV_ID, "src/d.rs", "", "fn d() {}");
+    page.wait_for_js("document.querySelectorAll('#code [role=tab]').length === 4")
+        .await;
+    let st = page.eval(TAB_STATE).await;
+    assert_eq!(st[1], json!(["/work/src/c.rs", "true"]), "{st}");
+    assert_eq!(st[3], json!(["/work/src/d.rs", "false"]), "{st}");
+    // Neither key approved anything: the plan is untouched and the gate is still offered.
+    let after = std::fs::read_to_string(rig.project().join("docs/plan/plan.md")).unwrap();
+    assert_eq!(before, after);
+    assert!(page
+        .eval("!!document.querySelector('#gate-button')")
+        .await
+        .as_bool()
+        .unwrap());
+}
+
+#[tokio::test]
+async fn focus_stays_on_the_same_file_when_an_old_tab_drops_off() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start();
+    let mut page = ready(&browser, &rig).await;
+    page.eval("(() => { document.querySelectorAll('#code [role=tab]')[1].focus(); return 1; })()")
+        .await;
+    assert_eq!(page.eval(FOCUSED_PATH).await, json!("/work/src/c.rs"));
+    // 48 more files push the 50-edit list past its cap, so src/b.rs leaves and every index shifts.
+    for i in 0..48 {
+        rig.append_edit_by(DEV_ID, &format!("src/x{i}.rs"), "", "fn x() {}");
+    }
+    page.wait_for_js("!document.querySelector('#code [role=tab][data-path=\"/work/src/b.rs\"]')")
+        .await;
+    assert_eq!(page.eval(FOCUSED_PATH).await, json!("/work/src/c.rs"));
+}
+
 #[tokio::test]
 async fn language_and_headings_form_a_valid_outline() {
     let browser = chrome_or_skip!();

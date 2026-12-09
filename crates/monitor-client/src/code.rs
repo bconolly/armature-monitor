@@ -3,7 +3,7 @@
 //! this module only maps it onto the DOM, and every string goes in as text.
 
 use crate::Dom;
-use monitor_core::code_view::{build_cached, CodeView, Row, RowCache, Tab};
+use monitor_core::code_view::{view_of_cached, CodeView, Row, RowCache, Tab};
 use monitor_core::diff::DiffKind;
 use monitor_core::palette::TokenKind;
 use monitor_core::Snapshot;
@@ -56,6 +56,8 @@ fn render_tab<D: Dom>(dom: &D, tab: &Tab) -> D::Node {
     let b = dom.create("button");
     dom.set_attr(&b, "role", "tab");
     dom.set_attr(&b, "class", "tab");
+    // The path is only ever read back as a value, never used as a selector.
+    dom.set_attr(&b, "data-path", &tab.path);
     dom.set_attr(
         &b,
         "aria-selected",
@@ -93,14 +95,37 @@ fn render_row<D: Dom>(dom: &D, r: &Row, typing: bool) -> D::Node {
 pub struct CodePanel {
     last: RefCell<Option<CodeView>>,
     rows: RefCell<RowCache>,
+    /// The file the owner chose with a tab. It is kept while that file stays among the recent
+    /// edits, so a newer edit elsewhere does not pull the view away; the chip and gutter signs
+    /// still describe the file on show. Once the file drops out, the latest edit shows again.
+    selected: RefCell<Option<String>>,
 }
 
 impl CodePanel {
     /// Build the view for `snap` (diff and highlight are cached per edit id)
     /// and draw it.
     pub fn draw_snapshot<D: Dom>(&self, dom: &D, panel: &D::Node, snap: &Snapshot) {
-        let view = build_cached(snap, &mut self.rows.borrow_mut());
+        let Some(latest) = snap.recent_edits.last() else {
+            self.selected.take();
+            self.draw(dom, panel, &CodeView::default());
+            return;
+        };
+        let mut selected = self.selected.borrow_mut();
+        if selected
+            .as_ref()
+            .is_some_and(|p| !snap.recent_edits.iter().any(|e| &e.path == p))
+        {
+            *selected = None;
+        }
+        let path = selected.as_deref().unwrap_or(&latest.path);
+        let view = view_of_cached(snap, path, &mut self.rows.borrow_mut());
+        drop(selected);
         self.draw(dom, panel, &view);
+    }
+
+    /// Choose the file to show; the next `draw_snapshot` applies it.
+    pub fn select(&self, path: &str) {
+        *self.selected.borrow_mut() = Some(path.to_string());
     }
 
     pub fn draw<D: Dom>(&self, dom: &D, panel: &D::Node, view: &CodeView) {
@@ -208,6 +233,53 @@ mod tests {
         assert_eq!(next_tab(3, 1, "End"), Some(2));
         assert_eq!(next_tab(3, 1, "a"), None);
         assert_eq!(next_tab(0, 0, "Home"), None);
+    }
+
+    fn selected_tabs(dom: &FakeDom) -> Vec<String> {
+        dom.children_of(dom.children_of(1)[0])
+            .iter()
+            .map(|t| dom.attr_of(*t, "aria-selected").unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_selected_tab_shows_its_file_and_survives_a_newer_edit() {
+        let mut s = Snapshot::default();
+        s.apply(&edit("1", "a.rs", None, "", "fn a() {}"));
+        s.apply(&edit("2", "b.rs", None, "", "fn b() {}"));
+        let (dom, panel) = (FakeDom::with_containers(), CodePanel::default());
+        panel.draw_snapshot(&dom, &1, &s);
+        assert_eq!(selected_tabs(&dom), ["false", "true"], "latest by default");
+        panel.select("a.rs");
+        panel.draw_snapshot(&dom, &1, &s);
+        assert_eq!(selected_tabs(&dom), ["true", "false"]);
+        let pane = dom.children_of(1)[1];
+        let line = dom.children_of(pane)[0];
+        assert!(dom.texts()[dom.children_of(line)[2]].contains("fn"));
+        // A newer edit to another file keeps the owner's choice.
+        s.apply(&edit("3", "c.rs", None, "", "let c = 3;"));
+        panel.draw_snapshot(&dom, &1, &s);
+        assert_eq!(selected_tabs(&dom), ["true", "false", "false"]);
+    }
+
+    #[test]
+    fn a_selection_that_left_the_recent_edits_falls_back_to_the_latest() {
+        let mut s = Snapshot::default();
+        s.apply(&edit("1", "a.rs", None, "", "x"));
+        s.apply(&edit("2", "b.rs", None, "", "y"));
+        let (dom, panel) = (FakeDom::with_containers(), CodePanel::default());
+        panel.select("gone.rs");
+        panel.draw_snapshot(&dom, &1, &s);
+        assert_eq!(selected_tabs(&dom), ["false", "true"]);
+    }
+
+    #[test]
+    fn tabs_name_their_file_in_data_path() {
+        let mut s = Snapshot::default();
+        s.apply(&edit("1", "a.rs", None, "", "x"));
+        let dom = drawn(&s);
+        let tab = dom.children_of(dom.children_of(1)[0])[0];
+        assert_eq!(dom.attr_of(tab, "data-path").as_deref(), Some("a.rs"));
     }
 
     #[test]

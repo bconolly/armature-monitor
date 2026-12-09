@@ -195,12 +195,36 @@ fn listen(dom: &WebDom, id: &str, event: &str, mut f: impl FnMut(&Event) + 'stat
     cb.forget();
 }
 
+/// The code tab that has focus, if one does.
+fn focused_tab(doc: &Document) -> Option<Element> {
+    doc.active_element()?.closest("[role=tab]").ok().flatten()
+}
+
+/// The file a code tab stands for. The path is read as a value and never put in a selector.
+fn tab_path(tab: &Element) -> Option<String> {
+    tab.get_attribute("data-path")
+}
+
 /// The position of the code tab that has focus, if one does.
-fn focused_tab(doc: &Document) -> Option<u32> {
-    let tab = doc.active_element()?.closest("[role=tab]").ok().flatten()?;
-    let list = tab.parent_element()?;
-    let tabs = list.children();
+fn focused_tab_index(doc: &Document) -> Option<u32> {
+    let tab = focused_tab(doc)?;
+    let tabs = tab.parent_element()?.children();
     (0..tabs.length()).find(|i| tabs.item(*i).is_some_and(|t| t == tab))
+}
+
+/// Focus the code tab for `path`, if it is still there. A redraw can drop an old file, which
+/// shifts every index, so the tab is found by file and not by position.
+fn focus_tab_path(doc: &Document, path: &str) {
+    let Some(list) = doc.query_selector("#code [role=tablist]").ok().flatten() else {
+        return;
+    };
+    let tabs = list.children();
+    let found = (0..tabs.length())
+        .filter_map(|i| tabs.item(i))
+        .find(|t| tab_path(t).as_deref() == Some(path));
+    if let Some(t) = found.and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
+        let _ = t.focus();
+    }
 }
 
 /// Focus the tab at `index` of the code panel's tablist, if there is one.
@@ -216,17 +240,51 @@ fn focus_tab(doc: &Document, index: u32) {
     }
 }
 
-/// Arrow, Home and End keys move focus along the code tabs. Which tab shows follows the newest
-/// edit, so moving focus only lets a keyboard user read the tab names.
-fn wire_tabs(dom: &Rc<WebDom>) {
+/// Redraw the panels. A redraw replaces the tabs, so the keyboard goes back to the tab of the
+/// same file (`keep`, or the one that had focus).
+fn redraw(
+    dom: &Rc<WebDom>,
+    snap: &monitor_core::Snapshot,
+    code: &crate::code::CodePanel,
+    keep: Option<String>,
+) {
+    let had = keep.or_else(|| focused_tab(&dom.doc).and_then(|t| tab_path(&t)));
+    render(&**dom, snap, code);
+    if let Some(p) = had {
+        if focused_tab(&dom.doc).is_none() {
+            focus_tab_path(&dom.doc, &p);
+        }
+    }
+}
+
+/// Arrow, Home and End move focus along the code tabs; Enter, Space or a click on a tab shows
+/// its file (manual activation, so arrowing never changes the view). These keys only choose
+/// which file to read: they never reach the approval gate, which answers only its own trusted
+/// button click.
+fn wire_tabs(dom: &Rc<WebDom>, session: &Rc<RefCell<Session>>, code: &Rc<crate::code::CodePanel>) {
+    let (d, sess, panel) = (dom.clone(), session.clone(), code.clone());
+    let choose = move |path: String| {
+        panel.select(&path);
+        if let Some(snap) = sess.borrow().snapshot() {
+            redraw(&d, snap, &panel, Some(path));
+        }
+    };
+    let pick = choose.clone();
     let d = dom.clone();
     listen(dom, crate::code::PANEL_ID, "keydown", move |e| {
         let Some(key) = e.dyn_ref::<web_sys::KeyboardEvent>().map(|k| k.key()) else {
             return;
         };
-        let Some(current) = focused_tab(&d.doc) else {
+        let Some(current) = focused_tab_index(&d.doc) else {
             return;
         };
+        if key == "Enter" || key == " " {
+            if let Some(path) = focused_tab(&d.doc).and_then(|t| tab_path(&t)) {
+                e.prevent_default();
+                pick(path);
+            }
+            return;
+        }
         let len = d
             .doc
             .query_selector("#code [role=tablist]")
@@ -236,6 +294,15 @@ fn wire_tabs(dom: &Rc<WebDom>) {
         if let Some(next) = crate::code::next_tab(len as usize, current as usize, &key) {
             e.prevent_default();
             focus_tab(&d.doc, next as u32);
+        }
+    });
+    listen(dom, crate::code::PANEL_ID, "click", move |e| {
+        let tab = e
+            .target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+            .and_then(|el| el.closest("[role=tab]").ok().flatten());
+        if let Some(path) = tab.and_then(|t| tab_path(&t)) {
+            choose(path);
         }
     });
 }
@@ -459,13 +526,13 @@ fn connect(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) -> Result
         token: token.clone(),
     });
     wire_editor(&editor_page);
-    wire_tabs(dom);
     // The editor first asks for the list once the gate says plan.md exists (the gate is Hidden
     // without it, and without `docs/plan/` the server answers 404, which the browser reports as
     // an error). It looks again on a change to the gate and never replaces text the owner typed.
     let last = std::cell::Cell::new(None);
     let session = Rc::new(RefCell::new(Session::default()));
-    let code_panel = crate::code::CodePanel::default();
+    let code_panel = Rc::new(crate::code::CodePanel::default());
+    wire_tabs(dom, &session, &code_panel);
     let announcer = RefCell::new(monitor_core::announce::Announcer::default());
     let on_open = {
         let dom = dom.clone();
@@ -483,14 +550,7 @@ fn connect(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) -> Result
             match s.apply_text(&text) {
                 Ok(true) => {
                     if let Some(snap) = s.snapshot() {
-                        // A redraw replaces the tabs, so keep the keyboard on the same one.
-                        let had = focused_tab(&dom.doc);
-                        render(&*dom, snap, &code_panel);
-                        if let Some(i) = had {
-                            if focused_tab(&dom.doc).is_none() {
-                                focus_tab(&dom.doc, i);
-                            }
-                        }
+                        redraw(&dom, snap, &code_panel, None);
                         if let Some(region) = dom.by_id(crate::roster::LIVE_ID) {
                             let rows = crate::roster::rows(snap);
                             crate::roster::announce(

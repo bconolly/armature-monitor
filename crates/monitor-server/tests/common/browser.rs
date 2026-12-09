@@ -342,6 +342,7 @@ impl Page {
             "ArrowRight" => ("ArrowRight", 39),
             "ArrowLeft" => ("ArrowLeft", 37),
             "Enter" => ("Enter", 13),
+            " " => ("Space", 32),
             "Escape" => ("Escape", 27),
             _ => panic!("press_key: add {key} to the table"),
         };
