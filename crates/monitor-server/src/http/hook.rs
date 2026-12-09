@@ -92,6 +92,7 @@ mod tests {
     use crate::app::state::spawn_state;
     use crate::http::testing::{request, serve, Res};
     use monitor_core::EditSource;
+    use proptest::prelude::*;
     use std::net::SocketAddr;
     use tokio::net::TcpListener;
 
@@ -296,5 +297,22 @@ mod tests {
             clock: Arc::new(Fixed),
         };
         assert!(!format!("{route:?}").contains(HOOK));
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(24))]
+        #[test]
+        fn any_body_gets_a_status_and_never_a_panic_or_a_non_hook_event(
+            body in proptest::collection::vec(any::<u8>(), 0..300),
+        ) {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async {
+                let r = rig(Some(HOOK)).await;
+                let res = r.post(&[JSON, (TOKEN_HEADER, HOOK)], &body).await;
+                assert!([204, 400].contains(&res.status), "{}", res.status);
+                let snap = r.state.subscribe().await.unwrap().snapshot;
+                assert!(snap.recent_edits.iter().all(|e| e.source == EditSource::Hook));
+            });
+        }
     }
 }

@@ -184,4 +184,58 @@ mod tests {
             }
         }
     }
+
+    #[tokio::test]
+    async fn hook_token_rejected_on_api() {
+        use crate::adapters::entropy::OsEntropy;
+        use crate::http::testing::{request, serve};
+        const HOOK: &str = "hookhookhookhookhookhookhookhook";
+        let launch = Arc::new(Launch::new(&mut OsEntropy).unwrap());
+        let browser = launch.token().to_string();
+        let l = bind_loopback(0).await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let diag: Diag = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let state = crate::app::state::spawn_state(30_000);
+        let hook = HookConfig {
+            token: Some(HOOK.into()),
+            clock: Arc::new(crate::adapters::clock::SystemClock),
+        };
+        serve(l, app(launch, addr.port(), state, diag, None, None, hook));
+        let host = format!("127.0.0.1:{}", addr.port());
+        let json = ("content-type", "application/json");
+        // The hook token opens nothing but /hook.
+        for (method, path) in [
+            ("GET", "/ws"),
+            ("GET", "/api/docs/plan.md"),
+            ("POST", "/api/gate/dialog"),
+            ("POST", "/api/gate/approve"),
+        ] {
+            let h = [
+                json,
+                ("x-monitor-token", HOOK),
+                ("x-monitor-hook-token", HOOK),
+            ];
+            let r = request(addr, method, path, &host, &h, b"{}").await;
+            assert_eq!(r.status, 403, "{method} {path}");
+        }
+        // And the browser token does not open /hook.
+        let h = [
+            json,
+            ("x-monitor-token", browser.as_str()),
+            ("x-monitor-hook-token", browser.as_str()),
+        ];
+        assert_eq!(
+            request(addr, "POST", "/hook", &host, &h, b"{}")
+                .await
+                .status,
+            403
+        );
+        let h = [json, ("x-monitor-hook-token", HOOK)];
+        assert_eq!(
+            request(addr, "POST", "/hook", &host, &h, b"{}")
+                .await
+                .status,
+            204
+        );
+    }
 }

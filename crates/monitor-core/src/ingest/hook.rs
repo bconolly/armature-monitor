@@ -57,6 +57,7 @@ mod tests {
     use super::*;
     use crate::ingest::fake_secret;
     use crate::Edit;
+    use proptest::prelude::*;
     use serde_json::json;
 
     fn run(v: &Value) -> Vec<Event> {
@@ -196,5 +197,97 @@ mod tests {
             assert_eq!(map(body.as_bytes(), 1), Err(NotAnObject), "{body}");
         }
         assert_eq!(map(&[0xff, 0xfe], 1), Err(NotAnObject));
+    }
+
+    fn json_value() -> impl Strategy<Value = Value> {
+        let leaf = prop_oneof![
+            Just(Value::Null),
+            any::<bool>().prop_map(Value::from),
+            any::<i64>().prop_map(Value::from),
+            "\\PC{0,12}".prop_map(Value::from),
+        ];
+        leaf.prop_recursive(4, 48, 6, |inner| {
+            prop_oneof![
+                proptest::collection::vec(inner.clone(), 0..5).prop_map(Value::Array),
+                proptest::collection::vec(("[a-z_]{1,14}", inner), 0..6)
+                    .prop_map(|kv| Value::Object(kv.into_iter().collect())),
+            ]
+        })
+    }
+
+    /// Bodies shaped like hook input, with arbitrary values in the named fields.
+    fn hook_like() -> impl Strategy<Value = Value> {
+        let field = |k: &'static str| (Just(k), json_value());
+        let names = prop_oneof![
+            Just("PostToolUse"),
+            Just("PreToolUse"),
+            Just("Stop"),
+            Just("SubagentStop")
+        ];
+        let tools = prop_oneof![Just("Edit"), Just("Write"), Just("MultiEdit"), Just("Bash")];
+        (
+            names,
+            tools,
+            "\\PC{0,10}",
+            proptest::collection::vec(
+                prop_oneof![
+                    field("tool_input"),
+                    field("agent_type"),
+                    field("source"),
+                    field("tool_use_id")
+                ],
+                0..5,
+            ),
+        )
+            .prop_map(|(ev, tool, id, extra)| {
+                let mut o = serde_json::Map::new();
+                o.insert("hook_event_name".into(), ev.into());
+                o.insert("tool_name".into(), tool.into());
+                o.insert("tool_use_id".into(), id.into());
+                for (k, v) in extra {
+                    o.insert(k.into(), v);
+                }
+                Value::Object(o)
+            })
+    }
+
+    proptest! {
+        #[test]
+        fn arbitrary_bytes_never_panic(b in proptest::collection::vec(any::<u8>(), 0..400)) {
+            let _ = map(&b, 1);
+        }
+
+        #[test]
+        fn arbitrary_json_never_panics(v in prop_oneof![json_value(), hook_like()], now in any::<u64>()) {
+            let _ = map(v.to_string().as_bytes(), now);
+        }
+
+        #[test]
+        fn a_hook_can_only_yield_activity_tool_or_edit_events_of_the_hook_source(
+            v in hook_like(), now in any::<u64>(),
+        ) {
+            let Ok(ev) = map(v.to_string().as_bytes(), now) else { return Ok(()) };
+            let first_is_activity = matches!(ev.first(), Some(Event::Activity { .. }));
+            prop_assert!(first_is_activity);
+            for e in &ev {
+                match e {
+                    Event::Activity { ts_ms, .. } => prop_assert_eq!(*ts_ms, now),
+                    Event::Tool { .. } => {}
+                    Event::Edit(x) => prop_assert_eq!(x.source, EditSource::Hook),
+                    other => prop_assert!(false, "a hook produced {other:?}"),
+                }
+            }
+        }
+
+        #[test]
+        fn a_denied_path_never_carries_text(
+            dir in "[a-z/]{0,12}", old in "\\PC{0,30}", new in "\\PC{0,30}",
+            denied in prop_oneof![Just(".env"), Just(".ssh/id_rsa"), Just("server.pem"), Just(".aws/credentials")],
+        ) {
+            let ev = run(&edit_body(&format!("/{dir}/{denied}"), &old, &new));
+            for e in edits(&ev) {
+                prop_assert!(e.old.is_empty() && e.new.is_empty());
+            }
+        }
     }
 }
