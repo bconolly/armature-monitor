@@ -6,8 +6,9 @@ use crate::gate::{
     BUTTON_ID, CANCEL_ID, DIALOG_ID, GATE_ID,
 };
 use crate::gpu::{self, device::WgpuRenderer, Stage, Unavailable};
-use crate::net::{protocols, Session};
+use crate::net::{protocols, Link};
 use crate::{render, Dom};
+use monitor_core::connection::{Effect, MAX_JITTER_PERMILLE};
 use monitor_core::editor::is_doc;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -261,11 +262,11 @@ fn redraw(
 /// its file (manual activation, so arrowing never changes the view). These keys only choose
 /// which file to read: they never reach the approval gate, which answers only its own trusted
 /// button click.
-fn wire_tabs(dom: &Rc<WebDom>, session: &Rc<RefCell<Session>>, code: &Rc<crate::code::CodePanel>) {
-    let (d, sess, panel) = (dom.clone(), session.clone(), code.clone());
+fn wire_tabs(dom: &Rc<WebDom>, link: &Rc<RefCell<Link>>, code: &Rc<crate::code::CodePanel>) {
+    let (d, link, panel) = (dom.clone(), link.clone(), code.clone());
     let choose = move |path: String| {
         panel.select(&path);
-        if let Some(snap) = sess.borrow().snapshot() {
+        if let Some(snap) = link.borrow().session.snapshot() {
             redraw(&d, snap, &panel, Some(path));
         }
     };
@@ -491,6 +492,39 @@ fn start_scene(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) {
     });
 }
 
+/// Everything the socket callbacks share. One socket is live at a time; a lost one is replaced
+/// after a back-off by a new one that offers the same protocols, so the token still travels
+/// only in `Sec-WebSocket-Protocol` and never in a URL.
+struct Net {
+    dom: Rc<WebDom>,
+    stage: Rc<RefCell<Stage<WgpuRenderer>>>,
+    url: String,
+    offered: js_sys::Array,
+    link: Rc<RefCell<Link>>,
+    code_panel: Rc<crate::code::CodePanel>,
+    announcer: RefCell<monitor_core::announce::Announcer>,
+    gate_page: Rc<GatePage>,
+    editor_page: Rc<EditorPage>,
+    /// The editor looks again only when the gate state changes, so a reconnect that finds the
+    /// same state never replaces text the owner typed.
+    last_gate: std::cell::Cell<Option<monitor_core::gate::GateState>>,
+    sock: RefCell<Option<Sock>>,
+}
+
+/// A socket with the callbacks that belong to it, dropped together when it is replaced.
+struct Sock {
+    ws: WebSocket,
+    _on_message: Closure<dyn FnMut(MessageEvent)>,
+    _on_close: Closure<dyn FnMut()>,
+}
+
+impl Sock {
+    fn detach(&self) {
+        self.ws.set_onmessage(None);
+        self.ws.set_onclose(None);
+    }
+}
+
 fn connect(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) -> Result<(), JsValue> {
     let token = token(&dom.doc);
     if token.is_empty() {
@@ -511,9 +545,6 @@ fn connect(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) -> Result
     for p in protocols(&token) {
         offered.push(&JsValue::from_str(&p));
     }
-    let ws = WebSocket::new_with_str_sequence(&url, &offered)?;
-    status(dom, "Connecting...");
-
     let gate_page = Rc::new(GatePage {
         dom: dom.clone(),
         gate: RefCell::new(Gate::default()),
@@ -526,65 +557,126 @@ fn connect(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) -> Result
         token: token.clone(),
     });
     wire_editor(&editor_page);
-    // The editor first asks for the list once the gate says plan.md exists (the gate is Hidden
-    // without it, and without `docs/plan/` the server answers 404, which the browser reports as
-    // an error). It looks again on a change to the gate and never replaces text the owner typed.
-    let last = std::cell::Cell::new(None);
-    let session = Rc::new(RefCell::new(Session::default()));
+    let link = Rc::new(RefCell::new(Link::default()));
     let code_panel = Rc::new(crate::code::CodePanel::default());
-    wire_tabs(dom, &session, &code_panel);
-    let announcer = RefCell::new(monitor_core::announce::Announcer::default());
-    let on_open = {
-        let dom = dom.clone();
-        Closure::<dyn FnMut()>::new(move || status(&dom, "Connected."))
+    wire_tabs(dom, &link, &code_panel);
+    let net = Rc::new(Net {
+        dom: dom.clone(),
+        stage: stage.clone(),
+        url,
+        offered,
+        link,
+        code_panel,
+        announcer: RefCell::default(),
+        gate_page,
+        editor_page,
+        last_gate: std::cell::Cell::new(None),
+        sock: RefCell::new(None),
+    });
+    show_link(&net);
+    open_socket(&net);
+    Ok(())
+}
+
+/// Header text, banner, the root's `data-connection` for the stylesheet, and whether the gate
+/// and Save may be used. Writes come back only with the first snapshot of a connection.
+fn show_link(net: &Net) {
+    let view = net.link.borrow().view();
+    status(&net.dom, &view.label);
+    if let Some(el) = net.dom.by_id("banner") {
+        net.dom
+            .set_text(&el, view.banner.as_deref().unwrap_or_default());
+    }
+    if let Some(root) = net.dom.doc.document_element() {
+        let _ = root.set_attribute("data-connection", view.state);
+    }
+    dispatch(&net.gate_page, Input::Writes(view.writes));
+    if let Ok(mut ui) = net.editor_page.ui.try_borrow_mut() {
+        ui.set_writes_off(&*net.dom, !view.writes);
+    }
+}
+
+fn open_socket(net: &Rc<Net>) {
+    let Ok(ws) = WebSocket::new_with_str_sequence(&net.url, &net.offered) else {
+        lost(net);
+        return;
     };
-    ws.set_onopen(Some(on_open.as_ref().unchecked_ref()));
     let on_message = {
-        let dom = dom.clone();
-        let stage = stage.clone();
+        let net = net.clone();
         Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
-            let Some(text) = ev.data().as_string() else {
-                return;
-            };
-            let mut s = session.borrow_mut();
-            match s.apply_text(&text) {
-                Ok(true) => {
-                    if let Some(snap) = s.snapshot() {
-                        redraw(&dom, snap, &code_panel, None);
-                        if let Some(region) = dom.by_id(crate::roster::LIVE_ID) {
-                            let rows = crate::roster::rows(snap);
-                            crate::roster::announce(
-                                &*dom,
-                                &region,
-                                &mut announcer.borrow_mut(),
-                                &rows,
-                            );
-                        }
-                        gpu::device::update(&stage, gpu::crab_specs(snap));
-                        dispatch(&gate_page, Input::State(snap.gate));
-                        let now = snap.gate;
-                        if last.replace(Some(now)) != Some(now)
-                            && now != monitor_core::gate::GateState::Hidden
-                        {
-                            edispatch(&editor_page, editor::Event::Pushed);
-                        }
-                    }
-                    status(&dom, "Connected.");
-                }
-                Ok(false) => status(&dom, "Connected."),
-                Err(_) => status(&dom, "Ignored a frame the client could not read."),
+            if let Some(text) = ev.data().as_string() {
+                on_frame(&net, &text);
             }
         })
     };
     ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
     let on_close = {
-        let dom = dom.clone();
-        Closure::<dyn FnMut()>::new(move || status(&dom, "Disconnected. Reload to reconnect."))
+        let net = net.clone();
+        Closure::<dyn FnMut()>::new(move || lost(&net))
     };
     ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
-    // The page lives as long as the socket; the callbacks must outlive this call.
-    on_open.forget();
-    on_message.forget();
-    on_close.forget();
-    Ok(())
+    // The old socket's callbacks are not running: this is called from the retry timer or
+    // from the first start, never from inside them.
+    let old = net.sock.replace(Some(Sock {
+        ws,
+        _on_message: on_message,
+        _on_close: on_close,
+    }));
+    if let Some(old) = old {
+        old.detach();
+    }
+}
+
+/// The socket closed or never opened: disable writes, say so, and retry after the back-off.
+fn lost(net: &Rc<Net>) {
+    let jitter = (js_sys::Math::random() * f64::from(MAX_JITTER_PERMILLE)) as u32;
+    let effect = net.link.borrow_mut().on_close(jitter);
+    show_link(net);
+    let Effect::RetryIn { delay_ms } = effect else {
+        return;
+    };
+    let again = {
+        let net = net.clone();
+        Closure::once_into_js(move || open_socket(&net))
+    };
+    if let Some(w) = web_sys::window() {
+        let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(
+            again.unchecked_ref(),
+            i32::try_from(delay_ms).unwrap_or(i32::MAX),
+        );
+    }
+}
+
+fn on_frame(net: &Rc<Net>, text: &str) {
+    let result = net
+        .link
+        .borrow_mut()
+        .on_message(text, js_sys::Date::now() as u64);
+    show_link(net);
+    match result {
+        Ok(true) => {
+            let link = net.link.borrow();
+            let Some(snap) = link.session.snapshot() else {
+                return;
+            };
+            redraw(&net.dom, snap, &net.code_panel, None);
+            if let Some(region) = net.dom.by_id(crate::roster::LIVE_ID) {
+                let rows = crate::roster::rows(snap);
+                crate::roster::announce(&*net.dom, &region, &mut net.announcer.borrow_mut(), &rows);
+            }
+            gpu::device::update(&net.stage, gpu::crab_specs(snap));
+            dispatch(&net.gate_page, Input::State(snap.gate));
+            let now = snap.gate;
+            if net.last_gate.replace(Some(now)) != Some(now)
+                && now != monitor_core::gate::GateState::Hidden
+            {
+                edispatch(&net.editor_page, editor::Event::Pushed);
+            }
+        }
+        Ok(false) => {}
+        Err(_) if net.link.borrow().connection().writes_enabled() => {
+            status(&net.dom, "Ignored a frame the client could not read.");
+        }
+        Err(_) => {}
+    }
 }

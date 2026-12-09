@@ -159,6 +159,16 @@ fn pairs(t: &Tokens) -> (Pairs, Pairs) {
         t.opaque("--chip-bg"),
         t.opaque("--page-bg"),
     );
+    tx(
+        "banner text on banner",
+        t.opaque("--page-fg"),
+        t.opaque("--banner-bg"),
+    );
+    nt(
+        "banner border on page",
+        t.opaque("--banner-border"),
+        t.opaque("--page-bg"),
+    );
     // The ring's top edge paints over the selected tab and the code panel, and an
     // inactive tab's ring overlaps its neighbour, so it is measured on the dark fill too.
     for (l, bg) in [

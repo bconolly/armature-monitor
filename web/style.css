@@ -92,3 +92,11 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, [tabindex]:focus-
 #lane .st-build::before { content: "\25D0"; }
 #lane .st-review::before { content: "\25C6"; }
 #lane .st-done::before { content: "\2713"; }
+
+/* A dropped connection: the banner, "last known" beside what is stale, and writes that look off. */
+#banner { margin: 0.5rem 0; padding: 0.6rem 0.9rem; background: var(--banner-bg); color: var(--page-fg); border: 2px solid var(--banner-border); border-radius: 6px; }
+#banner:empty { display: none; }
+[data-connection=reconnecting] #roster li::after, [data-connection=reconnecting] #code .tab::after { content: "last known"; font-style: italic; font-size: 0.8125em; }
+[data-connection=reconnecting] .panel-scene h2::after { content: " (last known)"; font-weight: 400; font-style: italic; }
+[data-connection=reconnecting] #code .tab { border-style: dashed; }
+#gate button:disabled, #editor button:disabled, #editor-text:disabled { cursor: not-allowed; }
