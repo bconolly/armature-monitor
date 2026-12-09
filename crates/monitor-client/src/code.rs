@@ -177,7 +177,7 @@ mod tests {
 
     fn edit(id: &str, path: &str, agent: Option<&str>, old: &str, new: &str) -> Event {
         Event::Edit(Edit {
-            source: Default::default(),
+            source: monitor_core::EditSource::Transcript,
             id: id.into(),
             path: path.into(),
             agent: agent.map(Into::into),

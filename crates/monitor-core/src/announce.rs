@@ -290,7 +290,7 @@ mod tests {
         use crate::{Edit, Event, Snapshot};
         let edit = |id: &str, path: &str, agent: &str, ts_ms| {
             Event::Edit(Edit {
-                source: Default::default(),
+                source: crate::EditSource::Transcript,
                 id: id.into(),
                 path: path.into(),
                 agent: Some(agent.into()),

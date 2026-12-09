@@ -269,7 +269,7 @@ mod tests {
         announce(&dom, &region, &mut a, &rows(&s));
         for (id, name) in [("1", "dev"), ("2", "known")] {
             s.apply(&Event::Edit(Edit {
-                source: Default::default(),
+                source: monitor_core::EditSource::Transcript,
                 id: id.into(),
                 path: "/work/src/<b>.rs".into(),
                 agent: Some(name.into()),

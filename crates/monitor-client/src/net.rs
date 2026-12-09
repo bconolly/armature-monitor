@@ -296,7 +296,7 @@ mod tests {
             r#"{"seq":4,"kind":"gate","data":{"approved":true}}"#,
             r#"{"seq":5,"kind":"activity","data":{"agent":"dev","ts_ms":9}}"#,
             r#"{"seq":6,"kind":"tick","data":{"now_ms":10}}"#,
-            r#"{"seq":7,"kind":"edit","data":{"id":"e","path":"a","agent":null,"old":"","new":"x","ts_ms":1}}"#,
+            r#"{"seq":7,"kind":"edit","data":{"source":"Transcript","id":"e","path":"a","agent":null,"old":"","new":"x","ts_ms":1}}"#,
             r#"{"seq":8,"kind":"tool","data":{"agent":"dev","name":"Edit"}}"#,
         ];
         for f in frames {

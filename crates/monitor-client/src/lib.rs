@@ -70,7 +70,7 @@ mod tests {
             last_tool: Some(PLANTED.into()),
         }));
         snap.apply(&Event::Edit(Edit {
-            source: Default::default(),
+            source: monitor_core::EditSource::Transcript,
             id: "e".into(),
             path: PLANTED.into(),
             agent: Some(PLANTED.into()),

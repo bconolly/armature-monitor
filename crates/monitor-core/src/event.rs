@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 
 /// Maximum number of edits retained in a snapshot.
 pub const MAX_EDITS: usize = 50;
+/// Most hook edits retained. The hook path carries a token agents can read, so it gets half the
+/// window and a flood of it cannot push transcript edits out.
+pub const MAX_HOOK_EDITS: usize = MAX_EDITS / 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentStatus {
@@ -47,9 +50,9 @@ pub struct TaskRow {
 }
 
 /// Which ingest path reported an edit. Ids are only unique within one source.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// There is no default: every producer names its own source, and a hook body never supplies it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EditSource {
-    #[default]
     Transcript,
     Hook,
 }
@@ -57,7 +60,6 @@ pub enum EditSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
-    #[serde(default)]
     pub source: EditSource,
     pub id: String,
     pub path: String,
@@ -220,10 +222,7 @@ impl Snapshot {
                 let held = |x: &Edit| x.source == ed.source && x.id == ed.id;
                 if !self.recent_edits.iter().any(held) {
                     self.recent_edits.push(ed.clone());
-                    if self.recent_edits.len() > MAX_EDITS {
-                        let excess = self.recent_edits.len() - MAX_EDITS;
-                        self.recent_edits.drain(..excess);
-                    }
+                    self.trim_edits();
                 }
             }
             Event::Gate { approved } => self.gate_approved = *approved,
@@ -232,6 +231,22 @@ impl Snapshot {
                 self.gate_approved = matches!(g, GateState::Approved { .. });
             }
             Event::Lane(l) => self.lane.clone_from(l),
+        }
+    }
+
+    /// Drops the oldest edit of the source that is over its share. Hook edits come first, so
+    /// which edits remain does not depend on how the two sources' events interleave.
+    fn trim_edits(&mut self) {
+        let hooks = |e: &Edit| e.source == EditSource::Hook;
+        let drop_first = |edits: &mut Vec<Edit>, of: &dyn Fn(&Edit) -> bool| {
+            if let Some(i) = edits.iter().position(of) {
+                edits.remove(i);
+            }
+        };
+        if self.recent_edits.iter().filter(|e| hooks(e)).count() > MAX_HOOK_EDITS {
+            drop_first(&mut self.recent_edits, &hooks);
+        } else if self.recent_edits.len() > MAX_EDITS {
+            drop_first(&mut self.recent_edits, &|e| !hooks(e));
         }
     }
 
@@ -410,6 +425,33 @@ mod tests {
         assert_eq!(s.recent_edits.len(), 50);
         assert_eq!(s.recent_edits[0].id, "e10");
         assert_eq!(s.recent_edits[49].id, "e59");
+    }
+
+    #[test]
+    fn a_flood_of_hook_edits_never_pushes_transcript_edits_out() {
+        let mut s = Snapshot::default();
+        for i in 0..MAX_HOOK_EDITS {
+            s.apply(&Event::Edit(edit(&format!("t{i}"))));
+        }
+        for i in 0..(MAX_EDITS * 4) {
+            s.apply(&Event::Edit(Edit {
+                source: EditSource::Hook,
+                ..edit(&format!("h{i}"))
+            }));
+        }
+        let of = |src| s.recent_edits.iter().filter(|e| e.source == src).count();
+        assert_eq!(of(EditSource::Hook), MAX_HOOK_EDITS);
+        assert_eq!(of(EditSource::Transcript), MAX_HOOK_EDITS);
+        // The newest hook edits are the ones kept.
+        assert!(s.recent_edits.iter().any(|e| e.id == "h199"));
+        assert!(s.recent_edits.iter().all(|e| e.id != "h0"));
+    }
+
+    #[test]
+    fn an_edit_on_the_wire_must_name_its_source() {
+        let mut j = serde_json::to_value(edit("e")).unwrap();
+        j.as_object_mut().unwrap().remove("source");
+        assert!(serde_json::from_value::<Edit>(j).is_err());
     }
 
     #[test]
@@ -833,7 +875,88 @@ mod tests {
             })
         }
 
+        /// Everything an interleaving may not change: edits and activity as sets.
+        fn canonical(mut s: Snapshot) -> Snapshot {
+            s.recent_edits
+                .sort_by(|a, b| (a.source as u8, &a.id).cmp(&(b.source as u8, &b.id)));
+            s.activity.sort_by(|a, b| a.name.cmp(&b.name));
+            s
+        }
+
+        /// Edits with ids unique within their source, and records for a few agents.
+        fn arb_stream(source: EditSource) -> impl Strategy<Value = Vec<Event>> {
+            let item = prop_oneof![
+                3 => (arb_edit(), 0u64..100_000).prop_map(move |(e, ts_ms)| {
+                    Event::Edit(Edit { source, ts_ms, ..e })
+                }),
+                1 => (name(), 0u64..100_000)
+                    .prop_map(|(agent, ts_ms)| Event::Activity { agent, ts_ms }),
+            ];
+            proptest::collection::vec(item, 0..120).prop_map(|mut v| {
+                let mut n = 0;
+                for e in &mut v {
+                    if let Event::Edit(x) = e {
+                        x.id = format!("u{n}");
+                        n += 1;
+                    }
+                }
+                v
+            })
+        }
+
+        /// A merge of `a` and `b` that keeps each one's own order; `pick` chooses the turns.
+        fn interleave(a: &[Event], b: &[Event], pick: &[bool]) -> Vec<Event> {
+            let (mut i, mut j) = (0, 0);
+            let mut out = Vec::new();
+            let mut turns = pick.iter().cycle();
+            while i < a.len() || j < b.len() {
+                let take_a = j >= b.len() || (i < a.len() && *turns.next().unwrap());
+                if take_a {
+                    out.push(a[i].clone());
+                    i += 1;
+                } else {
+                    out.push(b[j].clone());
+                    j += 1;
+                }
+            }
+            out
+        }
+
         proptest! {
+            #[test]
+            fn merging_transcript_and_hook_events_in_any_interleaving_gives_the_same_snapshot(
+                a in arb_stream(EditSource::Transcript),
+                b in arb_stream(EditSource::Hook),
+                pick1 in proptest::collection::vec(any::<bool>(), 1..32),
+                pick2 in proptest::collection::vec(any::<bool>(), 1..32),
+            ) {
+                let run = |evs: Vec<Event>| {
+                    let mut s = Snapshot::default();
+                    for e in &evs {
+                        s.apply(e);
+                    }
+                    canonical(s)
+                };
+                prop_assert_eq!(
+                    run(interleave(&a, &b, &pick1)),
+                    run(interleave(&a, &b, &pick2))
+                );
+                prop_assert_eq!(run(interleave(&a, &b, &pick1)), run(interleave(&b, &a, &pick2)));
+            }
+
+            #[test]
+            fn hook_edits_never_exceed_their_cap_and_never_crowd_out_transcript_edits(
+                evs in proptest::collection::vec(arb_edit().prop_map(Event::Edit), 0..400),
+            ) {
+                let mut s = Snapshot::default();
+                for e in &evs {
+                    s.apply(e);
+                }
+                let hooks = s.recent_edits.iter().filter(|e| e.source == EditSource::Hook).count();
+                prop_assert!(hooks <= MAX_HOOK_EDITS);
+                prop_assert!(s.recent_edits.len() <= MAX_EDITS);
+            }
+
             #[test]
             fn an_edit_never_hides_one_from_another_source(
                 base in arb_snapshot(), a in arb_edit(), b in arb_edit(),

@@ -398,7 +398,7 @@ mod tests {
 
     fn edit(agent: &str, ts_ms: u64) -> monitor_core::Edit {
         monitor_core::Edit {
-            source: Default::default(),
+            source: monitor_core::EditSource::Transcript,
             id: format!("{agent}{ts_ms}"),
             path: "src/x.rs".into(),
             agent: Some(agent.into()),
