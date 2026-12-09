@@ -76,3 +76,4 @@
 | T65 | done | 2 | base: ac385d5f34ef00fb026d1a09abad4028218ca3ba, head: 75d3cc13119af0af147509d524ac9b814b8decf6, code: PASS, sec: PASS, 1 deferred, closed: code-1@2f, code-2@2f, sec-1@1d |
 | T69 | done | 1 | base: 634ce0b7b7e65174eff8aa25705a30805498c8ed, head: b897309ef1b50b2395ba1505510b91b3f20cc86d, code: PASS, sec: PASS, 1 deferred, closed: sec-1@1d |
 | SH-fix3 | done | 1 | base: c5090e0776cd8c66dfa9495827c86126ce8b89fb, cause: T67, head: 59211995f1a7c86a4b3a4de0e99594e4194944f6, code: PASS, sec: PASS, 0 deferred, closed: none |
+| T36 | done | 2 | base: c578221e188ae152fab006c2227eebba88fc4fa5, head: f32971e4b65b6e8c51312b0d249b74bc9fae853c, code: PASS, sec: PASS, 0 deferred, closed: code-1@2f, code-2@2f, code-3@2f, code-4@2f |
