@@ -681,3 +681,229 @@ async fn the_tablist_moves_with_arrows_and_selects_with_enter_and_space_and_stat
         "{signs}"
     );
 }
+
+// ---- the dropped socket (AC-40, AC-41, AC-42) -----------------------------------------------
+
+#[tokio::test]
+async fn a_dropped_socket_marks_the_page_disables_writes_and_restores_without_a_reload() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with_plan_dir();
+    let mut page = ready_with(
+        &browser,
+        &rig,
+        vec![common::shared::WATCH.into(), WATCH_FETCH.into()],
+    )
+    .await;
+    page.click("#editor-docs button[data-doc='plan.md']").await;
+    page.wait_for_js("document.getElementById('editor-text').value.length > 0")
+        .await;
+    page.type_into("#editor-text", "More.\n").await;
+    page.wait_for_js("!document.getElementById('editor-review').disabled")
+        .await;
+    page.click("#editor-review").await;
+    page.wait_for_js("!document.getElementById('editor-save').disabled")
+        .await;
+    let reqs_before = page.eval("window.__reqs.length").await;
+
+    drop_link(&mut page).await;
+    // AC-40: attempt number, banner with the last-data time, last-known marks, writes off.
+    let down = page
+        .eval(
+            "(() => { const q = s => document.querySelector(s); \
+             const mark = e => getComputedStyle(e, '::after').content; \
+             return { root: document.documentElement.dataset.connection, status: q('#status').textContent, \
+             banner: q('#banner').innerText, shown: q('#banner').offsetParent !== null, \
+             gate: q('#gate-button').disabled, save: q('#editor-save').disabled, \
+             crab: mark(q('#roster li')), tab: mark(q('#code [role=tab]')), \
+             tabs: document.querySelectorAll('#code [role=tab]').length }; })()",
+        )
+        .await;
+    assert_eq!(down["root"], json!("reconnecting"), "{down}");
+    assert!(
+        down["status"]
+            .as_str()
+            .unwrap()
+            .starts_with("Reconnecting (attempt "),
+        "{down}"
+    );
+    assert!(
+        down["banner"]
+            .as_str()
+            .unwrap()
+            .contains("Showing last known state from "),
+        "{down}"
+    );
+    assert!(down["banner"].as_str().unwrap().contains(" UTC."), "{down}");
+    assert_eq!(down["shown"], json!(true), "{down}");
+    assert_eq!(
+        (&down["gate"], &down["save"]),
+        (&json!(true), &json!(true)),
+        "{down}"
+    );
+    assert!(
+        down["crab"].as_str().unwrap().contains("last known"),
+        "{down}"
+    );
+    assert!(
+        down["tab"].as_str().unwrap().contains("last known"),
+        "{down}"
+    );
+    assert_eq!(down["tabs"], json!(2), "last known state stays on screen");
+    common::shared::shot(&mut page, "s5-reconnecting.png", "").await;
+
+    // Real clicks on the disabled controls send nothing.
+    page.click("#gate-button").await;
+    page.click("#editor-save").await;
+    assert_eq!(page.eval("window.__reqs.length").await, reqs_before);
+
+    // The server moves on while the page cannot hear it; the back-off grows and is capped.
+    rig.append_edit_by(common::rig::DEV_ID, "src/c.rs", "", "fn c() {}");
+    page.wait_for_js("/attempt [4-9]\\)/.test(document.getElementById('status').textContent)")
+        .await;
+    page.eval("window.__down = false").await;
+    // AC-41: a fresh snapshot clears the banner, re-enables controls and shows the new file.
+    page.wait_for_js(
+        "document.documentElement.dataset.connection === 'live' \
+         && document.querySelectorAll('#code [role=tab]').length === 3",
+    )
+    .await;
+    let up = page
+        .eval(
+            "(() => { const q = s => document.querySelector(s); return [q('#status').textContent, \
+             q('#banner').offsetParent !== null, q('#gate-button').disabled, q('#editor-save').disabled, \
+             window.__marker]; })()",
+        )
+        .await;
+    assert_eq!(up, json!(["Connected.", false, false, false, "no reload"]));
+    // AC-42: nothing was written on its own, down or after, and no token rode a URL.
+    let after = page
+        .eval(&format!("window.__reqs.slice({reqs_before})"))
+        .await;
+    assert_eq!(writes(&after), Vec::<String>::new(), "{after}");
+    let urls = page.eval("window.__urls").await;
+    let urls = urls.as_array().unwrap();
+    assert!(urls.len() >= 5, "retried several times: {urls:?}");
+    assert!(
+        urls.iter()
+            .all(|u| !u.as_str().unwrap().contains(['?', '='])),
+        "{urls:?}"
+    );
+    common::shared::shot(&mut page, "s5-reconnected.png", "").await;
+}
+
+#[tokio::test]
+async fn a_dropped_socket_closes_the_open_dialog_without_approving_and_focus_stays_on_the_page() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with_plan_dir();
+    let mut page = ready_with(
+        &browser,
+        &rig,
+        vec![common::shared::WATCH.into(), WATCH_FETCH.into()],
+    )
+    .await;
+    page.click("#gate-button").await;
+    page.wait_for_js("document.getElementById('gate-dialog').open && !document.getElementById('gate-approve').disabled")
+        .await;
+    let before = page.eval("window.__reqs.length").await;
+    drop_link(&mut page).await;
+    let down = page
+        .eval("[document.getElementById('gate-dialog').open, document.getElementById('gate-approve').disabled, document.activeElement.id]")
+        .await;
+    assert_eq!(down, json!([false, true, "gate"]), "{down}");
+    page.eval("window.__down = false").await;
+    page.wait_for_js("document.documentElement.dataset.connection === 'live'")
+        .await;
+    let after = page.eval(&format!("window.__reqs.slice({before})")).await;
+    assert_eq!(
+        writes(&after),
+        Vec::<String>::new(),
+        "no approval sent: {after}"
+    );
+}
+
+#[tokio::test]
+async fn killing_the_real_server_shows_reconnecting_and_a_restart_on_the_same_port_sends_no_write()
+{
+    let browser = chrome_or_skip!();
+    let mut rig = Rig::start_with_plan_dir();
+    let mut page = ready_with(
+        &browser,
+        &rig,
+        vec![common::shared::WATCH.into(), WATCH_FETCH.into()],
+    )
+    .await;
+    let before = page.eval("window.__reqs.length").await;
+    rig.stop_server();
+    page.wait_for_js(
+        "/Reconnecting \\(attempt [2-9]\\)/.test(document.getElementById('status').textContent)",
+    )
+    .await;
+    assert_eq!(
+        page.eval("[document.getElementById('gate-button').disabled, document.getElementById('banner').offsetParent !== null]").await,
+        json!([true, true])
+    );
+    let url = rig.restart_on_same_port();
+    // A new server has new secrets, so the old page's token is refused: the page keeps trying
+    // (the attempt number keeps rising) and never writes. A reload through the new launch URL
+    // works.
+    let n = page
+        .eval("+/attempt (\\d+)/.exec(document.getElementById('status').textContent)[1]")
+        .await
+        .as_i64()
+        .unwrap();
+    page.wait_for_js(&format!(
+        "+(/attempt (\\d+)/.exec(document.getElementById('status').textContent) || [0, 0])[1] > {n}"
+    ))
+    .await;
+    assert_eq!(
+        page.eval("document.documentElement.dataset.connection")
+            .await,
+        json!("reconnecting")
+    );
+    let after = page.eval(&format!("window.__reqs.slice({before})")).await;
+    assert_eq!(writes(&after), Vec::<String>::new(), "{after}");
+    let mut fresh = browser.open(&url).await;
+    fresh
+        .wait_for_js("document.documentElement.dataset.connection === 'live'")
+        .await;
+}
+
+// ---- no plan (AC-39) ------------------------------------------------------------------------
+
+#[tokio::test]
+async fn with_no_plan_the_banner_says_so_nothing_offers_approval_and_agents_still_update() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start();
+    rig.append_edit_by(common::rig::DEV_ID, "src/b.rs", "", "fn b() {}");
+    let mut page = browser.open(&rig.launch_url()).await;
+    page.wait_for_js(
+        "document.documentElement.dataset.connection === 'live' \
+         && document.getElementById('banner').textContent.includes('No plan found in docs/plan/') \
+         && document.querySelectorAll('#roster li').length > 0 \
+         && document.getAnimations().every(a => a.playState !== 'running')",
+    )
+    .await;
+    let v = page
+        .eval(
+            "[...['#gate-button', '#editor', '#editor-save', '#editor-text']].map(s => { \
+             const e = document.querySelector(s); return !!e && e.getClientRects().length > 0; })",
+        )
+        .await;
+    assert_eq!(
+        v,
+        json!([false, false, false, false]),
+        "nothing to approve or edit"
+    );
+    let lane = page
+        .eval("document.getElementById('lane').textContent")
+        .await;
+    assert!(
+        lane.as_str().unwrap().contains("docs/plan/plan.md"),
+        "{lane}"
+    );
+    rig.append_edit_by(common::rig::DEV_ID, "src/a.rs", "let a = 1;", "let a = 2;");
+    page.wait_for_js("document.querySelectorAll('#code [role=tab]').length === 2")
+        .await;
+    assert!(page.console_errors().await.is_empty());
+    common::shared::shot(&mut page, "s5-no-plan.png", "").await;
+}
