@@ -178,3 +178,23 @@ mod no_write_after_a_drop {
         }
     }
 }
+
+#[test]
+fn a_dropped_link_moves_focus_off_the_button_it_is_about_to_disable() {
+    let (mut g, page) = ready();
+    page.focus(&page.by_id(BUTTON_ID).unwrap());
+    page.clear_log();
+    g.handle(&page, Input::Writes(false));
+    assert!(
+        page.log().contains(&"focus gate".to_string()),
+        "{:?}",
+        page.log()
+    );
+}
+
+#[test]
+fn a_dropped_link_leaves_focus_alone_when_the_button_does_not_have_it() {
+    let (mut g, page) = ready();
+    g.handle(&page, Input::Writes(false));
+    assert!(page.log().is_empty(), "{:?}", page.log());
+}

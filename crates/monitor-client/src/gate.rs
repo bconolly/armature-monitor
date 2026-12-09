@@ -33,6 +33,9 @@ pub trait Modal: Dom {
     fn close_modal(&self, node: &Self::Node);
     fn focus(&self, node: &Self::Node);
     fn set_disabled(&self, node: &Self::Node, disabled: bool);
+    /// Moves focus to `to` only when `from` holds it now, so a control that is about to be
+    /// disabled does not drop keyboard focus onto the page body.
+    fn refocus_if_focused(&self, from: &Self::Node, to: &Self::Node);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +102,7 @@ impl Default for Gate {
     }
 }
 
+#[derive(PartialEq)]
 enum Effect {
     Show,
     Close,
@@ -107,6 +111,9 @@ enum Effect {
     /// The button is disabled (the link dropped), so focus goes to the container that holds
     /// the notice instead of falling to the page.
     FocusContainer,
+    /// The link dropped with the dialog closed: if the gate button holds focus, it is about to
+    /// be disabled, so focus goes to the container.
+    LeaveButton,
 }
 
 const STALE: &str = "The plan changed after this dialog opened, or the approval expired. Close this dialog and reopen it to review the current plan.";
@@ -119,6 +126,12 @@ impl Gate {
     /// dialog is open and no approval is out.
     pub fn handle<D: Modal>(&mut self, dom: &D, input: Input) -> Option<Request> {
         let (request, effects) = self.step(input);
+        // Read before the redraw disables the button, while the browser still says it has focus.
+        if effects.contains(&Effect::LeaveButton) {
+            if let (Some(b), Some(c)) = (dom.by_id(BUTTON_ID), dom.by_id(GATE_ID)) {
+                dom.refocus_if_focused(&b, &c);
+            }
+        }
         self.draw(dom);
         for e in effects {
             let (id, run): (&str, fn(&D, &D::Node)) = match e {
@@ -127,6 +140,7 @@ impl Gate {
                 Effect::FocusCancel => (CANCEL_ID, D::focus),
                 Effect::FocusGate => (BUTTON_ID, D::focus),
                 Effect::FocusContainer => (GATE_ID, D::focus),
+                Effect::LeaveButton => continue,
             };
             if let Some(n) = dom.by_id(id) {
                 run(dom, &n);
@@ -174,6 +188,9 @@ impl Gate {
                     let out = self.drop_dialog();
                     self.notice = Some(DROPPED.to_string());
                     return out;
+                }
+                if !on {
+                    return (None, vec![Effect::LeaveButton]);
                 }
             }
             (Input::GateClick { trusted: true }, Phase::Closed)

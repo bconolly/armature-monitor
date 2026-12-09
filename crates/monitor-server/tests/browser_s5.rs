@@ -822,6 +822,22 @@ async fn a_dropped_socket_closes_the_open_dialog_without_approving_and_focus_sta
 }
 
 #[tokio::test]
+async fn a_dropped_socket_moves_focus_off_the_gate_button_it_disables_and_keeps_it_on_the_page() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with_plan_dir();
+    let mut page = ready(&browser, &rig).await;
+    page.press_key("Tab").await; // a key press first, so the focus counts as keyboard focus
+    page.eval("document.getElementById('gate-button').focus()")
+        .await;
+    assert_eq!(page.eval(ACTIVE).await, json!("gate-button"));
+    drop_link(&mut page).await;
+    let v = page
+        .eval("[document.getElementById('gate-button').disabled, document.activeElement.id]")
+        .await;
+    assert_eq!(v, json!([true, "gate"]), "focus left the gate: {v}");
+}
+
+#[tokio::test]
 async fn killing_the_real_server_shows_reconnecting_and_a_restart_on_the_same_port_sends_no_write()
 {
     let browser = chrome_or_skip!();

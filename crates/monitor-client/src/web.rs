@@ -76,6 +76,12 @@ impl Modal for WebDom {
             b.set_disabled(disabled);
         }
     }
+
+    fn refocus_if_focused(&self, from: &Element, to: &Element) {
+        if self.doc.active_element().is_some_and(|a| a == *from) {
+            self.focus(to);
+        }
+    }
 }
 
 impl Form for WebDom {
