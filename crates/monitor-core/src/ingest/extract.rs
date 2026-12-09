@@ -28,7 +28,7 @@ pub const MAIN_AGENT: &str = "main";
 pub const UNNAMED_AGENT: &str = "subagent";
 
 const MAX_NAME_CHARS: usize = 64;
-const MAX_ID_CHARS: usize = 128;
+pub(crate) const MAX_ID_CHARS: usize = 128;
 const MAX_PATH_CHARS: usize = 512;
 /// Longest tool name shown; real names (including `mcp__server__tool`) are shorter.
 const MAX_TOOL_CHARS: usize = 64;
@@ -153,7 +153,7 @@ pub fn parse_ts(s: &str) -> Option<u64> {
 /// again until it stops changing, because a cut can make a new match (ten
 /// digits left of twelve). Text longer than the redactor can see is refused
 /// (`None`) rather than shown in part.
-fn cleaned(s: &str, max: usize) -> Option<String> {
+pub(crate) fn cleaned(s: &str, max: usize) -> Option<String> {
     let visible: usize = s
         .chars()
         .filter(|c| !invisible(*c))
@@ -177,7 +177,7 @@ fn cleaned(s: &str, max: usize) -> Option<String> {
 /// The tool's name when it is a short plain identifier that the redactor leaves alone. Anything
 /// else (spaces, control characters, a token-shaped string) is dropped, so no text from the
 /// transcript beyond a tool name can reach the page.
-fn tool_name(block: &Value) -> Option<String> {
+pub(crate) fn tool_name(block: &Value) -> Option<String> {
     let n = block["name"].as_str()?;
     let plain = !n.is_empty()
         && n.chars().count() <= MAX_TOOL_CHARS
@@ -186,7 +186,7 @@ fn tool_name(block: &Value) -> Option<String> {
     (plain && redact(n) == n).then(|| n.to_string())
 }
 
-fn name_of(s: &str) -> String {
+pub(crate) fn name_of(s: &str) -> String {
     match cleaned(s, MAX_NAME_CHARS) {
         Some(n) if !n.trim().is_empty() => n,
         _ => UNNAMED_AGENT.to_string(),
@@ -327,59 +327,78 @@ impl Extractor {
     }
 
     fn tool_use(&mut self, b: &Value, agent: &str, ts_ms: u64, out: &mut Vec<Event>) {
-        let input = &b["input"];
-        let Some(path) = input["file_path"].as_str() else {
-            return;
-        };
         let id = b["id"].as_str().filter(|s| !s.is_empty());
         let id = id
             .and_then(|s| cleaned(s, MAX_ID_CHARS))
             .unwrap_or_else(|| format!("f{}l{}", self.file, self.stats.lines));
-        let pairs: Vec<(String, &str, &str)> = match b["name"].as_str() {
-            Some("Edit") => vec![(id, str_of(input, "old_string"), str_of(input, "new_string"))],
-            Some("Write") => vec![(id, "", str_of(input, "content"))],
-            Some("MultiEdit") => match input["edits"].as_array() {
-                Some(list) => list
-                    .iter()
-                    .take(MAX_MULTI_EDITS)
-                    .filter(|e| e.is_object())
-                    .enumerate()
-                    .map(|(i, e)| {
-                        (
-                            format!("{id}#{i}"),
-                            str_of(e, "old_string"),
-                            str_of(e, "new_string"),
-                        )
-                    })
-                    .collect(),
-                None => return,
-            },
-            _ => return,
+        let Some(tool) = b["name"].as_str() else {
+            return;
         };
-        let shown = cleaned(path, MAX_PATH_CHARS).unwrap_or_else(|| "[path too long]".into());
-        let denied = path_denied(path) || path_denied(&shown);
-        for (id, old, new) in pairs {
-            if denied {
-                self.stats.denied_edits += 1;
-            }
-            let body = |t: &str| {
-                if denied {
-                    Redacted::default()
-                } else {
-                    Redacted::body(t)
-                }
-            };
-            out.push(Event::Edit(Edit {
-                source: EditSource::Transcript,
-                id,
-                path: shown.clone(),
-                agent: Some(agent.to_string()),
-                old: body(old),
-                new: body(new),
-                ts_ms,
-            }));
-        }
+        let (edits, denied) = edits_of(tool, &b["input"], id, agent, ts_ms, EditSource::Transcript);
+        self.stats.denied_edits += denied;
+        out.extend(edits.into_iter().map(Event::Edit));
     }
+}
+
+/// The edits one `Edit`, `Write` or `MultiEdit` tool use makes, redacted and path-checked, and how
+/// many of them were for a denied path. A denied path keeps the edit but none of its text. Both
+/// ingest paths use this one function, so neither can skip the path check. `source` is named by
+/// the caller and is never read from the input.
+pub(crate) fn edits_of(
+    tool: &str,
+    input: &Value,
+    id: String,
+    agent: &str,
+    ts_ms: u64,
+    source: EditSource,
+) -> (Vec<Edit>, u64) {
+    let Some(path) = input["file_path"].as_str() else {
+        return (Vec::new(), 0);
+    };
+    let pairs: Vec<(String, &str, &str)> = match tool {
+        "Edit" => vec![(id, str_of(input, "old_string"), str_of(input, "new_string"))],
+        "Write" => vec![(id, "", str_of(input, "content"))],
+        "MultiEdit" => match input["edits"].as_array() {
+            Some(list) => list
+                .iter()
+                .take(MAX_MULTI_EDITS)
+                .filter(|e| e.is_object())
+                .enumerate()
+                .map(|(i, e)| {
+                    (
+                        format!("{id}#{i}"),
+                        str_of(e, "old_string"),
+                        str_of(e, "new_string"),
+                    )
+                })
+                .collect(),
+            None => return (Vec::new(), 0),
+        },
+        _ => return (Vec::new(), 0),
+    };
+    let shown = cleaned(path, MAX_PATH_CHARS).unwrap_or_else(|| "[path too long]".into());
+    let denied = path_denied(path) || path_denied(&shown);
+    let body = |t: &str| {
+        if denied {
+            Redacted::default()
+        } else {
+            Redacted::body(t)
+        }
+    };
+    let edits: Vec<Edit> = pairs
+        .into_iter()
+        .map(|(id, old, new)| Edit {
+            source,
+            id,
+            path: shown.clone(),
+            agent: Some(agent.to_string()),
+            old: body(old),
+            new: body(new),
+            ts_ms,
+        })
+        .collect();
+    let count = if denied { edits.len() as u64 } else { 0 };
+    (edits, count)
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
