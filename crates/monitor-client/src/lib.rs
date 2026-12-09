@@ -40,7 +40,11 @@ pub fn render<D: Dom>(dom: &D, snap: &Snapshot, code: &code::CodePanel) {
         code.draw_snapshot(dom, &panel, snap);
     }
     if let Some(container) = dom.by_id(lane::LANE_ID) {
-        lane::render(dom, &container, &snap.lane);
+        if lane::no_plan(snap) {
+            lane::render_no_plan(dom, &container);
+        } else {
+            lane::render(dom, &container, &snap.lane);
+        }
     }
 }
 
@@ -94,6 +98,19 @@ mod tests {
             .map(|c| texts[*c].clone())
             .collect();
         assert_eq!(parts, format!("</pre>{PLANTED}"));
+    }
+
+    #[test]
+    fn a_snapshot_with_no_plan_fills_the_lane_with_the_empty_state_and_a_plan_replaces_it() {
+        let mut snap = Snapshot::default();
+        let dom = FakeDom::with_containers();
+        render(&dom, &snap, &code::CodePanel::default());
+        let kids = dom.children_of(2);
+        assert_eq!(kids.len(), 1);
+        assert_eq!(dom.texts()[kids[0]], lane::NO_PLAN_LANE);
+        snap.gate = monitor_core::gate::GateState::ReviewAndApprove;
+        render(&dom, &snap, &code::CodePanel::default());
+        assert!(dom.children_of(2).is_empty());
     }
 
     #[test]
