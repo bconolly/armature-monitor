@@ -136,8 +136,8 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T20-sec-1 | T20 | crates/monitor-client/src/web.rs Dom set_attr should take a static str name so session data cannot reach an attribute name | security-reviewer | fixed in T61 |
 | T20-sec-2 | T20 | crates/monitor-core/src/code_view.rs build reruns diff and highlighter on every render; cache per edit id | security-reviewer | fixed in T61 |
 | T20-sec-3 | T20 | crates/monitor-client/src/code.rs:54 chip class built with format; keep the class a static str from monitor-core | security-reviewer | fixed in T61 |
-| T21-code-1 | T21 | crates/monitor-server/tests/browser_s2.rs:129 contrast is measured against the panel background only, not the tinted added and removed line backgrounds | code-reviewer | planned in T38 |
-| T21-code-2 | T21 | web/style.css:12 inactive tab label and chip are about 2.6:1 on the white page background, below AC-27; fix in T38 | code-reviewer | planned in T38 |
+| T21-code-1 | T21 | crates/monitor-server/tests/browser_s2.rs:129 contrast is measured against the panel background only, not the tinted added and removed line backgrounds | code-reviewer | fixed in T38 |
+| T21-code-2 | T21 | web/style.css:12 inactive tab label and chip are about 2.6:1 on the white page background, below AC-27; fix in T38 | code-reviewer | fixed in T38 |
 | T21-code-3 | T21 | crates/monitor-server/tests/browser_s2.rs:136 a 4 s activity window may expire before the chip is read on a slow runner; use 6 to 8 s | code-reviewer | fixed in T65 |
 | T22-code-1 | T22 | crates/monitor-core/src/gate/nonce.rs:46 issue overwrites the outstanding nonce so Superseded is never produced; drop the variant or record it and test the transition | code-reviewer | fixed in T25 |
 | T22-code-2 | T22 | crates/monitor-core/src/gate/state.rs:190 and marker.rs:137 proptest generators rarely form a valid marker so the Approved and reformat branches are weakly covered; mix structured inputs | code-reviewer | fixed in T64 |
@@ -321,5 +321,5 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T65-sec-1 | T65 | crates/monitor-server/tests/browser_s3.rs the crash test no longer checks the gate text while the fault is live; the marker, decoy and note checks still cover that moment | security-reviewer | open |
 | T69-sec-1 | T69 | crates/monitor-server/tests/browser_sh.rs when ARMATURE_PROOF_DIR is set the screenshots are written outside the temp area; owner-set only, check images before committing | security-reviewer | open |
 | T37-sec-1 | T37 | web/dist nothing ties the committed wasm to the reviewed Rust source except the recorded hash; same as the other wasm rows, a rebuild-and-compare in CI would close it | security-reviewer | open |
-| T37-sec-2 | T37 | web/style.css when the gate is hidden after approval focus falls back to the #gate div whose focus outline is turned off; accessibility point | security-reviewer | open |
+| T37-sec-2 | T37 | web/style.css when the gate is hidden after approval focus falls back to the #gate div whose focus outline is turned off; accessibility point | security-reviewer | fixed in T38 |
 | T37-sec-3 | T37 | crates/monitor-client/src/web.rs choose holds the session borrow across redraw; safe only while render never runs a handler that borrows mutably | security-reviewer | open |
