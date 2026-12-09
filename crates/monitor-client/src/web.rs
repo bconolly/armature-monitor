@@ -85,6 +85,26 @@ impl Form for WebDom {
         }
     }
 
+    fn refocus_if_inside(&self, from: &Element, to: &Element) {
+        let inside = self
+            .doc
+            .active_element()
+            .is_some_and(|a| from.contains(Some(&a)));
+        if inside {
+            // A banner is not focusable by default; -1 lets script, not Tab, land on it.
+            let _ = to.set_attribute("tabindex", "-1");
+            if let Some(h) = to.dyn_ref::<HtmlElement>() {
+                let _ = h.focus();
+            }
+        }
+    }
+
+    fn set_hidden(&self, node: &Element, hidden: bool) {
+        if let Some(h) = node.dyn_ref::<HtmlElement>() {
+            h.set_hidden(hidden);
+        }
+    }
+
     fn set_enabled(&self, node: &Element, enabled: bool) {
         if let Some(b) = node.dyn_ref::<HtmlButtonElement>() {
             b.set_disabled(!enabled);
@@ -583,9 +603,16 @@ fn connect(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) -> Result
 fn show_link(net: &Net) {
     let view = net.link.borrow().view();
     status(&net.dom, &view.label);
+    // Before the first snapshot nothing is known, so the page does not claim there is no plan.
+    let no_plan = net
+        .link
+        .borrow()
+        .session
+        .snapshot()
+        .is_some_and(crate::lane::no_plan);
     if let Some(el) = net.dom.by_id("banner") {
-        net.dom
-            .set_text(&el, view.banner.as_deref().unwrap_or_default());
+        let text = crate::lane::banner(view.banner.as_deref(), no_plan);
+        net.dom.set_text(&el, text.as_deref().unwrap_or_default());
     }
     if let Some(root) = net.dom.doc.document_element() {
         let _ = root.set_attribute("data-connection", view.state);
@@ -593,6 +620,7 @@ fn show_link(net: &Net) {
     dispatch(&net.gate_page, Input::Writes(view.writes));
     if let Ok(mut ui) = net.editor_page.ui.try_borrow_mut() {
         ui.set_writes_off(&*net.dom, !view.writes);
+        ui.set_plan_present(&*net.dom, !no_plan);
     }
 }
 

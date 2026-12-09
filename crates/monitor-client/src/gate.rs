@@ -160,17 +160,20 @@ impl Gate {
             }
         }
         match (input, &mut self.phase) {
-            (Input::State(s), _) => self.state = s,
+            (Input::State(s), phase) => {
+                self.state = s;
+                // No plan means nothing to approve: an open dialog, or one still loading,
+                // goes with it, so Approve is never on screen for a plan that is not there.
+                if s == GateState::Hidden && !matches!(phase, Phase::Closed) {
+                    return self.drop_dialog();
+                }
+            }
             (Input::Writes(on), phase) => {
                 self.writes_off = !on;
                 if !on && !matches!(phase, Phase::Closed) {
-                    // Any answer still on its way belongs to a dialog that no longer exists.
-                    self.generation += 1;
-                    let (request, mut effects) = self.close();
-                    effects.pop();
-                    effects.push(Effect::FocusContainer);
+                    let out = self.drop_dialog();
                     self.notice = Some(DROPPED.to_string());
-                    return (request, effects);
+                    return out;
                 }
             }
             (Input::GateClick { trusted: true }, Phase::Closed)
@@ -228,6 +231,22 @@ impl Gate {
         (None, Vec::new())
     }
 
+    /// Closes the dialog because the page can no longer act on it. Any answer still on its way
+    /// belongs to a dialog that no longer exists. The button may be gone or disabled, so focus
+    /// goes to the container instead of the button `close` would name.
+    fn drop_dialog(&mut self) -> (Option<Request>, Vec<Effect>) {
+        self.generation += 1;
+        let (request, effects) = self.close();
+        let effects = effects
+            .into_iter()
+            .map(|e| match e {
+                Effect::FocusGate => Effect::FocusContainer,
+                other => other,
+            })
+            .collect();
+        (request, effects)
+    }
+
     fn close(&mut self) -> (Option<Request>, Vec<Effect>) {
         self.phase = Phase::Closed;
         self.notice = None;
@@ -240,8 +259,14 @@ impl Gate {
         }
         self.draw_dialog(dom);
         if let Some(b) = dom.by_id(BUTTON_ID) {
-            dom.set_disabled(&b, self.writes_off);
+            dom.set_disabled(&b, self.button_disabled());
         }
+    }
+
+    /// The one place that decides whether the gate button is off, so a new reason is added
+    /// here and cannot be undone by a redraw that knows only some of them.
+    fn button_disabled(&self) -> bool {
+        self.writes_off || label(self.state).control != Control::Button
     }
 
     /// Rebuilt only when what it shows changes, so a push that repeats the state keeps the
@@ -321,6 +346,10 @@ fn describe(info: &Opened) -> String {
 #[cfg(test)]
 #[path = "gate_testkit.rs"]
 mod testkit;
+
+#[cfg(test)]
+#[path = "gate_noplan_tests.rs"]
+mod noplan_tests;
 
 #[cfg(test)]
 #[path = "gate_writes_tests.rs"]

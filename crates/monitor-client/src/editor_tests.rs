@@ -20,12 +20,17 @@ struct N {
 struct Page {
     nodes: RefCell<Vec<N>>,
     value_writes: RefCell<Vec<String>>,
+    /// Pretends keyboard focus is inside the editor section.
+    focus_inside: std::cell::Cell<bool>,
+    /// The id of the node a refocus moved focus to.
+    refocused: RefCell<Option<String>>,
 }
 
 impl Page {
     fn new() -> Self {
         let p = Self::default();
         for (tag, id) in [
+            ("section", SECTION_ID),
             ("ul", DOCS_ID),
             ("label", LABEL_ID),
             ("textarea", TEXT_ID),
@@ -34,6 +39,7 @@ impl Page {
             ("button", RELOAD_ID),
             ("p", NOTE_ID),
             ("pre", DIFF_ID),
+            ("p", BANNER_ID),
         ] {
             let n = p.create(tag);
             p.set_attr(&n, "id", id);
@@ -89,6 +95,22 @@ impl Form for Page {
     fn set_value(&self, node: &usize, value: &str) {
         self.nodes.borrow_mut()[*node].text = value.into();
         self.value_writes.borrow_mut().push(value.into());
+    }
+    fn refocus_if_inside(&self, from: &usize, to: &usize) {
+        let id = |n: &usize| {
+            self.nodes.borrow()[*n]
+                .attrs
+                .iter()
+                .find(|(k, _)| k == "id")
+                .map(|(_, v)| v.clone())
+        };
+        if self.focus_inside.get() && id(from).as_deref() == Some(SECTION_ID) {
+            *self.refocused.borrow_mut() = id(to);
+            self.focus_inside.set(false);
+        }
+    }
+    fn set_hidden(&self, node: &usize, hidden: bool) {
+        self.set_attr(node, "data-hidden", if hidden { "true" } else { "false" });
     }
     fn set_enabled(&self, node: &usize, enabled: bool) {
         self.nodes.borrow_mut()[*node].enabled = Some(enabled);
@@ -320,5 +342,81 @@ mod no_save_while_writes_are_off {
                 }
             }
         }
+    }
+}
+
+mod no_plan {
+    use super::*;
+
+    fn hidden(page: &Page) -> Option<String> {
+        let id = page.by_id(SECTION_ID).unwrap();
+        let nodes = page.nodes.borrow();
+        nodes[id]
+            .attrs
+            .iter()
+            .find(|(k, _)| k == "data-hidden")
+            .map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn with_no_plan_the_section_is_hidden_and_save_is_off_and_dead() {
+        let (page, mut ui) = (Page::new(), EditorUi::default());
+        open_plan(&mut ui, &page);
+        type_in(&mut ui, &page, "new\n");
+        ui.handle(&page, Event::Review);
+        assert!(page.on(SAVE_ID));
+        ui.set_plan_present(&page, false);
+        assert_eq!(hidden(&page).as_deref(), Some("true"));
+        assert!(!page.on(SAVE_ID));
+        assert_eq!(ui.handle(&page, Event::Save), None, "no put without a plan");
+    }
+
+    #[test]
+    fn the_plan_coming_back_shows_the_section_and_keeps_what_was_typed() {
+        let (page, mut ui) = (Page::new(), EditorUi::default());
+        open_plan(&mut ui, &page);
+        type_in(&mut ui, &page, "new\n");
+        ui.handle(&page, Event::Review);
+        ui.set_plan_present(&page, false);
+        ui.set_plan_present(&page, true);
+        assert_eq!(hidden(&page).as_deref(), Some("false"));
+        assert_eq!(page.n(TEXT_ID).text, "new\n");
+        assert!(page.on(SAVE_ID));
+        assert!(matches!(
+            ui.handle(&page, Event::Save),
+            Some(Request::Put { .. })
+        ));
+    }
+
+    #[test]
+    fn a_page_that_starts_with_no_plan_draws_hidden_before_any_event() {
+        let (page, mut ui) = (Page::new(), EditorUi::default());
+        ui.set_plan_present(&page, false);
+        assert_eq!(hidden(&page).as_deref(), Some("true"));
+        assert_eq!(ui.handle(&page, Event::Save), None);
+    }
+
+    #[test]
+    fn focus_inside_the_editor_moves_to_the_banner_before_it_hides() {
+        let (page, mut ui) = (Page::new(), EditorUi::default());
+        open_plan(&mut ui, &page);
+        page.focus_inside.set(true);
+        ui.set_plan_present(&page, false);
+        assert_eq!(page.refocused.borrow().as_deref(), Some(BANNER_ID));
+    }
+
+    #[test]
+    fn focus_elsewhere_is_left_alone_and_a_present_plan_never_moves_it() {
+        let (page, mut ui) = (Page::new(), EditorUi::default());
+        open_plan(&mut ui, &page);
+        ui.set_plan_present(&page, false);
+        assert_eq!(
+            *page.refocused.borrow(),
+            None,
+            "focus was not in the editor"
+        );
+        page.focus_inside.set(true);
+        ui.set_plan_present(&page, true);
+        assert_eq!(*page.refocused.borrow(), None, "the plan is present");
     }
 }
