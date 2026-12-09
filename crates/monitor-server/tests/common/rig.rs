@@ -14,6 +14,8 @@ pub struct Rig {
     child: Child,
     agents: Vec<(String, PathBuf)>,
     project: PathBuf,
+    home: PathBuf,
+    window: u32,
     url: String,
 }
 
@@ -70,41 +72,40 @@ impl Rig {
             .unwrap();
             agents.push((id.to_string(), file));
         }
-        let child = Command::new(env!("CARGO_BIN_EXE_armature-monitor"))
-            .args(["--port", "0", "--active-window"])
-            .arg(active_window_secs.to_string())
-            .arg("--project")
-            .arg(&project)
-            .arg("--claude-home")
-            .arg(&home)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        // The guard exists before anything can panic, so a failed wait still kills the child.
-        let mut rig = Rig {
+        let (child, url) = spawn_server(0, active_window_secs, &project, &home);
+        Rig {
             dir,
             child,
             agents,
             project,
-            url: String::new(),
-        };
-        let out = rig.child.stdout.take().unwrap();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut lines = BufReader::new(out).lines();
-            if let Some(Ok(first)) = lines.next() {
-                let _ = tx.send(first);
-            }
-            // Keep reading to the end so a later server write never hits a closed pipe.
-            for _ in lines {}
-        });
-        let line = rx
-            .recv_timeout(Duration::from_secs(20))
-            .expect("the server printed no launch line in 20 s");
-        // "armature-monitor: open http://127.0.0.1:PORT/?launch=CODE"
-        rig.url = line.trim().rsplit(' ').next().unwrap().to_string();
-        rig
+            home,
+            window: active_window_secs,
+            url,
+        }
+    }
+
+    /// Kills the server and starts a new one on the same port over the same project. Its
+    /// secrets are new, so the old page's token no longer works; the returned URL is the new
+    /// launch URL.
+    pub fn restart_on_same_port(&mut self) -> String {
+        let port: u16 = self
+            .url
+            .split("127.0.0.1:")
+            .nth(1)
+            .and_then(|r| r.split('/').next())
+            .and_then(|p| p.parse().ok())
+            .expect("port in the launch url");
+        self.stop_server();
+        let (child, url) = spawn_server(port, self.window, &self.project, &self.home);
+        self.child = child;
+        self.url = url.clone();
+        url
+    }
+
+    /// Kills the server; the project and its files stay.
+    pub fn stop_server(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 
     /// The one-shot launch URL. The code works once, so a rig serves one page load.
@@ -168,6 +169,41 @@ impl Rig {
             "file_path":format!("/work/{file}"),"old_string":old,"new_string":new}}]}});
         self.append(id, &line);
     }
+}
+
+/// Starts the binary on `port` (0 picks one) and returns it with the launch URL it printed.
+fn spawn_server(port: u16, window: u32, project: &Path, home: &Path) -> (Child, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_armature-monitor"))
+        .args(["--port", &port.to_string(), "--active-window"])
+        .arg(window.to_string())
+        .arg("--project")
+        .arg(project)
+        .arg("--claude-home")
+        .arg(home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let out = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = BufReader::new(out).lines();
+        if let Some(Ok(first)) = lines.next() {
+            let _ = tx.send(first);
+        }
+        // Keep reading to the end so a later server write never hits a closed pipe.
+        for _ in lines {}
+    });
+    let line = match rx.recv_timeout(Duration::from_secs(20)) {
+        Ok(l) => l,
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the server printed no launch line in 20 s");
+        }
+    };
+    // "armature-monitor: open http://127.0.0.1:PORT/?launch=CODE"
+    (child, line.trim().rsplit(' ').next().unwrap().to_string())
 }
 
 /// ISO 8601 UTC with milliseconds, from the system clock (Hinnant's civil-date algorithm).
