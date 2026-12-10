@@ -21,8 +21,9 @@ token="${ARMATURE_MONITOR_HOOK_TOKEN:-}"
 # The monitor refuses more than 256 KiB, so read no more than that.
 body="$(head -c 262144)"
 
-# The token goes in through a config file descriptor, not an argument, so `ps` never shows it.
-printf '%s' "$body" | curl --silent --output /dev/null --max-time 2 \
+# -q skips ~/.curlrc and --noproxy '*' ignores proxy variables, so neither can reroute this
+# token-bearing request. The token goes in through a config file descriptor, not an argument, so `ps` never shows it.
+printf '%s' "$body" | curl -q --noproxy '*' --silent --output /dev/null --max-time 2 \
   --config <(printf 'header = "x-monitor-hook-token: %s"\n' "$token") \
   --header 'content-type: application/json' \
   --data-binary @- "$url/hook" >/dev/null 2>&1

@@ -139,3 +139,38 @@ fn the_script_holds_no_token_and_builds_the_header_off_the_command_line() {
     assert!(!text.contains("-H \"x-monitor-hook-token"));
     assert!(text.contains("--config"));
 }
+
+#[test]
+fn curl_skips_the_users_curlrc_and_proxy_variables() {
+    let text = std::fs::read_to_string(script()).unwrap();
+    // `-q` is only honoured as the first argument.
+    assert!(text.contains("curl -q --noproxy '*' "));
+}
+
+#[test]
+fn a_proxy_variable_does_not_reroute_the_request() {
+    let (port, rx) = fake_monitor();
+    let (dead, _) = fake_monitor();
+    let url = format!("http://127.0.0.1:{port}");
+    let proxy = format!("http://127.0.0.1:{dead}");
+    let mut cmd = Command::new("bash");
+    cmd.arg(script())
+        .env("ARMATURE_MONITOR_URL", &url)
+        .env("ARMATURE_MONITOR_HOOK_TOKEN", TOKEN)
+        .env("http_proxy", &proxy)
+        .env("HTTP_PROXY", &proxy)
+        .env("ALL_PROXY", &proxy)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(BODY.as_bytes())
+        .unwrap();
+    child.wait().unwrap();
+    let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(got.starts_with("POST /hook "), "{got}");
+}

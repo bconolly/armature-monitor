@@ -300,6 +300,9 @@ mod tests {
     }
 
     proptest! {
+        // Each case starts a server, so this runs fewer cases than the default 256. The same
+        // `hook::map` runs 256 cases of arbitrary bytes and JSON in monitor-core
+        // (arbitrary_bytes_never_panic, arbitrary_json_never_panics); this checks the route.
         #![proptest_config(ProptestConfig::with_cases(24))]
         #[test]
         fn any_body_gets_a_status_and_never_a_panic_or_a_non_hook_event(
