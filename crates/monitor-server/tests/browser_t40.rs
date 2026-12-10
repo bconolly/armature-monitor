@@ -5,17 +5,9 @@
 
 mod common;
 
-use std::path::PathBuf;
-
 use common::browser::{Browser, Page};
 use common::rig::{Rig, DEV_ID};
-
-const PLAN: &str =
-    "# Plan\n\n| Task id | Slice | AC ids | Name | Status |\n|---|---|---|---|---|\n\
-| T1 | S1 Walking skeleton | AC-1 | Parse the transcript | planned |\n\n\
-## Planning gate checklist\n\n- [ ] Plan approved\n";
-const PROGRESS: &str = "# Progress\n\n| id | state | turn | detail |\n|---|---|---|---|\n\
-| T1 | building | 0 | base: abc |\n";
+use common::shared::{PLAN, PROGRESS};
 
 macro_rules! chrome_or_skip {
     () => {
@@ -30,11 +22,7 @@ macro_rules! chrome_or_skip {
 }
 
 async fn shot(page: &mut Page, name: &str) {
-    let out = std::env::var_os("ARMATURE_PROOF_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    std::fs::create_dir_all(&out).unwrap();
-    let png = out.join(name);
+    let png = common::shared::proof_dir().join(name);
     page.screenshot(&png).await;
     assert_eq!(&std::fs::read(&png).unwrap()[1..4], b"PNG");
 }

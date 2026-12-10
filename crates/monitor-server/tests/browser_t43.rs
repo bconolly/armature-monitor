@@ -5,7 +5,7 @@ mod common;
 
 use common::browser::Browser;
 use common::rig::{Rig, DEV_ID};
-use common::shared::CONTRAST;
+use common::shared::contrast_js;
 use serde_json::Value;
 
 const HOOK_EDIT: &str = r#"{"hook_event_name":"PostToolUse","tool_name":"Edit","tool_use_id":"t1",
@@ -45,7 +45,7 @@ async fn a_hook_edit_tab_says_hook_edit_and_a_transcript_tab_does_not() {
 
 /// Judges the `hook edit` node: contrast as rendered (the S5 script) and axe's colour-contrast.
 async fn assert_marker_contrast(page: &mut common::browser::Page, state: &str) {
-    let r = page.eval(CONTRAST).await;
+    let r = page.eval(&contrast_js()).await;
     let rows = r["out"].as_array().unwrap();
     let mark: Vec<&Value> = rows
         .iter()

@@ -157,11 +157,7 @@ async fn assert_no_console_errors(page: &mut Page) {
 /// inactive tab label and the chip label against what is behind them, and each chip
 /// fill against the page. Computed from the browser's own styles.
 const CONTRAST_JS: &str = r#"(() => {
-  const lum = c => { const [r,g,b] = c.map(v => {
-    v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
-    return 0.2126*r + 0.7152*g + 0.0722*b; };
-  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
-    return (x + 0.05) / (y + 0.05); };
+  /*WCAG*/
   const rgba = c => { const n = c.match(/[\d.]+/g).map(Number);
     return { rgb: n.slice(0, 3), a: n.length > 3 ? n[3] : 1 }; };
   const over = (f, base) => f.rgb.map((v, i) => v * f.a + base[i] * (1 - f.a));
@@ -248,7 +244,7 @@ async fn code_panel_shows_tabs_chip_signs_and_readable_colour() {
     }));
 
     // AC-8: syntax colours exist and each meets 4.5:1 on the panel background.
-    let c = page.eval(CONTRAST_JS).await;
+    let c = page.eval(&common::shared::with_wcag(CONTRAST_JS)).await;
     assert!(c["spans"].as_u64().unwrap() >= 8, "{c}");
     assert!(
         c["colours"].as_u64().unwrap() >= 4,

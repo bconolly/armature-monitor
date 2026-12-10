@@ -71,16 +71,8 @@ fn marker_path(rig: &Rig) -> PathBuf {
     rig.project().join("docs/plan/APPROVED")
 }
 
-fn proof_dir(rig: &Rig) -> PathBuf {
-    let out = std::env::var_os("ARMATURE_PROOF_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| rig.dir().to_path_buf());
-    std::fs::create_dir_all(&out).unwrap();
-    out
-}
-
 async fn shot(page: &mut Page, rig: &Rig, name: &str) {
-    let png = proof_dir(rig).join(name);
+    let png = common::scene::proof_dir(rig).join(name);
     page.screenshot(&png).await;
     assert_eq!(&std::fs::read(&png).unwrap()[1..4], b"PNG");
 }

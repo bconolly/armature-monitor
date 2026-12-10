@@ -9,7 +9,7 @@ use std::process::Command;
 
 use common::browser::{Browser, Page, AXE_PATH};
 use common::rig::Rig;
-use common::shared::{drop_link, ready, ready_with, CONTRAST};
+use common::shared::{contrast_js, drop_link, ready, ready_with, with_wcag};
 use serde_json::{json, Value};
 
 macro_rules! chrome_or_skip {
@@ -136,17 +136,21 @@ async fn the_running_server_answers_404_for_axe_and_vendor_paths() {
 
 // ---- axe in every state ------------------------------------------------------------------
 
+/// The serious or critical entries of one axe result list.
+fn blocking(list: &Value) -> impl Iterator<Item = &Value> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| matches!(v["impact"].as_str(), Some("serious" | "critical")))
+}
+
 /// Fails on serious or critical violations; reports the rest. Also proves axe ran and the
 /// page is not blank, so a missing injection cannot read as zero violations.
 async fn assert_axe_clean(page: &mut Page, state: &str) -> Value {
     let r = page.axe(state).await;
     assert!(r["passes"].as_u64().unwrap() > 10, "{state}: axe ran: {r}");
     assert!(page.text().await.len() > 40, "{state}: page is blank");
-    let bad: Vec<String> = r["violations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|v| matches!(v["impact"].as_str(), Some("serious" | "critical")))
+    let bad: Vec<String> = blocking(&r["violations"])
         .map(|v| {
             let nodes: Vec<String> = v["nodes"]
                 .as_array()
@@ -160,11 +164,7 @@ async fn assert_axe_clean(page: &mut Page, state: &str) -> Value {
         .collect();
     assert!(bad.is_empty(), "{state}: serious or critical: {bad:#?}");
     // "Needs review" items are not passes: a serious or critical one fails too.
-    let unsure: Vec<String> = r["incomplete"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|v| matches!(v["impact"].as_str(), Some("serious" | "critical")))
+    let unsure: Vec<String> = blocking(&r["incomplete"])
         .map(|v| format!("{} {}: {}", v["id"], v["impact"], v["help"]))
         .collect();
     assert!(unsure.is_empty(), "{state}: needs review: {unsure:#?}");
@@ -290,82 +290,69 @@ async fn settle(page: &mut Page) {
     .await;
 }
 
-#[tokio::test]
-async fn every_named_width_has_no_sideways_scroll_the_right_stacking_and_big_targets() {
-    let browser = chrome_or_skip!();
-    let rig = Rig::start_with_plan_dir();
-    let mut page = ready(&browser, &rig).await;
-    // A very wide edit must never widen the page (AC-37).
-    rig.append_edit_by(
-        common::rig::DEV_ID,
-        "src/wide.rs",
-        "x",
-        &format!("fn wide() {{ let s = \"{}\"; }}", "x".repeat(400)),
-    );
-    page.wait_for_js("document.querySelectorAll('#code [role=tab]').length === 3")
+/// One named width: no sideways scroll, the stacking order, touch targets and the code box.
+async fn assert_layout_at(page: &mut Page, w: u32, h: u32, rects: &str) {
+    page.set_viewport(w, h).await;
+    // The wide edit is on show, so the checks below judge the 400-character line.
+    page.eval("document.querySelector('#code [role=tab]:last-of-type').click()")
         .await;
-    let rects = format!(
-        "(() => {{ const f = {RECT}; return ['#top', '#stage', '#code', '#lane'].map(f); }})()"
+    settle(page).await;
+    // AC-33: no horizontal scroll at page level.
+    let v = page
+        .eval("[document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+        .await;
+    assert_eq!(v[1], json!(w), "width {w}: {v}");
+    assert!(
+        v[0].as_u64() <= v[1].as_u64(),
+        "sideways scroll at {w}: {v}"
     );
-    for (w, h) in [(1440u32, 900u32), (900, 900), (768, 1024), (390, 844)] {
-        page.set_viewport(w, h).await;
-        // The wide edit is on show, so the checks below judge the 400-character line.
-        page.eval("document.querySelector('#code [role=tab]:last-of-type').click()")
-            .await;
-        settle(&mut page).await;
-        // AC-33: no horizontal scroll at page level.
-        let v = page
-            .eval("[document.documentElement.scrollWidth, document.documentElement.clientWidth]")
-            .await;
-        assert_eq!(v[1], json!(w), "width {w}: {v}");
+    // AC-34: header, scene, code, lane in that order when stacked; side by side above 840.
+    let r = page.eval(rects).await;
+    let f = |i: usize, j: usize| r[i][j].as_f64().unwrap();
+    if w > 840 {
+        assert!(f(1, 0) + f(1, 2) <= f(2, 0) + 1.0, "{w} side by side: {r}");
+        assert!(f(3, 1) >= f(2, 1) + f(2, 3) - 1.0, "{w} lane below: {r}");
+    } else {
+        assert!(f(0, 1) < f(1, 1), "{w}: {r}");
         assert!(
-            v[0].as_u64() <= v[1].as_u64(),
-            "sideways scroll at {w}: {v}"
+            f(1, 1) + f(1, 3) <= f(2, 1) + 1.0,
+            "{w} scene above code: {r}"
         );
-        // AC-34: header, scene, code, lane in that order when stacked; side by side above 840.
-        let r = page.eval(&rects).await;
-        let f = |i: usize, j: usize| r[i][j].as_f64().unwrap();
-        if w > 840 {
-            assert!(f(1, 0) + f(1, 2) <= f(2, 0) + 1.0, "{w} side by side: {r}");
-            assert!(f(3, 1) >= f(2, 1) + f(2, 3) - 1.0, "{w} lane below: {r}");
-        } else {
-            assert!(f(0, 1) < f(1, 1), "{w}: {r}");
-            assert!(
-                f(1, 1) + f(1, 3) <= f(2, 1) + 1.0,
-                "{w} scene above code: {r}"
-            );
-            assert!(
-                f(2, 1) + f(2, 3) <= f(3, 1) + 1.0,
-                "{w} code above lane: {r}"
-            );
-        }
-        // AC-36: touch targets at least 40px high on tablet and phone.
-        if w <= 768 {
-            let small = page
-                .eval(
-                    "[...document.querySelectorAll('button, #code [role=tab], a[href]')] \
-                     .filter(e => e.getBoundingClientRect().height > 0 && e.getBoundingClientRect().height < 40) \
-                     .map(e => e.id || e.className || e.tagName)",
-                )
-                .await;
-            assert_eq!(small, json!([]), "targets under 40px at {w}");
-        }
-        // AC-37: the code panel scrolls inside its own region.
-        let code = page
+        assert!(
+            f(2, 1) + f(2, 3) <= f(3, 1) + 1.0,
+            "{w} code above lane: {r}"
+        );
+    }
+    // AC-36: touch targets at least 40px high on tablet and phone.
+    if w <= 768 {
+        let small = page
             .eval(
-                "(() => { const c = document.querySelector('#code .code'); \
-                 return [getComputedStyle(c).overflowX, c.scrollWidth > c.clientWidth, \
-                 document.querySelector('#code [role=tab][aria-selected=true]').textContent]; })()",
+                "[...document.querySelectorAll('button, #code [role=tab], a[href]')] \
+                 .filter(e => e.getBoundingClientRect().height > 0 && e.getBoundingClientRect().height < 40) \
+                 .map(e => e.id || e.className || e.tagName)",
             )
             .await;
-        assert_eq!(code[0], json!("auto"), "{w}: {code}");
-        assert_eq!(
-            code[1],
-            json!(true),
-            "{w}: the long line scrolls inside the code box: {code}"
-        );
-        shot_full(&mut page, &format!("s5-width-{w}.png")).await;
+        assert_eq!(small, json!([]), "targets under 40px at {w}");
     }
+    // AC-37: the code panel scrolls inside its own region.
+    let code = page
+        .eval(
+            "(() => { const c = document.querySelector('#code .code'); \
+             return [getComputedStyle(c).overflowX, c.scrollWidth > c.clientWidth, \
+             document.querySelector('#code [role=tab][aria-selected=true]').textContent]; })()",
+        )
+        .await;
+    assert_eq!(code[0], json!("auto"), "{w}: {code}");
+    assert_eq!(
+        code[1],
+        json!(true),
+        "{w}: the long line scrolls inside the code box: {code}"
+    );
+    common::shared::shot(page, &format!("s5-width-{w}.png"), "").await;
+}
+
+/// AC-35: the gate button and the task rows at 900 and 520 wide.
+async fn assert_narrow_rules(page: &mut Page, rig: &Rig) {
     // AC-35: at 520 and below the gate button spans the width and a task row wraps its parts
     // onto lines; just above 520 neither happens. Three tasks with long names, so a row has
     // something to wrap.
@@ -386,7 +373,7 @@ async fn every_named_width_has_no_sideways_scroll_the_right_stacking_and_big_tar
            return Math.max(...tops) - Math.min(...tops); }); \
          return { full: Math.abs(b.width - g.width) < 1, height: b.height, wrapped: rows.filter(r => r > 0).length, rows: rows.length }; })()";
     page.set_viewport(900, 900).await;
-    settle(&mut page).await;
+    settle(page).await;
     let wide = page.eval(measure).await;
     assert_eq!(
         wide["full"],
@@ -399,12 +386,35 @@ async fn every_named_width_has_no_sideways_scroll_the_right_stacking_and_big_tar
         "above 520 task rows stay on one line: {wide}"
     );
     page.set_viewport(520, 900).await;
-    settle(&mut page).await;
+    settle(page).await;
     let v = page.eval(measure).await;
     assert_eq!(v["full"], json!(true), "{v}");
     assert!(v["rows"].as_u64().unwrap() >= 3, "{v}");
     assert_eq!(v["wrapped"], v["rows"], "every task row wraps at 520: {v}");
     assert!(v["height"].as_f64().unwrap() >= 44.0, "{v}");
+}
+
+#[tokio::test]
+async fn every_named_width_has_no_sideways_scroll_the_right_stacking_and_big_targets() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with_plan_dir();
+    let mut page = ready(&browser, &rig).await;
+    // A very wide edit must never widen the page (AC-37).
+    rig.append_edit_by(
+        common::rig::DEV_ID,
+        "src/wide.rs",
+        "x",
+        &format!("fn wide() {{ let s = \"{}\"; }}", "x".repeat(400)),
+    );
+    page.wait_for_js("document.querySelectorAll('#code [role=tab]').length === 3")
+        .await;
+    let rects = format!(
+        "(() => {{ const f = {RECT}; return ['#top', '#stage', '#code', '#lane'].map(f); }})()"
+    );
+    for (w, h) in [(1440u32, 900u32), (900, 900), (768, 1024), (390, 844)] {
+        assert_layout_at(&mut page, w, h, &rects).await;
+    }
+    assert_narrow_rules(&mut page, &rig).await;
 }
 
 #[tokio::test]
@@ -434,18 +444,11 @@ async fn a_400_character_line_in_the_editor_and_its_diff_never_widens_the_page_a
     assert_eq!(v, json!([true, true, true, true]), "{v}");
 }
 
-async fn shot_full(page: &mut Page, name: &str) {
-    page.eval("window.scrollTo(0, 0)").await;
-    let png = common::shared::proof_dir().join(name);
-    page.screenshot(&png).await;
-    assert_eq!(&std::fs::read(&png).unwrap()[1..4], b"PNG");
-}
-
 // ---- contrast, computed in Chrome (AC-27) -----------------------------------------------
 
 /// Judges every visible text node (WCAG 1.4.3: 4.5:1) and fails on any under it.
 async fn assert_text_contrast(page: &mut Page, state: &str, at_least_judged: usize) {
-    let r = page.eval(CONTRAST).await;
+    let r = page.eval(&contrast_js()).await;
     let rows = r["out"].as_array().unwrap();
     assert!(
         rows.len() >= at_least_judged,
@@ -533,14 +536,12 @@ const ALL_CONTROLS: &str = "button, #code [role=tab], a.skip-link, textarea";
 /// The ring is drawn outside the element, so its backdrop is the parent's background.
 /// `scope` is a selector list of the controls to judge.
 fn ring_probe(scope: &str) -> String {
-    r#"(() => {
+    let script = r#"(() => {
       const cv = document.createElement('canvas'); cv.width = cv.height = 1;
       const cx = cv.getContext('2d', { willReadFrequently: true });
       const rgb = c => { cx.clearRect(0, 0, 1, 1); cx.fillStyle = c; cx.fillRect(0, 0, 1, 1);
         const d = cx.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2]]; };
-      const lin = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
-      const lum = c => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
-      const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+      /*WCAG*/
       const back = e => { for (let n = e.parentElement; n; n = n.parentElement) {
         const c = getComputedStyle(n).backgroundColor; const v = rgb(c);
         if (!/rgba\(.*, 0\)|transparent/.test(c)) return v; } return [255, 255, 255]; };
@@ -553,8 +554,8 @@ fn ring_probe(scope: &str) -> String {
         if (parseFloat(s.borderTopWidth) > 0) rows.push([e.id || e.className || e.tagName, 'border', ratio(rgb(s.borderTopColor), bg)]);
       }
       document.activeElement.blur();
-      return rows; })()"#
-        .replace("SCOPE", &json!(scope).to_string())
+      return rows; })()"#;
+    with_wcag(&script.replace("SCOPE", &json!(scope).to_string()))
 }
 
 /// Focuses each control in `scope` and judges its ring and border against its backdrop.
@@ -677,7 +678,7 @@ async fn tab_order_follows_the_screen_with_a_visible_ring_and_the_dialog_never_a
         assert_ne!(v[3], json!("none"), "{v}");
         assert_eq!(v[4], json!(true), "{v}");
         if seen.is_empty() {
-            shot_full(&mut page, "s5-keyboard-skip-link.png").await;
+            common::shared::shot(&mut page, "s5-keyboard-skip-link.png", "").await;
         }
         seen.push((v[0].as_str().unwrap().to_string(), v[1].as_f64().unwrap()));
     }
@@ -709,7 +710,7 @@ async fn tab_order_follows_the_screen_with_a_visible_ring_and_the_dialog_never_a
     page.press_enter_to_activate().await;
     page.wait_for_js("document.getElementById('gate-dialog').open")
         .await;
-    shot_full(&mut page, "s5-dialog-open.png").await;
+    common::shared::shot(&mut page, "s5-dialog-open.png", "").await;
     page.press_key("Escape").await;
     page.wait_for_js("!document.getElementById('gate-dialog').open")
         .await;
@@ -882,27 +883,8 @@ async fn the_tablist_moves_with_arrows_and_selects_with_enter_and_space_and_stat
 
 // ---- the dropped socket (AC-40, AC-41, AC-42) -----------------------------------------------
 
-#[tokio::test]
-async fn a_dropped_socket_marks_the_page_disables_writes_and_restores_without_a_reload() {
-    let browser = chrome_or_skip!();
-    let rig = Rig::start_with_plan_dir();
-    let mut page = ready_with(
-        &browser,
-        &rig,
-        vec![common::shared::WATCH.into(), WATCH_FETCH.into()],
-    )
-    .await;
-    common::shared::open_doc(&mut page, "plan.md").await;
-    page.type_into("#editor-text", "More.\n").await;
-    page.wait_for_js("!document.getElementById('editor-review').disabled")
-        .await;
-    page.click("#editor-review").await;
-    page.wait_for_js("!document.getElementById('editor-save').disabled")
-        .await;
-    let reqs_before = page.eval("window.__reqs.length").await;
-
-    drop_link(&mut page).await;
-    // AC-40: attempt number, banner with the last-data time, last-known marks, writes off.
+/// AC-40: attempt number, banner with the last-data time, last-known marks, writes off.
+async fn assert_marked_down(page: &mut Page) {
     let down = page
         .eval(
             "(() => { const q = s => document.querySelector(s); \
@@ -945,6 +927,29 @@ async fn a_dropped_socket_marks_the_page_disables_writes_and_restores_without_a_
         "{down}"
     );
     assert_eq!(down["tabs"], json!(2), "last known state stays on screen");
+}
+
+#[tokio::test]
+async fn a_dropped_socket_marks_the_page_disables_writes_and_restores_without_a_reload() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with_plan_dir();
+    let mut page = ready_with(
+        &browser,
+        &rig,
+        vec![common::shared::WATCH.into(), WATCH_FETCH.into()],
+    )
+    .await;
+    common::shared::open_doc(&mut page, "plan.md").await;
+    page.type_into("#editor-text", "More.\n").await;
+    page.wait_for_js("!document.getElementById('editor-review').disabled")
+        .await;
+    page.click("#editor-review").await;
+    page.wait_for_js("!document.getElementById('editor-save').disabled")
+        .await;
+    let reqs_before = page.eval("window.__reqs.length").await;
+
+    drop_link(&mut page).await;
+    assert_marked_down(&mut page).await;
     common::shared::shot(&mut page, "s5-reconnecting.png", "").await;
 
     // Real clicks on the disabled controls send nothing.
