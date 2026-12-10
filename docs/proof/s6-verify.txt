@@ -1,18 +1,37 @@
 S6 VERIFY (T44): real-session proof, README, SBOM note.
 
-Real session: Claude Code was run non-interactively as `claude -p "<prompt>"` in a scratch project with the
-Armature harness, while the monitor ran against that project (`armature-monitor --project <dir> --open`).
-The prompt asked the main agent to start a general-purpose subagent and edit files. No token, launch URL or
-home path is recorded here. Screenshot: docs/proof/s6-real-session.png (headless Chrome of the real page).
+Real session: Claude Code was run non-interactively, once, as
+  claude -p "<prompt>" --permission-mode acceptEdits --allowedTools "Agent,Task,Write,Edit,Read"
+in a scratch git repo outside this repo (neutral name s6repo, under the session scratchpad) holding a two-task
+plan.md and progress.md, while the monitor ran against it (armature-monitor --project <scratch repo> --port N
+--active-window 600). The prompt asked the main agent to start one general-purpose subagent that creates and
+then edits src/lib.rs, and then to create and edit README.md itself. The hook snippet
+(snippets/armature-monitor-hook.sh) was configured for PreToolUse and PostToolUse through the scratch repo's
+.claude/settings.local.json, reading a throwaway token and URL from a 0600 env file made for this run. The
+token was generated per run, never printed, never committed, and the env file and monitor log were deleted
+afterwards. No token, launch URL, home path or user name is recorded here or in the image.
 
-The screenshot shows: agents main working and general-purpose asleep; lane S1 with T1 and T2 done; Recent
-edits with diffs; the connection status Connected.
+Capture: a headless Chrome (Google Chrome, --headless=new, the same launch flags as
+crates/monitor-server/tests/common/browser.rs and no extra flags: --remote-debugging-port=0 --no-first-run
+--disable-background-networking --disable-component-update --no-pings --no-default-browser-check
+--window-size=1280,900, throwaway profile), driven over CDP by a throwaway script kept outside the repo. Per
+docs/dev/webgpu-proof.md no flag is needed on this Mac. The page was opened with the one-time launch URL and
+showed Connected before the session started. After the session the script waited for two roster rows and for
+the typing animations to stop, let two animation frames pass, then called Page.captureScreenshot.
 
-WebGPU: the scene area reads "WebGPU required" in this screenshot because the headless Chrome here has no
-WebGPU adapter. The page degrades as designed (AC-38); everything else still works.
+WebGPU state: navigator.gpu present and requestAdapter() returned an adapter. No role=alert, a #stage canvas
+present, no console errors.
 
-AC-1 (one crab per agent, distinct persona): the scene evidence stays in docs/proof/s4-scene.png and
-docs/proof/sh-scene.png (both exist), taken with a WebGPU adapter. It is not re-proved by the real run.
+Screenshot: docs/proof/s6-real-session.png. It shows two crabs in the scene (one for main, one for the
+general-purpose subagent), the roster main working and general-purpose working (both using Edit), lane S1 with
+T1 and T2 done, and the code panel with a diff of README.md on a tab marked "hook edit" (the second tab is
+src/lib.rs). The cwd of the scratch repo shows as /private/tmp/claude-501/... in the code panel path. The crabs
+are the default grey ones: neither agent name has a named persona, so no persona accessories are expected here;
+those are proved in docs/proof/s4-scene.png and sh-scene.png.
+
+AC-1 (one crab per agent): shown on the real run, two agents and two crabs. Distinct persona accessories are
+shown by docs/proof/s4-scene.png and docs/proof/sh-scene.png (fake sessions with named personas), since the
+real run's agents are main and general-purpose.
 
 AC-4 (no agent active without recent activity): the real run shows working and asleep. The test-based check is
 the fake-stream test crates/monitor-server/tests/e2e.rs
@@ -22,10 +41,12 @@ AC-10 (redaction, no secret in the DOM, planted fake secret): tests
   crates/monitor-server/tests/e2e.rs a_replayed_fixture_session_shows_its_agents_asleep_and_leaks_no_secret
   (and the redactor unit tests in crates/monitor-core/src/redact/)
 
-Hook source marker not observed in the real run (snippet was configured; the browser_t43 test covers the marker):
+Hook source marker observed in the real run: both edit tabs carry "hook edit" (the edits arrived through the
+configured snippet). The browser_t43 tests also cover the marker:
   crates/monitor-server/tests/browser_t43.rs
   a_hook_edit_tab_says_hook_edit_and_a_transcript_tab_does_not
   the_hook_edit_marker_is_readable_on_a_selected_and_an_unselected_tab
 
 Full workspace run (cargo nextest run --workspace):
-     Summary [  73.940s] 1087 tests run: 1087 passed, 0 skipped
+     Summary [  75.531s] 1087 tests run: 1087 passed, 0 skipped
+(cargo fmt --all --check and cargo clippy --workspace --all-targets -- -D warnings clean)
