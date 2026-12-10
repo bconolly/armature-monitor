@@ -18,7 +18,7 @@ OWASP Top 10: A01 broken access control (allow-list, canonical paths, nonce and 
 
 ## Software bill of materials
 
-`cargo cyclonedx` writes `sbom.cdx.json` in CI and in T44; `cargo audit` runs in CI before a PR is accepted. Each new dependency is checked for existence, maintenance and the intended package at task time, as CLAUDE.md requires. Trusted, widely used crates only.
+`cargo cyclonedx` writes one `sbom.cdx.json` per crate in CI and uploads them as the `sbom-rust` artifact (none is committed: each file exceeds the 400-line commit limit and embeds the build path, owner decision 10/12/2026); `cargo audit` runs in CI before a PR is accepted. Each new dependency is checked for existence, maintenance and the intended package at task time, as CLAUDE.md requires. Trusted, widely used crates only.
 
 ## STRIDE table
 
