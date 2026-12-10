@@ -2,6 +2,7 @@
 //! the dropped-link step and the screenshot writer.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use super::browser::{Browser, Page, PageSetup};
 use super::rig::{Rig, DEV_ID};
@@ -122,3 +123,30 @@ pub const CONTRAST: &str = r#"(() => {
   }
   return { out, skipped };
 })()"#;
+
+/// Opens `name` in the editor and waits for its text. The document buttons exist before the
+/// list is settled and go disabled while a (re)list or read is in flight, and a click on a
+/// disabled button does nothing, so each try waits for an enabled button, clicks, and gives
+/// the text a bounded time to arrive before it tries again.
+pub async fn open_doc(page: &mut Page, name: &str) {
+    const TRIES: u32 = 4;
+    let button = format!("#editor-docs button[data-doc='{name}']");
+    let enabled = format!("!!document.querySelector(\"{button}:not(:disabled)\")");
+    let loaded = format!(
+        "document.getElementById('editor-text').value.length > 0 \
+         && document.getElementById('editor-label').innerText === 'Edit {name}'"
+    );
+    for _ in 0..TRIES {
+        page.wait_for_js(&enabled).await;
+        page.click(&button).await;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if page.eval(&loaded).await == serde_json::json!(true) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    let text = page.text().await;
+    panic!("{name} did not open in the editor after {TRIES} clicks; page text:\n{text}");
+}

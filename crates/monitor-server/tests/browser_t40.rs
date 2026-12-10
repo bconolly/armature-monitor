@@ -119,8 +119,7 @@ async fn with_no_plan_dir_the_page_offers_no_approval_and_a_plan_created_later_b
 
     // The plan goes away while focus is in the editor: focus must land on the banner, not drop
     // to the page body.
-    page.eval("document.querySelector('#editor-docs button').click()")
-        .await;
+    common::shared::open_doc(&mut page, "plan.md").await;
     page.wait_for_js("!document.getElementById('editor-text').disabled")
         .await;
     page.eval("document.getElementById('editor-text').focus()")

@@ -481,9 +481,7 @@ async fn editor_lists_opens_types_reviews_saves_and_a_saved_approved_plan_needs_
     assert_eq!(t[3], json!(true), "label is visible");
 
     // Open: the text is the file's bytes, the label names it, Save is off.
-    page.click("#editor-docs button[data-doc='plan.md']").await;
-    page.wait_for_js("document.getElementById('editor-text').value.length > 0")
-        .await;
+    common::shared::open_doc(&mut page, "plan.md").await;
     let s = page
         .eval("[document.getElementById('editor-text').value, document.getElementById('editor-label').innerText, document.getElementById('editor-save').disabled, document.getElementById('editor-review').disabled]")
         .await;
@@ -553,9 +551,7 @@ async fn a_concurrent_write_keeps_the_owners_text_disables_save_and_reload_recov
     let mut page = browser.open(&rig.launch_url()).await;
     page.wait_for_js("document.querySelectorAll('#editor-docs button').length > 0")
         .await;
-    page.click("#editor-docs button[data-doc='plan.md']").await;
-    page.wait_for_js("document.getElementById('editor-text').value.length > 0")
-        .await;
+    common::shared::open_doc(&mut page, "plan.md").await;
     page.type_into("#editor-text", "Owner text.\n").await;
     page.wait_for_js("!document.getElementById('editor-review').disabled")
         .await;

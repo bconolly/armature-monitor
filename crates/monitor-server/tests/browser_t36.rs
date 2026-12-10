@@ -210,9 +210,7 @@ async fn a_long_plan_line_never_widens_the_diff_or_the_page() {
     let rig = Rig::start();
     let mut page = ready(&browser, &rig).await;
     page.set_viewport(390, 900).await;
-    page.click("#editor-docs button[data-doc='plan.md']").await;
-    page.wait_for_js("document.getElementById('editor-text').value.length > 0")
-        .await;
+    common::shared::open_doc(&mut page, "plan.md").await;
     page.eval("(() => { document.getElementById('editor-text').focus(); return true; })()")
         .await;
     page.insert_text(&format!("{}\n", "y".repeat(400))).await;

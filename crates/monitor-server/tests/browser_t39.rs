@@ -32,9 +32,7 @@ async fn a_dropped_socket_marks_the_page_and_disables_writes_and_a_fresh_snapsho
     let mut page = ready(&browser, &rig).await;
 
     // A reviewed edit, so Save is enabled while the link is up.
-    page.click("#editor-docs button[data-doc='plan.md']").await;
-    page.wait_for_js("document.getElementById('editor-text').value.length > 0")
-        .await;
+    common::shared::open_doc(&mut page, "plan.md").await;
     page.type_into("#editor-text", "More.\n").await;
     page.wait_for_js("!document.getElementById('editor-review').disabled")
         .await;

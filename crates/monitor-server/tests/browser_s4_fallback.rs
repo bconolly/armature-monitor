@@ -69,9 +69,7 @@ async fn assert_banner_and_working_page(page: &mut Page, rig: &Rig) {
         .await;
     page.wait_for_js("document.querySelectorAll('#editor-docs button').length > 0")
         .await;
-    page.click("#editor-docs button[data-doc='plan.md']").await;
-    page.wait_for_js("document.getElementById('editor-text').value.length > 0")
-        .await;
+    common::shared::open_doc(page, "plan.md").await;
     page.type_into("#editor-text", "More.\n").await;
     page.wait_for_js("!document.getElementById('editor-review').disabled")
         .await;

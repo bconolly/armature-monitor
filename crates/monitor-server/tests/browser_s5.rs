@@ -197,9 +197,7 @@ async fn axe_finds_no_serious_or_critical_issue_in_monitor_dialog_and_editor_sta
     page.wait_for_js("!document.getElementById('gate-dialog').open")
         .await;
 
-    page.click("#editor-docs button[data-doc='plan.md']").await;
-    page.wait_for_js("document.getElementById('editor-text').value.length > 0")
-        .await;
+    common::shared::open_doc(&mut page, "plan.md").await;
     page.type_into("#editor-text", "More.\n").await;
     page.wait_for_js("!document.getElementById('editor-review').disabled")
         .await;
@@ -416,9 +414,7 @@ async fn a_400_character_line_in_the_editor_and_its_diff_never_widens_the_page_a
     let mut page = ready(&browser, &rig).await;
     page.set_viewport(390, 844).await;
     settle(&mut page).await;
-    page.click("#editor-docs button[data-doc='plan.md']").await;
-    page.wait_for_js("document.getElementById('editor-text').value.length > 0")
-        .await;
+    common::shared::open_doc(&mut page, "plan.md").await;
     page.type_into("#editor-text", &format!("{}\n", "w".repeat(400)))
         .await;
     page.wait_for_js("!document.getElementById('editor-review').disabled")
@@ -475,9 +471,7 @@ async fn assert_text_contrast(page: &mut Page, state: &str, at_least_judged: usi
 /// Opens plan.md in the editor, adds a line and reviews the diff, so every editor control and
 /// the diff colours are on screen.
 async fn open_editor_with_diff(page: &mut Page) {
-    page.click("#editor-docs button[data-doc='plan.md']").await;
-    page.wait_for_js("document.getElementById('editor-text').value.length > 0")
-        .await;
+    common::shared::open_doc(page, "plan.md").await;
     page.type_into("#editor-text", "More.\n").await;
     page.wait_for_js("!document.getElementById('editor-review').disabled")
         .await;
@@ -898,9 +892,7 @@ async fn a_dropped_socket_marks_the_page_disables_writes_and_restores_without_a_
         vec![common::shared::WATCH.into(), WATCH_FETCH.into()],
     )
     .await;
-    page.click("#editor-docs button[data-doc='plan.md']").await;
-    page.wait_for_js("document.getElementById('editor-text').value.length > 0")
-        .await;
+    common::shared::open_doc(&mut page, "plan.md").await;
     page.type_into("#editor-text", "More.\n").await;
     page.wait_for_js("!document.getElementById('editor-review').disabled")
         .await;
