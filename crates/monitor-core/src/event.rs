@@ -57,6 +57,18 @@ pub enum EditSource {
     Hook,
 }
 
+impl EditSource {
+    /// The words shown beside an edit that did not come from the transcript. A hook body is
+    /// posted by whoever holds the hook token, so the page says so rather than showing it as
+    /// verified transcript work. `None` for the transcript.
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Transcript => None,
+            Self::Hook => Some("hook edit"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
@@ -337,6 +349,12 @@ mod tests {
             status,
             last_tool: None,
         }
+    }
+
+    #[test]
+    fn only_a_hook_edit_carries_a_label() {
+        assert_eq!(EditSource::Transcript.label(), None);
+        assert_eq!(EditSource::Hook.label(), Some("hook edit"));
     }
 
     fn edit(id: &str) -> Edit {
@@ -922,9 +940,15 @@ mod tests {
             out
         }
 
+        // Holds for distinct edit ids within each source and no Tool events. A transcript id that
+        // repeats after it was evicted is re-added (de-dup only sees held edits, see `Snapshot`),
+        // so the kept set could then depend on how the hook stream interleaves; a seen-id ring
+        // would fix that but would also stop a legitimately re-read edit from reappearing and
+        // would make equal-looking snapshots unequal. Tool's `last_tool` is order dependent by
+        // nature, so the streams carry none.
         proptest! {
             #[test]
-            fn merging_transcript_and_hook_events_in_any_interleaving_gives_the_same_snapshot(
+            fn merging_streams_with_distinct_edit_ids_per_source_in_any_interleaving_gives_the_same_snapshot(
                 a in arb_stream(EditSource::Transcript),
                 b in arb_stream(EditSource::Hook),
                 pick1 in proptest::collection::vec(any::<bool>(), 1..32),

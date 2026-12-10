@@ -67,6 +67,12 @@ fn render_tab<D: Dom>(dom: &D, tab: &Tab) -> D::Node {
         dom.set_attr(&b, "tabindex", "-1");
     }
     dom.append(&b, with_text(dom, "span", &tab.path));
+    if let Some(label) = tab.source {
+        // Text, not colour alone: the button's own name then reads "<path> hook edit".
+        let mark = with_text(dom, "span", label);
+        dom.set_attr(&mark, "class", "src");
+        dom.append(&b, mark);
+    }
     if let Some(c) = &tab.chip {
         let chip = with_text(dom, "span", &format!("{}: writing", c.agent));
         dom.set_attr(&chip, "class", c.class);
@@ -222,6 +228,30 @@ mod tests {
             dom.attr_of(chip, "class").as_deref(),
             Some("chip p-developer")
         );
+    }
+
+    #[test]
+    fn a_hook_edit_tab_shows_the_words_hook_edit_and_a_transcript_tab_does_not() {
+        let mut s = Snapshot::default();
+        s.apply(&edit("1", "a.rs", None, "", "x"));
+        s.apply(&Event::Edit(Edit {
+            source: monitor_core::EditSource::Hook,
+            id: "h1".into(),
+            path: "b.rs".into(),
+            agent: None,
+            old: "".into(),
+            new: "y".into(),
+            ts_ms: 0,
+        }));
+        let dom = drawn(&s);
+        let [list, _] = dom.children_of(1)[..] else {
+            panic!("list and pane")
+        };
+        let tabs = dom.children_of(list);
+        assert_eq!(dom.children_of(tabs[0]).len(), 1, "no marker on a.rs");
+        let mark = dom.children_of(tabs[1])[1];
+        assert_eq!(dom.texts()[mark], "hook edit");
+        assert_eq!(dom.attr_of(mark, "class").as_deref(), Some("src"));
     }
 
     #[test]

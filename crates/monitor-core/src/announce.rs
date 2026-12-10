@@ -8,7 +8,7 @@
 //! are cut to [`NAME_CAP`] and [`PATH_CAP`] so one long value cannot flood it.
 
 use crate::redact::redact_line;
-use crate::{Activity, Snapshot, MAX_AGENTS};
+use crate::{Activity, Edit, Snapshot, MAX_AGENTS};
 
 /// Longest name spoken, in characters.
 pub const NAME_CAP: usize = 64;
@@ -33,11 +33,22 @@ pub struct Entry {
     pub state: State,
     /// The file a working agent is editing, as [`editing`] gives it.
     pub file: Option<String>,
+    /// [`crate::EditSource::label`] of that edit, spoken after the path.
+    pub source: Option<&'static str>,
 }
 
 /// The path of `agent`'s newest edit, when the agent is Working and that edit
 /// is inside the active window, so an old file is not spoken after a sleep.
 pub fn editing<'a>(snap: &'a Snapshot, agent: &str) -> Option<&'a str> {
+    editing_edit(snap, agent).map(|e| e.path.as_str())
+}
+
+/// The label of the edit [`editing`] reports, when it was not a transcript edit.
+pub fn editing_source(snap: &Snapshot, agent: &str) -> Option<&'static str> {
+    editing_edit(snap, agent)?.source.label()
+}
+
+fn editing_edit<'a>(snap: &'a Snapshot, agent: &str) -> Option<&'a Edit> {
     let working = snap
         .activity
         .iter()
@@ -47,7 +58,7 @@ pub fn editing<'a>(snap: &'a Snapshot, agent: &str) -> Option<&'a str> {
         .iter()
         .rfind(|e| e.agent.as_deref() == Some(agent))?;
     let fresh = snap.now_ms?.saturating_sub(edit.ts_ms) <= snap.active_window_ms;
-    (working && fresh).then_some(edit.path.as_str())
+    (working && fresh).then_some(edit)
 }
 
 /// What is remembered of an agent between updates.
@@ -96,7 +107,12 @@ fn spoken_path(path: &str) -> Option<String> {
 
 fn line(e: &Entry) -> String {
     let what = match (e.state, e.file.as_deref()) {
-        (State::Working, Some(path)) => return format!("{} started editing {path}", e.name),
+        (State::Working, Some(path)) => {
+            return match e.source {
+                Some(label) => format!("{} started editing {path} ({label})", e.name),
+                None => format!("{} started editing {path}", e.name),
+            }
+        }
         (State::Working, None) => "started working",
         (State::Reviewing, _) => "started reviewing",
         (State::Asleep, _) => "went to sleep",
@@ -117,6 +133,7 @@ fn normalise(now: &[Entry]) -> Vec<Entry> {
                 name,
                 state: e.state,
                 file: file.and_then(spoken_path),
+                source: e.source,
             });
         }
     }
@@ -172,6 +189,7 @@ mod tests {
             name: name.into(),
             state,
             file: None,
+            source: None,
         }
     }
 
@@ -325,6 +343,20 @@ mod tests {
     }
 
     #[test]
+    fn a_hook_edit_is_announced_as_one() {
+        let mut a = Announcer::default();
+        a.observe(&[e("dev", State::Working)]);
+        let hooked = Entry {
+            source: Some("hook edit"),
+            ..editing_file("dev", "src/a.rs")
+        };
+        assert_eq!(
+            a.observe(&[hooked]),
+            ["dev started editing src/a.rs (hook edit)"]
+        );
+    }
+
+    #[test]
     fn first_update_is_a_silent_baseline() {
         let mut a = Announcer::default();
         assert!(a.observe(&[e("dev", State::Working)]).is_empty());
@@ -390,8 +422,14 @@ mod tests {
 
     fn entries() -> impl Strategy<Value = Vec<Entry>> {
         prop::collection::vec(
-            (".{0,100}", state(), prop::option::of(".{0,100}"))
-                .prop_map(|(name, state, file)| Entry { name, state, file }),
+            (".{0,100}", state(), prop::option::of(".{0,100}")).prop_map(|(name, state, file)| {
+                Entry {
+                    name,
+                    state,
+                    file,
+                    source: None,
+                }
+            }),
             0..100,
         )
     }

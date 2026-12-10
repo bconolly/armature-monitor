@@ -7,6 +7,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 pub const DEV_ID: &str = "a0000000000000001";
+/// A made-up hook token, only ever sent to the rig's own loopback server.
+pub const HOOK_TOKEN: &str = "rigrigrigrigrigrigrigrigrigrigri0";
 pub const SECOND_ID: &str = "a0000000000000002";
 
 pub struct Rig {
@@ -108,6 +110,29 @@ impl Rig {
         let _ = self.child.wait();
     }
 
+    /// POSTs `body` to `/hook` with the rig's hook token and returns the status code.
+    pub fn post_hook(&self, body: &str) -> u16 {
+        use std::io::Read;
+        let host = self
+            .url
+            .split("//")
+            .nth(1)
+            .and_then(|r| r.split('/').next())
+            .expect("host in the launch url")
+            .to_string();
+        let mut s = std::net::TcpStream::connect(&host).unwrap();
+        write!(
+            s,
+            "POST /hook HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+             X-Monitor-Hook-Token: {HOOK_TOKEN}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap()
+    }
+
     /// The one-shot launch URL. The code works once, so a rig serves one page load.
     pub fn launch_url(&self) -> String {
         self.url.clone()
@@ -180,6 +205,7 @@ fn spawn_server(port: u16, window: u32, project: &Path, home: &Path) -> (Child, 
         .arg(project)
         .arg("--claude-home")
         .arg(home)
+        .env("ARMATURE_MONITOR_HOOK_TOKEN", HOOK_TOKEN)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()

@@ -30,6 +30,8 @@ pub struct Tab {
     pub path: String,
     pub active: bool,
     pub chip: Option<Chip>,
+    /// [`crate::EditSource::label`] of the newest edit of this file, so a hook edit is marked.
+    pub source: Option<&'static str>,
 }
 
 /// One gutter row. `sign` is `+`, `-` or a space, so added and removed lines
@@ -161,10 +163,15 @@ fn view_with(
                 path: e.path.clone(),
                 active: false,
                 chip: None,
+                source: None,
             });
         }
     }
     for t in &mut tabs {
+        t.source = edits
+            .iter()
+            .rfind(|e| e.path == t.path)
+            .and_then(|e| e.source.label());
         t.active = t.path == shown.path;
         t.chip = chip_for(snap, &t.path);
     }
@@ -249,6 +256,24 @@ mod tests {
 
     fn text(r: &Row) -> String {
         r.spans.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_tab_is_labelled_only_when_its_newest_edit_came_from_a_hook() {
+        let mut s = Snapshot::default();
+        s.apply(&edit(1, "a.rs", None, "", "x"));
+        s.apply(&edit(2, "b.rs", None, "", "x"));
+        s.apply(&Event::Edit(Edit {
+            source: crate::EditSource::Hook,
+            id: "h1".into(),
+            path: "b.rs".into(),
+            agent: None,
+            old: "".into(),
+            new: "y".into(),
+            ts_ms: 3,
+        }));
+        let labels: Vec<_> = build(&s).tabs.iter().map(|t| t.source).collect();
+        assert_eq!(labels, [None, Some("hook edit")]);
     }
 
     #[test]
