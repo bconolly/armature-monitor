@@ -36,18 +36,18 @@ All routes are served on `127.0.0.1:<port>` only. "Guard" means: `Host` is exact
 
 | Route | Guard | Purpose | Responses |
 |---|---|---|---|
-| `GET /?launch=<code>` | Host; single-use launch code (see D-4) | Serves `index.html` with the browser token embedded once; the code is burned | 200, 403 |
-| `GET /` | Host | Serves a bootstrap page with no token; the client reads its token from `sessionStorage` | 200 |
+| `GET /?launch=<code>` | Host; single-use launch code (see D-4) | Serves `index.html` with the browser token in the `monitor-token` meta tag, once; the code is burned, so a reload of that page has no token (open the new launch URL) | 200, 403 |
+| `GET /` | Host | Serves a bootstrap page with no token; the page carries no token, so the client finds none in its `monitor-token` meta tag and tells the owner to open the launch URL | 200 |
 | `GET /pkg/*`, `/style.css` | Host | Static client assets, embedded in the binary; no secrets in them | 200, 404 |
 | `GET /ws` | Guard; token in `Sec-WebSocket-Protocol` (`monitor.<token>`) so it never appears in a URL | First message `snapshot`, then deltas; client frames other than ping/close close the socket; at most 8 sockets | 101, 403 |
-| `POST /hook` | Host; hook token header `x-monitor-hook-token` (a separate token, see decisions); Origin absent or exact | Ingest one hook event; can only produce Session activity events | 204, 400, 403, 413 |
+| `POST /hook` | Host; hook token header `x-monitor-hook-token` (a separate token, see decisions); Origin absent or exact | Ingest one hook event; can only produce Session activity events and hook-sourced edits; POST only and `Content-Type: application/json` | 204, 400, 403, 405 (other method), 413, 415 (other content type) |
 | `GET /api/docs` | Guard | List editable docs that exist, with hash | 200, 404 when no `docs/plan/` |
 | `GET /api/docs/{name}` | Guard | `{content, hash}`, exact bytes, not redacted (D-2) | 200, 403 (name not allowed), 404, 413, 422 `{error: "not_utf8"}` when the file is not valid UTF-8 |
 | `PUT /api/docs/{name}` | Guard; `Content-Type: application/json`; body cap 256 KiB | `{content, base_hash}` compare-and-write | 200 `{hash}`, 409 `{current_hash}`, 403, 413 |
 | `POST /api/gate/dialog` | Guard; JSON | Read plan.md, compute the ticked plan, issue the nonce bound to both hashes, return the ticked bytes (exactly what will be written and hashed) | 200 `{nonce, plan_text, hash, short_hash, ticked_line}` where `hash` is the approved hash; 409 when the gate is Hidden or Approved; 422 `{reason: "approval_line_missing" or "approval_line_duplicated"}` |
 | `POST /api/gate/approve` | Guard; JSON; `Sec-Fetch-Site: same-origin` required (defence in depth only, forgeable) | `{nonce, hash}`; writes the ticked plan.md, then the marker | 200 `{date}`, 409 `{reason: "plan_changed" or "nonce_invalid"}`, 403 |
 
-WebSocket messages use adjacent tagging `{"kind": ..., "data": ...}` (as `Event` already does in commit 48af9b6). Kinds: `snapshot`, `agent`, `edit`, `tasks`, `plan`, `gate`, `activity`, `tick`, `lane` (the task lane built from `plan.md` and `progress.md`; a snapshot carries it as `lane`). A client ignores a kind it does not know. Every message carries a `seq`; on a broadcast lag the server sends a fresh `snapshot` instead of deltas. Content in `edit` is capped and redacted before serialisation.
+WebSocket messages use adjacent tagging `{"kind": ..., "data": ...}` (as `Event` already does in commit 48af9b6). Kinds: `snapshot`, `agent`, `edit`, `tasks`, `plan`, `gate`, `gate_state` (the gate state the server derives from `plan.md` and the marker on disk; the gate feed polls every 1 s through `gate_from_disk`), `activity`, `tool` (an agent used the named tool: an identifier only, kept as `AgentActivity.last_tool`), `tick`, `lane` (the task lane built from `plan.md` and `progress.md`; a snapshot carries it as `lane`). Every delta is an input to `Snapshot::apply`, including `activity` and `tick`. A client ignores a kind it does not know. Every message carries a `seq`; on a broadcast lag the server sends a fresh `snapshot` instead of deltas. Content in `edit` is capped and redacted before serialisation.
 
 ## Ports (traits)
 
@@ -132,6 +132,7 @@ Note on `--open`: the launch URL is passed to the OS opener as a command-line ar
 
 ## How to run it
 
+- Optional hook: run the monitor with `ARMATURE_MONITOR_HOOK_TOKEN` (32 or more characters from `A-Za-z0-9._~-`) and give Claude Code the same variable plus `ARMATURE_MONITOR_URL=http://127.0.0.1:<port>`; see `snippets/armature-monitor-hook.sh` and `README.md`.
 - Boot: `bash scripts/build.sh && ./target/release/armature-monitor --project <dir> --open` (flags: `--project`, `--session`, `--port`, `--open`, `--claude-home` for tests and replays, `--active-window` default 30 s).
 - One flow end to end (S1): `scripts/replay.sh` writes the fake-content fixture transcript (built in T5, with a planted fake secret generated at run time) into a temp Claude home at human speed; the server tails it; the browser page shows the Developer agent as working with its role line, then the edit to `src/parser.rs` appears without reload with the planted secret shown as `[REDACTED]`; after the active window the Developer shows asleep.
 - Where the proof lands: `docs/proof/s1-walking-skeleton.png` (headless Chrome screenshot of the real app), `docs/proof/s1-dom.txt` (dumped DOM, grepped for the planted secret) and the `cargo nextest run --workspace` summary including `monitor-server` test `e2e`. Later slices write `docs/proof/s<n>-*.png` in the same way.
@@ -240,7 +241,7 @@ Answered by the owner (card clicks, 02/12/2026), all eight:
 - D-1 (answered): accept and document the residual risk that a same-user process, including an agent with shell access, can drive the approve endpoint or write the marker itself. Recorded in "Plan gate approval" and in `security.md` as accepted by the owner.
 - D-2 (answered): plan documents are shown in the editor and approval dialog as exact bytes, with no fail-closed check and no redacted display. The owner chose this because plan docs are owner- or agent-authored local files in the owner's own repo, and the dialog must show the bytes being approved. The redactor applies to transcript-derived and hook-derived events only. The matching STRIDE row is accepted by the owner.
 - D-3 (answered, option b): Designer (beret and brush) and Reader (book) personas, and a generic crab for every other agent, including the main session. T30 widened; T45 added.
-- D-4 (answered): a single-use launch code in the printed URL, exchanged once for a token kept in `sessionStorage` (T10).
+- D-4 (answered): a single-use launch code in the printed URL, exchanged once for a token the served page keeps in its `monitor-token` meta tag, never in `sessionStorage` (T10; the code is burned, so a reload needs the new launch URL).
 - D-5 (answered): the approval dialog's initial focus is Cancel (T26).
 - D-6 (answered, tick then hash, overriding the architect's suggestion): the dialog shows plan.md with the approval line already ticked by the pure `tick_plan_approved`; the nonce binds that ticked hash; on confirm the server checks the source hash, writes the ticked plan.md atomically, then writes the marker with the hash of the written bytes. Crash ordering, refusals and properties are in "Data stores", "Lifecycles" and T46, T25, T28. AC-18's "current plan.md text" is read as the ticked text that will be written, with the ticked line named in the dialog.
 - D-7 (answered): stack at 840px and below, as in AC-34 (T36).
