@@ -20,7 +20,7 @@ the fake-stream test crates/monitor-server/tests/e2e.rs
 
 AC-10 (redaction, no secret in the DOM, planted fake secret): tests
   crates/monitor-server/tests/e2e.rs a_replayed_fixture_session_shows_its_agents_asleep_and_leaks_no_secret
-  (and the redactor unit tests in crates/monitor-server/src/redact.rs)
+  (and the redactor unit tests in crates/monitor-core/src/redact/)
 
 Hook source marker not observed in the real run (snippet was configured; the browser_t43 test covers the marker):
   crates/monitor-server/tests/browser_t43.rs
