@@ -500,7 +500,7 @@ async fn text_contrast_is_at_least_4_5_to_1_as_rendered_in_every_state() {
     let browser = chrome_or_skip!();
     let rig = Rig::start_with_plan_dir();
     let mut page = ready(&browser, &rig).await;
-    assert_text_contrast(&mut page, "monitor", 15).await;
+    assert_text_contrast(&mut page, "monitor", 16).await;
     open_dialog(&mut page).await;
     assert_text_contrast(&mut page, "dialog open", 15).await;
     page.click("#gate-cancel").await;
@@ -509,7 +509,7 @@ async fn text_contrast_is_at_least_4_5_to_1_as_rendered_in_every_state() {
     open_editor_with_diff(&mut page).await;
     assert_text_contrast(&mut page, "editor with diff", 15).await;
     drop_link(&mut page).await;
-    assert_text_contrast(&mut page, "reconnecting", 15).await;
+    assert_text_contrast(&mut page, "reconnecting", 16).await;
 
     let rig = Rig::start();
     rig.append_edit_by(common::rig::DEV_ID, "src/b.rs", "", "fn b() {}");
