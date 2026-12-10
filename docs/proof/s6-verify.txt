@@ -3,35 +3,46 @@ S6 VERIFY (T44): real-session proof, README, SBOM note.
 Real session: Claude Code was run non-interactively, once, as
   claude -p "<prompt>" --permission-mode acceptEdits --allowedTools "Agent,Task,Write,Edit,Read"
 in a scratch git repo outside this repo (neutral name s6repo, under the session scratchpad) holding a two-task
-plan.md and progress.md, while the monitor ran against it (armature-monitor --project <scratch repo> --port N
---active-window 600). The prompt asked the main agent to start one general-purpose subagent that creates and
-then edits src/lib.rs, and then to create and edit README.md itself. The hook snippet
-(snippets/armature-monitor-hook.sh) was configured for PreToolUse and PostToolUse through the scratch repo's
-.claude/settings.local.json, reading a throwaway token and URL from a 0600 env file made for this run. The
-token was generated per run, never printed, never committed, and the env file and monitor log were deleted
-afterwards. No token, launch URL, home path or user name is recorded here or in the image.
+plan.md and progress.md and three project-level subagent definitions in .claude/agents/ named developer,
+code-reviewer and architect (each with tools Write, Edit, Read and a one-line instruction), while the monitor
+ran against it (release build, armature-monitor --project <scratch repo> --port N --active-window 600). The
+prompt asked the main agent to start, in order, the developer subagent (create then edit src/lib.rs), the
+code-reviewer subagent (create then edit REVIEW.md) and the architect subagent (create then edit DESIGN.md).
+The hook snippet (snippets/armature-monitor-hook.sh) was configured for PreToolUse and PostToolUse through the
+scratch repo's .claude/settings.local.json, reading a throwaway token and URL from a 0600 env file made for this
+run. The token was generated per run, never printed, never committed, and the env file and monitor log were
+deleted afterwards. No token, launch URL, home path or user name is recorded here or in the image.
 
 Capture: a headless Chrome (Google Chrome, --headless=new, the same launch flags as
-crates/monitor-server/tests/common/browser.rs and no extra flags: --remote-debugging-port=0 --no-first-run
---disable-background-networking --disable-component-update --no-pings --no-default-browser-check
---window-size=1280,900, throwaway profile), driven over CDP by a throwaway script kept outside the repo. Per
-docs/dev/webgpu-proof.md no flag is needed on this Mac. The page was opened with the one-time launch URL and
-showed Connected before the session started. After the session the script waited for two roster rows and for
-the typing animations to stop, let two animation frames pass, then called Page.captureScreenshot.
+crates/monitor-server/tests/common/browser.rs: --remote-debugging-port=0 --no-first-run
+--disable-background-networking --disable-component-update --no-pings --no-default-browser-check, throwaway
+profile; --window-size=1440,1000 here instead of 1280,900, plus a 1440x1100 device-metrics override so the page
+header fits), driven over CDP by a throwaway script kept outside the repo. Per docs/dev/webgpu-proof.md no
+GPU flag is needed on this Mac. The page was opened with the one-time launch URL and showed Connected before the
+session started. After the session the script waited for the roster rows and for the typing animations to
+stop, let two animation frames pass, then called Page.captureScreenshot.
 
 WebGPU state: navigator.gpu present and requestAdapter() returned an adapter. No role=alert, a #stage canvas
 present, no console errors.
 
-Screenshot: docs/proof/s6-real-session.png. It shows two crabs in the scene (one for main, one for the
-general-purpose subagent), the roster main working and general-purpose working (both using Edit), lane S1 with
-T1 and T2 done, and the code panel with a diff of README.md on a tab marked "hook edit" (the second tab is
-src/lib.rs). The cwd of the scratch repo shows as /private/tmp/claude-501/... in the code panel path. The crabs
-are the default grey ones: neither agent name has a named persona, so no persona accessories are expected here;
-those are proved in docs/proof/s4-scene.png and sh-scene.png.
+Events observed (names arrived for real, nothing faked): the roster listed main, developer, architect and
+code-reviewer. The developer, architect and code-reviewer names came from the real Agent tool_use
+subagent_type in the transcript and from the hook's agent_type on the edits; the three edit tabs carry
+"developer: writing", "architect: writing" and the code-reviewer edit tab. (An earlier run of the same session
+with no project subagents showed main and general-purpose only, both generic grey.)
 
-AC-1 (one crab per agent): shown on the real run, two agents and two crabs. Distinct persona accessories are
-shown by docs/proof/s4-scene.png and docs/proof/sh-scene.png (fake sessions with named personas), since the
-real run's agents are main and general-purpose.
+Screenshot: docs/proof/s6-real-session.png (1440 wide). It shows the page header with "Connected.", the scene
+with four crabs, and the roster: main asleep (grey, no accessory, resting on the bench), developer working
+using Edit (orange, headset), architect working using Edit (teal, scroll and glasses), code-reviewer reviewing
+using Edit (green, magnifier). Lane S1 shows T1 and T2 done and the code panel shows a diff on a tab marked
+"hook edit". Limits seen in the image: the Recent edits panel is wider than the viewport, so its right edge
+(the agent chip) is clipped at 1440, and the panel's path header reads src/lib.rs while the diff body is the
+DESIGN.md edit text; the selected tab reported by the DOM was DESIGN.md. Those two are reported, not fixed here.
+
+AC-1 (one crab per agent, distinct persona accessory and colour): shown on the real run for the three
+persona-named agents (developer, code-reviewer, architect): three distinct accessories and colours, one crab each,
+plus the generic grey crab for main. The other two personas (security-reviewer, judge) and the designer and
+reader are not in this run; they are proved in docs/proof/s4-scene.png and sh-scene.png (fake sessions).
 
 AC-4 (no agent active without recent activity): the real run shows working and asleep. The test-based check is
 the fake-stream test crates/monitor-server/tests/e2e.rs
