@@ -130,7 +130,10 @@ impl Link {
         LinkView {
             label: self.conn.label(),
             banner: self.conn.banner().map(|b| {
-                format!("{b} Approve and Save are disabled until the connection returns.")
+                format!(
+                    "{b} If the monitor was restarted, open the new launch URL it printed. \
+                     Approve and Save are disabled until the connection returns."
+                )
             }),
             state: match self.conn {
                 Connection::Connecting { .. } => "connecting",
@@ -368,6 +371,18 @@ mod tests {
         let banner = v.banner.unwrap();
         assert!(banner.starts_with("Connection lost. Showing last known state from 00:00:08 UTC."));
         assert!(banner.ends_with("Approve and Save are disabled until the connection returns."));
+    }
+
+    #[test]
+    fn the_down_banner_tells_the_owner_to_open_the_new_launch_url() {
+        let mut l = Link::default();
+        l.on_close(0);
+        let b = l.view().banner.unwrap();
+        assert!(
+            b.contains("If the monitor was restarted, open the new launch URL it printed."),
+            "{b}"
+        );
+        assert!(b.ends_with("Approve and Save are disabled until the connection returns."));
     }
 
     #[test]
