@@ -160,6 +160,9 @@ fn a_proxy_variable_does_not_reroute_the_request() {
         .env("http_proxy", &proxy)
         .env("HTTP_PROXY", &proxy)
         .env("ALL_PROXY", &proxy)
+        .env("all_proxy", &proxy)
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

@@ -9,7 +9,7 @@ use std::process::Command;
 
 use common::browser::{Browser, Page, AXE_PATH};
 use common::rig::Rig;
-use common::shared::{drop_link, ready, ready_with};
+use common::shared::{drop_link, ready, ready_with, CONTRAST};
 use serde_json::{json, Value};
 
 macro_rules! chrome_or_skip {
@@ -446,41 +446,6 @@ async fn shot_full(page: &mut Page, name: &str) {
 }
 
 // ---- contrast, computed in Chrome (AC-27) -----------------------------------------------
-
-/// Every visible text node's colour against its composited background, as contrast ratios.
-/// Elements over an image or gradient are listed apart, not judged. Colours of any syntax are
-/// resolved through a canvas pixel.
-const CONTRAST: &str = r#"(() => {
-  const cv = document.createElement('canvas'); cv.width = cv.height = 1;
-  const cx = cv.getContext('2d', { willReadFrequently: true });
-  const rgba = c => { cx.clearRect(0, 0, 1, 1); cx.fillStyle = '#000'; cx.fillStyle = c;
-    cx.fillRect(0, 0, 1, 1); const d = cx.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255]; };
-  const lin = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
-  const lum = c => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
-  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
-  const over = (f, b) => [0, 1, 2].map(i => f[i] * f[3] + b[i] * (1 - f[3])).concat([1]);
-  const bgOf = e => { const chain = []; for (let n = e; n; n = n.parentElement) chain.push(n);
-    let bg = [255, 255, 255, 1], unknown = false;
-    for (const n of chain.reverse()) { const s = getComputedStyle(n);
-      if (s.backgroundImage !== 'none') unknown = true;
-      const c = rgba(s.backgroundColor); if (c[3] > 0) bg = over(c, bg); }
-    return [bg, unknown]; };
-  const out = [], skipped = [];
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  for (let t; (t = walker.nextNode());) {
-    if (!t.textContent.trim()) continue;
-    const e = t.parentElement, s = getComputedStyle(e);
-    if (e.closest('canvas, [aria-hidden=true], .visually-hidden, script, style') || e.getClientRects().length === 0
-        || s.visibility === 'hidden' || e.closest('dialog:not([open])')) continue;
-    // WCAG 1.4.3 exempts text in an inactive (disabled) control.
-    if (e.closest('button:disabled, textarea:disabled')) { skipped.push('disabled: ' + (e.id || e.tagName)); continue; }
-    const [bg, unknown] = bgOf(e); const fg = over(rgba(s.color), bg);
-    const label = (e.id || e.className || e.tagName) + ': ' + t.textContent.trim().slice(0, 24);
-    if (unknown) { skipped.push(label); continue; }
-    out.push([label, Math.round(ratio(fg, bg) * 100) / 100]);
-  }
-  return { out, skipped };
-})()"#;
 
 /// Judges every visible text node (WCAG 1.4.3: 4.5:1) and fails on any under it.
 async fn assert_text_contrast(page: &mut Page, state: &str, at_least_judged: usize) {
