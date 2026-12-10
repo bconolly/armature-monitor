@@ -1,0 +1,59 @@
+# Armature Monitor
+
+A localhost web page that shows a live Claude Code session running under the Armature harness: its agents, task progress and code edits. It is a single-user tool for the owner. It reads the session transcript and the plan files in your project and serves a page on `127.0.0.1` only.
+
+## Stance
+
+- Localhost only. The server binds `127.0.0.1`, checks `Host` and `Origin` on every route and sends no CORS headers.
+- No external posting. The server makes no outbound requests and the tests use fakes; nothing is sent to any account or service.
+- Transcript and hook content is redacted before it reaches the page. Plan documents are shown as exact bytes, by owner decision.
+- Not deployed anywhere. See `docs/plan/security.md` for the threat table.
+
+## Build
+
+Needs the Rust toolchain in `rust-toolchain.toml` (1.97.0, with the `wasm32-unknown-unknown` target). The browser client is committed in `web/dist` and embedded in the binary, so a plain build needs no wasm tools:
+
+    cargo build --release
+
+Only after changing `crates/monitor-client` or `crates/monitor-core` rebuild the client (needs `wasm-bindgen` CLI 0.2.129) and commit `web/dist` and `web/dist.sha256`:
+
+    bash scripts/build.sh
+
+## Run
+
+    ./target/release/armature-monitor --project <your project dir> [--port N] [--open] [--claude-home DIR] [--active-window SECONDS]
+
+It prints one launch URL, `http://127.0.0.1:<port>/?launch=<code>`. Open that URL in your browser (or pass `--open`). The code works once: the page keeps the browser token in memory and the code is then burned. The URL is a credential for as long as it is unused, so do not paste it elsewhere.
+
+WebGPU is needed for the crab scene; without it the page says so and everything else still works.
+
+## Optional hook
+
+The monitor reads the transcript on its own. The hook adds edits a moment sooner and marks them as hook edits. It is off unless you set it up; nothing is installed for you.
+
+1. Make a random token of 32 or more characters from `A-Za-z0-9._~-`, for example `openssl rand -hex 24`.
+2. Put `export ARMATURE_MONITOR_HOOK_TOKEN=<token>` and `export ARMATURE_MONITOR_URL=http://127.0.0.1:<port>` in an env file that git ignores (for example `.armature-monitor.env`), and never commit it. Typing the token as a command prefix would store it in your shell history.
+3. In one terminal run `source .armature-monitor.env` and start the monitor. In another run the same `source` and start Claude Code, so both see the same variables.
+4. Add `snippets/armature-monitor-hook.sh` as a command hook for `PreToolUse` and `PostToolUse` in your own settings (for example `.claude/settings.local.json`; never commit the token).
+
+The script posts only to the loopback URL above, never prints the token and always exits 0, so a stopped monitor cannot block a tool use. The hook token can only post to `/hook`; every other route refuses it.
+
+## Tests
+
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo nextest run --workspace
+    bash scripts/dist-hash.sh check
+
+The browser tests start headless Chrome (set `CHROME` to its path, or install it in a usual place); without it they skip. `scripts/replay.sh` replays a fake session for a live look.
+
+## SBOM
+
+CI writes one CycloneDX file per crate (`cargo cyclonedx --format json --override-filename sbom.cdx`) and uploads them as an artifact; the same command run locally writes `sbom.cdx.json` in each crate directory. The SBOM covers Cargo packages only. It excludes the vendored `axe-core` test file under `crates/monitor-server/tests/vendor/`, which is never served or shipped; it is tracked in `docs/plan/dependencies.md` and by a recorded hash.
+
+## Known limits
+
+- After you restart the monitor the old tab cannot reconnect: the launch code was single use and the token lived only in that page. Open the new launch URL it prints. The page says so while it is reconnecting.
+- A reload of the page needs a new launch URL for the same reason.
+- A process running as your own user is not defended against (accepted risk, `docs/plan/security.md`).
+- Approving a plan from the page needs a live connection; Approve and Save are off while it is down.

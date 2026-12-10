@@ -1,7 +1,7 @@
 //! The agent roster: one row per agent with its state as real text.
 
 use crate::Dom;
-use monitor_core::announce::{editing, Announcer, Entry, State};
+use monitor_core::announce::{editing, editing_source, Announcer, Entry, State};
 use monitor_core::persona::persona_for;
 use monitor_core::{Activity, AgentStatus, Snapshot};
 
@@ -18,6 +18,8 @@ pub struct Row {
     pub detail: Option<String>,
     /// The file being edited, for the announcement; the list does not show it.
     pub file: Option<String>,
+    /// Words for an edit that came from a hook rather than the transcript.
+    pub source: Option<&'static str>,
 }
 
 fn state_text(status: Option<AgentStatus>, activity: Activity) -> &'static str {
@@ -51,6 +53,7 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
             state,
             detail,
             file: editing(snap, &a.name).map(Into::into),
+            source: editing_source(snap, &a.name),
         }
     });
     let seen = snap
@@ -63,6 +66,7 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
             detail: (x.state != Activity::Asleep)
                 .then(|| role_line(&x.name, x.last_tool.as_deref())),
             file: editing(snap, &x.name).map(Into::into),
+            source: editing_source(snap, &x.name),
         });
     known.chain(seen).collect()
 }
@@ -86,6 +90,7 @@ pub fn announce<D: Dom>(dom: &D, region: &D::Node, announcer: &mut Announcer, ro
             name: r.name.clone(),
             state: announce_state(r.state),
             file: r.file.clone(),
+            source: r.source,
         })
         .collect();
     let lines = announcer.observe(&entries);
@@ -248,7 +253,39 @@ mod tests {
             state,
             detail: None,
             file: None,
+            source: None,
         }
+    }
+
+    #[test]
+    fn a_hook_edit_is_announced_as_a_hook_edit() {
+        use monitor_core::{Edit, EditSource};
+        let mut s = Snapshot::default();
+        s.apply(&Event::Tick { now_ms: 1_000 });
+        s.apply(&Event::Activity {
+            agent: "dev".into(),
+            ts_ms: 1_000,
+        });
+        let dom = FakeDom::with_containers();
+        let region = dom.by_id(LIVE_ID).unwrap();
+        let mut a = Announcer::default();
+        announce(&dom, &region, &mut a, &rows(&s));
+        s.apply(&Event::Edit(Edit {
+            source: EditSource::Hook,
+            id: "h1".into(),
+            path: "src/a.rs".into(),
+            agent: Some("dev".into()),
+            old: Default::default(),
+            new: Default::default(),
+            ts_ms: 1_000,
+        }));
+        announce(&dom, &region, &mut a, &rows(&s));
+        let said: Vec<_> = dom
+            .children_of(region)
+            .iter()
+            .map(|c| dom.texts()[*c].clone())
+            .collect();
+        assert_eq!(said, ["dev started editing src/a.rs (hook edit)"]);
     }
 
     #[test]
@@ -269,7 +306,7 @@ mod tests {
         announce(&dom, &region, &mut a, &rows(&s));
         for (id, name) in [("1", "dev"), ("2", "known")] {
             s.apply(&Event::Edit(Edit {
-                source: Default::default(),
+                source: monitor_core::EditSource::Transcript,
                 id: id.into(),
                 path: "/work/src/<b>.rs".into(),
                 agent: Some(name.into()),
@@ -325,6 +362,7 @@ mod tests {
             state: "working",
             detail: Some("using Edit".into()),
             file: None,
+            source: None,
         }];
         render(&dom, &list, &rs);
         render(&dom, &list, &rs);

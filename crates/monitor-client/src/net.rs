@@ -1,6 +1,7 @@
 //! The socket protocol, without the socket: offered subprotocols and the
 //! frame handling that turns server messages into a `Snapshot`.
 
+use monitor_core::connection::{Connection, Effect};
 use monitor_core::{Event, Snapshot};
 use serde_json::Value;
 
@@ -42,11 +43,23 @@ pub enum FrameError {
 pub struct Session {
     seq: Option<u64>,
     snapshot: Option<Snapshot>,
+    snapshots: u64,
 }
 
 impl Session {
     pub fn snapshot(&self) -> Option<&Snapshot> {
         self.snapshot.as_ref()
+    }
+
+    /// How many snapshots have been taken in, so a caller can tell one just arrived.
+    pub fn snapshots(&self) -> u64 {
+        self.snapshots
+    }
+
+    /// The socket dropped. The last state stays for the page to show as last known, but no delta
+    /// counts until the next connection's snapshot, whatever its `seq`.
+    pub fn reset_for_reconnect(&mut self) {
+        self.seq = None;
     }
 
     /// Apply one text frame. `Ok(true)` when the view changed.
@@ -66,6 +79,7 @@ impl Session {
             let snap: Snapshot = serde_json::from_value(data).map_err(|_| FrameError::Malformed)?;
             self.snapshot = Some(snap);
             self.seq = Some(seq);
+            self.snapshots += 1;
             return Ok(true);
         }
         if let Some(k) = v.get("kind").and_then(Value::as_str) {
@@ -82,6 +96,72 @@ impl Session {
             }
             _ => Ok(false),
         }
+    }
+}
+
+/// The session and the connection state together. The page calls these from its socket
+/// callbacks; nothing here sends anything.
+#[derive(Default)]
+pub struct Link {
+    pub session: Session,
+    conn: Connection,
+    last_data_ms: Option<u64>,
+}
+
+/// What the page shows for the link's state.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LinkView {
+    /// Header text.
+    pub label: String,
+    /// Banner text while down, else none.
+    pub banner: Option<String>,
+    /// Value of `data-connection` on the root, which the stylesheet reads.
+    pub state: &'static str,
+    /// Whether Approve and Save may be used.
+    pub writes: bool,
+}
+
+impl Link {
+    pub fn connection(&self) -> Connection {
+        self.conn
+    }
+
+    pub fn view(&self) -> LinkView {
+        LinkView {
+            label: self.conn.label(),
+            banner: self.conn.banner().map(|b| {
+                format!(
+                    "{b} If the monitor was restarted, open the new launch URL it printed. \
+                     Approve and Save are disabled until the connection returns."
+                )
+            }),
+            state: match self.conn {
+                Connection::Connecting { .. } => "connecting",
+                Connection::Live => "live",
+                Connection::Reconnecting { .. } => "reconnecting",
+            },
+            writes: self.conn.writes_enabled(),
+        }
+    }
+
+    /// One text frame at wall-clock `now_ms`. A readable frame counts as data; a snapshot
+    /// makes the link live.
+    pub fn on_message(&mut self, text: &str, now_ms: u64) -> Result<bool, FrameError> {
+        let before = self.session.snapshots();
+        let changed = self.session.apply_text(text)?;
+        self.last_data_ms = Some(now_ms);
+        if self.session.snapshots() != before {
+            self.conn = self.conn.snapshot_received().0;
+        }
+        Ok(changed)
+    }
+
+    /// The socket closed or never opened. Says when to try again.
+    pub fn on_close(&mut self, jitter_permille: u32) -> Effect {
+        self.session.reset_for_reconnect();
+        let (conn, effect) = self.conn.closed(self.last_data_ms, jitter_permille);
+        self.conn = conn;
+        effect
     }
 }
 
@@ -219,7 +299,7 @@ mod tests {
             r#"{"seq":4,"kind":"gate","data":{"approved":true}}"#,
             r#"{"seq":5,"kind":"activity","data":{"agent":"dev","ts_ms":9}}"#,
             r#"{"seq":6,"kind":"tick","data":{"now_ms":10}}"#,
-            r#"{"seq":7,"kind":"edit","data":{"id":"e","path":"a","agent":null,"old":"","new":"x","ts_ms":1}}"#,
+            r#"{"seq":7,"kind":"edit","data":{"source":"Transcript","id":"e","path":"a","agent":null,"old":"","new":"x","ts_ms":1}}"#,
             r#"{"seq":8,"kind":"tool","data":{"agent":"dev","name":"Edit"}}"#,
         ];
         for f in frames {
@@ -228,5 +308,99 @@ mod tests {
         let snap = s.snapshot().unwrap();
         assert!(snap.plan_present && snap.gate_approved);
         assert_eq!(snap.recent_edits.len(), 1);
+    }
+
+    #[test]
+    fn the_link_is_live_only_after_a_snapshot_and_drops_to_reconnecting_on_close() {
+        let mut l = Link::default();
+        assert!(!l.connection().writes_enabled());
+        l.on_message(&snap(4), 7_000).unwrap();
+        assert!(l.connection().writes_enabled());
+        l.on_message(&agent(5, "dev"), 8_000).unwrap();
+        assert_eq!(l.on_close(0), Effect::RetryIn { delay_ms: 500 });
+        assert!(!l.connection().writes_enabled());
+        assert_eq!(
+            l.connection().banner().unwrap(),
+            "Connection lost. Showing last known state from 00:00:08 UTC."
+        );
+        // Last known state stays on screen.
+        assert_eq!(l.session.snapshot().unwrap().agents[0].name, "dev");
+    }
+
+    #[test]
+    fn a_delta_on_the_new_socket_before_its_snapshot_neither_applies_nor_re_enables_writes() {
+        let mut l = Link::default();
+        l.on_message(&snap(4), 1).unwrap();
+        l.on_close(0);
+        assert_eq!(l.on_message(&agent(99, "x"), 2), Ok(false));
+        assert!(l.session.snapshot().unwrap().agents.is_empty());
+        assert!(!l.connection().writes_enabled());
+        l.on_message(&snap(1), 3).unwrap();
+        assert!(l.connection().writes_enabled());
+        assert!(l.connection().banner().is_none());
+    }
+
+    #[test]
+    fn an_unreadable_frame_is_not_data() {
+        let mut l = Link::default();
+        l.on_message(&snap(1), 5_000).unwrap();
+        assert!(l.on_message("junk", 9_000).is_err());
+        l.on_close(0);
+        assert!(l.connection().banner().unwrap().contains("00:00:05"));
+    }
+
+    #[test]
+    fn the_view_tracks_the_connection_for_the_header_banner_and_stylesheet() {
+        let mut l = Link::default();
+        let v = l.view();
+        assert_eq!(
+            (v.label.as_str(), v.state, v.writes, v.banner.is_none()),
+            ("Connecting...", "connecting", false, true)
+        );
+        l.on_message(&snap(1), 8_000).unwrap();
+        let v = l.view();
+        assert_eq!(
+            (v.label.as_str(), v.state, v.writes, v.banner.is_none()),
+            ("Connected.", "live", true, true)
+        );
+        l.on_close(0);
+        l.on_close(0);
+        let v = l.view();
+        assert_eq!(v.label, "Reconnecting (attempt 2)");
+        assert_eq!((v.state, v.writes), ("reconnecting", false));
+        let banner = v.banner.unwrap();
+        assert!(banner.starts_with("Connection lost. Showing last known state from 00:00:08 UTC."));
+        assert!(banner.ends_with("Approve and Save are disabled until the connection returns."));
+    }
+
+    #[test]
+    fn the_down_banner_tells_the_owner_to_open_the_new_launch_url() {
+        let mut l = Link::default();
+        l.on_close(0);
+        let b = l.view().banner.unwrap();
+        assert!(
+            b.contains("If the monitor was restarted, open the new launch URL it printed."),
+            "{b}"
+        );
+        assert!(b.ends_with("Approve and Save are disabled until the connection returns."));
+    }
+
+    #[test]
+    fn a_link_that_never_got_data_says_so_in_the_banner() {
+        let mut l = Link::default();
+        l.on_close(0);
+        let b = l.view().banner.unwrap();
+        assert!(
+            b.starts_with("Connection lost. No data received yet."),
+            "{b}"
+        );
+    }
+
+    #[test]
+    fn repeated_failures_back_off_to_the_cap() {
+        let mut l = Link::default();
+        let delays: Vec<_> = (0..7).map(|_| l.on_close(0)).collect();
+        assert_eq!(delays[6], Effect::RetryIn { delay_ms: 10_000 });
+        assert_eq!(delays[0], Effect::RetryIn { delay_ms: 500 });
     }
 }

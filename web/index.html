@@ -6,25 +6,36 @@
 <meta name="monitor-token" content="__MONITOR_TOKEN__">
 <title>Armature Monitor</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="stylesheet" href="/tokens.css">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<main>
+<a class="skip-link" href="#code-h">Skip to recent edits</a>
+<main id="main">
+<header id="top">
 <h1>Armature Monitor</h1>
 <p id="status" role="status">Starting...</p>
+<p id="banner" role="status"></p>
 <div id="announcer" class="visually-hidden" aria-live="polite" aria-atomic="false"></div>
-<div id="gate"></div>
-<dialog id="gate-dialog" aria-labelledby="gate-dialog-h">
-<h2 id="gate-dialog-h">Approve plan</h2>
-<p id="gate-info"></p>
-<p id="gate-note" role="alert"></p>
-<pre id="gate-plan" tabindex="0"></pre>
-<p class="gate-actions">
-<button type="button" id="gate-cancel" autofocus>Cancel</button>
-<button type="button" id="gate-approve">Approve plan</button>
-</p>
-</dialog>
-<section id="editor" aria-labelledby="editor-h">
+<div id="gate" tabindex="-1"></div>
+</header>
+<section class="panel-scene" aria-labelledby="stage-h">
+<h2 id="stage-h">Scene</h2>
+<div id="stage"></div>
+</section>
+<section class="panel-roster" aria-labelledby="roster-h">
+<h2 id="roster-h">Agents</h2>
+<ul id="roster"></ul>
+</section>
+<section class="panel-code" aria-labelledby="code-h">
+<h2 id="code-h" tabindex="-1">Recent edits</h2>
+<div id="code"></div>
+</section>
+<section class="panel-lane" aria-labelledby="lane-h">
+<h2 id="lane-h">Tasks</h2>
+<div id="lane"></div>
+</section>
+<section id="editor" class="panel-editor" aria-labelledby="editor-h">
 <h2 id="editor-h">Plan documents</h2>
 <ul id="editor-docs"></ul>
 <p><label id="editor-label" for="editor-text">Edit document</label></p>
@@ -35,24 +46,18 @@
 <button type="button" id="editor-reload" disabled>Reload from disk</button>
 </p>
 <p id="editor-note" role="alert"></p>
-<pre id="editor-diff" aria-label="Changes against the file on disk"></pre>
+<pre id="editor-diff" role="group" aria-label="Changes against the file on disk"></pre>
 </section>
-<section aria-labelledby="stage-h">
-<h2 id="stage-h">Scene</h2>
-<div id="stage"></div>
-</section>
-<section aria-labelledby="roster-h">
-<h2 id="roster-h">Agents</h2>
-<ul id="roster"></ul>
-</section>
-<section aria-labelledby="lane-h">
-<h2 id="lane-h">Tasks</h2>
-<div id="lane"></div>
-</section>
-<section aria-labelledby="code-h">
-<h2 id="code-h">Recent edits</h2>
-<div id="code"></div>
-</section>
+<dialog id="gate-dialog" aria-labelledby="gate-dialog-h">
+<h2 id="gate-dialog-h">Approve plan</h2>
+<p id="gate-info"></p>
+<p id="gate-note" role="alert"></p>
+<pre id="gate-plan" tabindex="0"></pre>
+<p class="gate-actions">
+<button type="button" id="gate-cancel" autofocus>Cancel</button>
+<button type="button" id="gate-approve">Approve plan</button>
+</p>
+</dialog>
 </main>
 <script type="module" src="/boot.js"></script>
 </body>

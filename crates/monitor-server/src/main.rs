@@ -27,7 +27,9 @@ async fn main() -> ExitCode {
     // Hints go to stderr; the launch URL is the only line written to stdout.
     let diag: http::static_files::Diag = Arc::new(Mutex::new(std::io::stderr()));
     let opener = adapters::opener::SystemOpener;
-    match app::boot::start(&cli, &opener, &mut std::io::stdout(), diag).await {
+    // Optional: without it `/hook` refuses every request. Never printed or logged.
+    let hook_token = std::env::var("ARMATURE_MONITOR_HOOK_TOKEN").ok();
+    match app::boot::start(&cli, hook_token, &opener, &mut std::io::stdout(), diag).await {
         Ok(_) => {
             // The server and the follower run as tasks until the process is stopped.
             std::future::pending::<()>().await;

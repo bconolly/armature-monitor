@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7e183b3fc3ef9cf58162b95d35c4c28a308645e4c6b2ee55723ed40c66b338fd # shrinks to steps = [State(ReviewAndApprove), GateClick { trusted: true }, Loaded(1, Ok(Opened { nonce: "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn", plan_text: "# Plan\n- [x] Plan approved\n", hash: "0123456789abcdef0123456789abcdef01234567", short_hash: "01234567", ticked_line: 2 })), Writes(false), ApproveClick { trusted: true }]

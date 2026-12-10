@@ -6,9 +6,9 @@
 use std::fmt;
 use std::sync::Arc;
 
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{Method, StatusCode};
 use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 
 use crate::app::docs::Reply;
 use crate::app::gate::{GateService, MAX_BODY_BYTES};
-use crate::http::docs::{is_json, passes, same_origin_fetch, send};
+use crate::http::docs::{json_body, passes, same_origin_fetch, send};
 use crate::http::guard::{Guard, OriginRule};
 
 struct GateRoutes {
@@ -52,18 +52,6 @@ async fn guarded(State(st): State<Arc<GateRoutes>>, req: Request<Body>, next: Ne
     next.run(req).await
 }
 
-/// The JSON body, read to the cap; a refusal otherwise.
-async fn json_body(headers: &HeaderMap, body: Body) -> Result<Bytes, Response> {
-    if !is_json(headers) {
-        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
-    }
-    // One byte over the cap is read so "too big" can be told apart from a read error.
-    match axum::body::to_bytes(body, MAX_BODY_BYTES + 1).await {
-        Ok(b) if b.len() <= MAX_BODY_BYTES => Ok(b),
-        _ => Err(StatusCode::PAYLOAD_TOO_LARGE.into_response()),
-    }
-}
-
 /// The service blocks on disk IO and holds the gate mutex, so it runs off the async threads.
 async fn run(job: impl FnOnce() -> Reply + Send + 'static) -> Response {
     match tokio::task::spawn_blocking(job).await {
@@ -81,7 +69,7 @@ fn bad_body() -> Response {
 
 async fn dialog(State(st): State<Arc<GateRoutes>>, req: Request<Body>) -> Response {
     let (parts, body) = req.into_parts();
-    let bytes = match json_body(&parts.headers, body).await {
+    let bytes = match json_body(&parts.headers, body, MAX_BODY_BYTES).await {
         Ok(b) => b,
         Err(refusal) => return refusal,
     };
@@ -99,7 +87,7 @@ async fn dialog(State(st): State<Arc<GateRoutes>>, req: Request<Body>) -> Respon
 
 async fn approve(State(st): State<Arc<GateRoutes>>, req: Request<Body>) -> Response {
     let (parts, body) = req.into_parts();
-    let bytes = match json_body(&parts.headers, body).await {
+    let bytes = match json_body(&parts.headers, body, MAX_BODY_BYTES).await {
         Ok(b) => b,
         Err(refusal) => return refusal,
     };

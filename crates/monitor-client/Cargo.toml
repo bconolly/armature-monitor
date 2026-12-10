@@ -28,7 +28,7 @@ wasm-bindgen-futures = "=0.4.79"
 wgpu = { version = "=30.0.2", default-features = false, features = ["webgpu", "wgsl"] }
 web-sys = { version = "=0.3.106", features = [
     "CloseEvent", "Document", "Element", "Event", "EventTarget", "HtmlButtonElement", "HtmlCanvasElement", "Navigator",
-    "HtmlDialogElement", "HtmlElement", "HtmlTextAreaElement", "Location", "MediaQueryList", "MessageEvent",
+    "HtmlCollection", "HtmlDialogElement", "HtmlElement", "KeyboardEvent", "HtmlTextAreaElement", "Location", "MediaQueryList", "MessageEvent",
     "Performance", "Window", "WebSocket",
     "XmlHttpRequest",
 ] }

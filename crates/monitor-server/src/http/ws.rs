@@ -332,7 +332,7 @@ mod tests {
 
     fn edit(id: &str) -> Event {
         Event::Edit(Edit {
-            source: Default::default(),
+            source: monitor_core::EditSource::Transcript,
             id: id.into(),
             path: "/p/a.rs".into(),
             agent: None,

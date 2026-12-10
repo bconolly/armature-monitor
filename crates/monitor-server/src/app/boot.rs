@@ -100,8 +100,12 @@ fn plan_store(project: PathBuf, audit: Arc<dyn AuditLog>, diag: Diag) -> Arc<dyn
 }
 
 /// Binds the loopback port, starts every task and prints the launch URL.
+///
+/// `hook_token` is the token `/hook` accepts, taken from the environment by `main`. It is kept out
+/// of `Cli` so no `Debug` of the arguments can print it. A token that is too short is not used.
 pub async fn start(
     cli: &Cli,
+    hook_token: Option<String>,
     opener: &dyn BrowserOpener,
     out: &mut dyn Write,
     diag: Diag,
@@ -154,6 +158,11 @@ pub async fn start(
     let url = launch
         .launch_url(addr.port())
         .ok_or_else(|| "launch code unavailable".to_string())?;
+    let hook_token = hook_token.filter(|t| t.len() >= crate::http::hook::MIN_TOKEN_BYTES);
+    let hook = crate::http::HookConfig {
+        token: hook_token,
+        clock: Arc::new(SystemClock),
+    };
     let app = crate::http::app(
         launch,
         addr.port(),
@@ -161,6 +170,7 @@ pub async fn start(
         diag.clone(),
         Some(plan),
         Some(gate),
+        hook,
     );
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -236,7 +246,7 @@ mod tests {
         let buf: Buf = Arc::default();
         let diag: Diag = buf.clone();
         let mut out = Vec::new();
-        let addr = start(&rig.cli, opener, &mut out, diag).await.unwrap();
+        let addr = start(&rig.cli, None, opener, &mut out, diag).await.unwrap();
         (addr, String::from_utf8(out).unwrap(), buf)
     }
 
@@ -576,7 +586,7 @@ mod tests {
         let mut rig = rig(false);
         rig.cli.project = rig.cli.project.join("nope");
         let diag: Diag = Arc::new(Mutex::new(Vec::new()));
-        let r = start(&rig.cli, &Recorder::default(), &mut Vec::new(), diag).await;
+        let r = start(&rig.cli, None, &Recorder::default(), &mut Vec::new(), diag).await;
         assert!(r.is_err());
     }
 }

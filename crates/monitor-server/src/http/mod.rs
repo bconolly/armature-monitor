@@ -2,6 +2,7 @@ pub mod docs;
 pub mod gate;
 pub mod guard;
 pub mod headers;
+pub mod hook;
 pub mod static_files;
 pub mod ws;
 
@@ -20,12 +21,18 @@ use crate::app::state::StateHandle;
 use crate::http::guard::Guard;
 use crate::http::headers::SECURITY_HEADERS;
 use crate::http::static_files::Diag;
-use crate::ports::PlanStore;
+use crate::ports::{Clock, PlanStore};
 
 /// Listens on 127.0.0.1 only; port 0 picks a free one. Never a wildcard address,
 /// so other machines cannot reach the server.
 pub async fn bind_loopback(port: u16) -> io::Result<TcpListener> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await
+}
+
+/// What `/hook` needs: its own token, if one was given, and a clock for the time the body lacks.
+pub struct HookConfig {
+    pub token: Option<String>,
+    pub clock: Arc<dyn Clock>,
 }
 
 /// Every route: the page, its assets and the socket, with the security
@@ -37,9 +44,13 @@ pub fn app(
     diag: Diag,
     plan: Option<Arc<dyn PlanStore>>,
     gate: Option<Arc<GateService>>,
+    hook: HookConfig,
 ) -> Router {
     let guard = || launch_guard(port, &launch);
-    ws::router(guard(), state)
+    // A token the guard refuses (empty) leaves the route shut.
+    let hook_guard = hook.token.and_then(|t| Guard::new(port, &t).ok());
+    hook::router(hook_guard, state.clone(), hook.clock)
+        .merge(ws::router(guard(), state))
         .merge(docs::router(guard(), plan))
         .merge(gate::router(guard(), gate))
         .merge(static_files::router(launch, port, diag))
@@ -149,11 +160,16 @@ mod tests {
         let addr = l.local_addr().unwrap();
         let diag: Diag = Arc::new(std::sync::Mutex::new(Vec::new()));
         let state = crate::app::state::spawn_state(30_000);
-        serve(l, app(launch, addr.port(), state, diag, None, None));
+        let hook = HookConfig {
+            token: None,
+            clock: Arc::new(crate::adapters::clock::SystemClock),
+        };
+        serve(l, app(launch, addr.port(), state, diag, None, None, hook));
         let host = format!("127.0.0.1:{}", addr.port());
         for (path, status) in [
             ("/", 200),
             ("/style.css", 200),
+            ("/tokens.css", 200),
             ("/nope", 404),
             ("/ws", 403),
         ] {
@@ -167,5 +183,59 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn hook_token_rejected_on_api() {
+        use crate::adapters::entropy::OsEntropy;
+        use crate::http::testing::{request, serve};
+        const HOOK: &str = "hookhookhookhookhookhookhookhook";
+        let launch = Arc::new(Launch::new(&mut OsEntropy).unwrap());
+        let browser = launch.token().to_string();
+        let l = bind_loopback(0).await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let diag: Diag = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let state = crate::app::state::spawn_state(30_000);
+        let hook = HookConfig {
+            token: Some(HOOK.into()),
+            clock: Arc::new(crate::adapters::clock::SystemClock),
+        };
+        serve(l, app(launch, addr.port(), state, diag, None, None, hook));
+        let host = format!("127.0.0.1:{}", addr.port());
+        let json = ("content-type", "application/json");
+        // The hook token opens nothing but /hook.
+        for (method, path) in [
+            ("GET", "/ws"),
+            ("GET", "/api/docs/plan.md"),
+            ("POST", "/api/gate/dialog"),
+            ("POST", "/api/gate/approve"),
+        ] {
+            let h = [
+                json,
+                ("x-monitor-token", HOOK),
+                ("x-monitor-hook-token", HOOK),
+            ];
+            let r = request(addr, method, path, &host, &h, b"{}").await;
+            assert_eq!(r.status, 403, "{method} {path}");
+        }
+        // And the browser token does not open /hook.
+        let h = [
+            json,
+            ("x-monitor-token", browser.as_str()),
+            ("x-monitor-hook-token", browser.as_str()),
+        ];
+        assert_eq!(
+            request(addr, "POST", "/hook", &host, &h, b"{}")
+                .await
+                .status,
+            403
+        );
+        let h = [json, ("x-monitor-hook-token", HOOK)];
+        assert_eq!(
+            request(addr, "POST", "/hook", &host, &h, b"{}")
+                .await
+                .status,
+            204
+        );
     }
 }

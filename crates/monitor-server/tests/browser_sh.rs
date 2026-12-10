@@ -5,8 +5,6 @@
 
 mod common;
 
-use std::path::PathBuf;
-
 use common::browser::{Browser, Page};
 use common::rig::Rig;
 use serde_json::json;
@@ -36,11 +34,7 @@ macro_rules! chrome_or_skip {
 
 /// Screenshots go to `ARMATURE_PROOF_DIR` when the owner sets it in their own shell, else the rig's temp dir.
 async fn shot(page: &mut Page, rig: &Rig, name: &str) {
-    let out = std::env::var_os("ARMATURE_PROOF_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| rig.dir().to_path_buf());
-    std::fs::create_dir_all(&out).unwrap();
-    let png = out.join(name);
+    let png = common::scene::proof_dir(rig).join(name);
     page.screenshot(&png).await;
     assert_eq!(&std::fs::read(&png).unwrap()[1..4], b"PNG");
 }

@@ -6,8 +6,9 @@ use crate::gate::{
     BUTTON_ID, CANCEL_ID, DIALOG_ID, GATE_ID,
 };
 use crate::gpu::{self, device::WgpuRenderer, Stage, Unavailable};
-use crate::net::{protocols, Session};
+use crate::net::{protocols, Link};
 use crate::{render, Dom};
+use monitor_core::connection::{Effect, MAX_JITTER_PERMILLE};
 use monitor_core::editor::is_doc;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -75,12 +76,38 @@ impl Modal for WebDom {
             b.set_disabled(disabled);
         }
     }
+
+    fn refocus_if_focused(&self, from: &Element, to: &Element) {
+        if self.doc.active_element().is_some_and(|a| a == *from) {
+            self.focus(to);
+        }
+    }
 }
 
 impl Form for WebDom {
     fn set_value(&self, node: &Element, value: &str) {
         if let Some(t) = node.dyn_ref::<HtmlTextAreaElement>() {
             t.set_value(value);
+        }
+    }
+
+    fn refocus_if_inside(&self, from: &Element, to: &Element) {
+        let inside = self
+            .doc
+            .active_element()
+            .is_some_and(|a| from.contains(Some(&a)));
+        if inside {
+            // A banner is not focusable by default; -1 lets script, not Tab, land on it.
+            let _ = to.set_attribute("tabindex", "-1");
+            if let Some(h) = to.dyn_ref::<HtmlElement>() {
+                let _ = h.focus();
+            }
+        }
+    }
+
+    fn set_hidden(&self, node: &Element, hidden: bool) {
+        if let Some(h) = node.dyn_ref::<HtmlElement>() {
+            h.set_hidden(hidden);
         }
     }
 
@@ -193,6 +220,115 @@ fn listen(dom: &WebDom, id: &str, event: &str, mut f: impl FnMut(&Event) + 'stat
     let cb = Closure::<dyn FnMut(Event)>::new(move |e: Event| f(&e));
     let _ = el.add_event_listener_with_callback(event, cb.as_ref().unchecked_ref());
     cb.forget();
+}
+
+/// The code tab that has focus, if one does.
+fn focused_tab(doc: &Document) -> Option<Element> {
+    doc.active_element()?.closest("[role=tab]").ok().flatten()
+}
+
+/// The file a code tab stands for. The path is read as a value and never put in a selector.
+fn tab_path(tab: &Element) -> Option<String> {
+    tab.get_attribute("data-path")
+}
+
+/// The tabs of the code panel's tablist, if there is one.
+fn tab_els(doc: &Document) -> Option<web_sys::HtmlCollection> {
+    let list = doc.query_selector("#code [role=tablist]").ok().flatten()?;
+    Some(list.children())
+}
+
+/// The position of the code tab that has focus, if one does.
+fn focused_tab_index(doc: &Document) -> Option<u32> {
+    let tab = focused_tab(doc)?;
+    let tabs = tab_els(doc)?;
+    (0..tabs.length()).find(|i| tabs.item(*i).is_some_and(|t| t == tab))
+}
+
+/// Focus the code tab for `path`, if it is still there. A redraw can drop an old file, which
+/// shifts every index, so the tab is found by file and not by position.
+fn focus_tab_path(doc: &Document, path: &str) {
+    let Some(tabs) = tab_els(doc) else {
+        return;
+    };
+    let found = (0..tabs.length())
+        .filter_map(|i| tabs.item(i))
+        .find(|t| tab_path(t).as_deref() == Some(path));
+    if let Some(t) = found.and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
+        let _ = t.focus();
+    }
+}
+
+/// Focus the tab at `index` of the code panel's tablist, if there is one.
+fn focus_tab(doc: &Document, index: u32) {
+    let tab = tab_els(doc)
+        .and_then(|tabs| tabs.item(index))
+        .and_then(|t| t.dyn_into::<HtmlElement>().ok());
+    if let Some(t) = tab {
+        let _ = t.focus();
+    }
+}
+
+/// Redraw the panels. A redraw replaces the tabs, so the keyboard goes back to the tab of the
+/// same file (`keep`, or the one that had focus).
+fn redraw(
+    dom: &Rc<WebDom>,
+    snap: &monitor_core::Snapshot,
+    code: &crate::code::CodePanel,
+    keep: Option<String>,
+) {
+    let had = keep.or_else(|| focused_tab(&dom.doc).and_then(|t| tab_path(&t)));
+    render(&**dom, snap, code);
+    if let Some(p) = had {
+        if focused_tab(&dom.doc).is_none() {
+            focus_tab_path(&dom.doc, &p);
+        }
+    }
+}
+
+/// Arrow, Home and End move focus along the code tabs; Enter, Space or a click on a tab shows
+/// its file (manual activation, so arrowing never changes the view). These keys only choose
+/// which file to read: they never reach the approval gate, which answers only its own trusted
+/// button click.
+fn wire_tabs(dom: &Rc<WebDom>, link: &Rc<RefCell<Link>>, code: &Rc<crate::code::CodePanel>) {
+    let (d, link, panel) = (dom.clone(), link.clone(), code.clone());
+    let choose = move |path: String| {
+        panel.select(&path);
+        if let Some(snap) = link.borrow().session.snapshot() {
+            redraw(&d, snap, &panel, Some(path));
+        }
+    };
+    let pick = choose.clone();
+    let d = dom.clone();
+    listen(dom, crate::code::PANEL_ID, "keydown", move |e| {
+        let Some(key) = e.dyn_ref::<web_sys::KeyboardEvent>().map(|k| k.key()) else {
+            return;
+        };
+        let Some(current) = focused_tab_index(&d.doc) else {
+            return;
+        };
+        if key == "Enter" || key == " " {
+            if let Some(path) = focused_tab(&d.doc).and_then(|t| tab_path(&t)) {
+                e.prevent_default();
+                pick(path);
+            }
+            return;
+        }
+        let len = tab_els(&d.doc).map_or(0, |tabs| tabs.length());
+        if let Some(next) = crate::code::next_tab(len as usize, current as usize, &key) {
+            e.prevent_default();
+            focus_tab(&d.doc, next as u32);
+        }
+    });
+    listen(dom, crate::code::PANEL_ID, "click", move |e| {
+        let tab = e
+            .target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+            .and_then(|el| el.closest("[role=tab]").ok().flatten());
+        if let Some(path) = tab.and_then(|t| tab_path(&t)) {
+            choose(path);
+        }
+    });
 }
 
 /// Only a click the browser made from a real user action counts; a script's `click()` or
@@ -379,6 +515,39 @@ fn start_scene(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) {
     });
 }
 
+/// Everything the socket callbacks share. One socket is live at a time; a lost one is replaced
+/// after a back-off by a new one that offers the same protocols, so the token still travels
+/// only in `Sec-WebSocket-Protocol` and never in a URL.
+struct Net {
+    dom: Rc<WebDom>,
+    stage: Rc<RefCell<Stage<WgpuRenderer>>>,
+    url: String,
+    offered: js_sys::Array,
+    link: Rc<RefCell<Link>>,
+    code_panel: Rc<crate::code::CodePanel>,
+    announcer: RefCell<monitor_core::announce::Announcer>,
+    gate_page: Rc<GatePage>,
+    editor_page: Rc<EditorPage>,
+    /// The editor looks again only when the gate state changes, so a reconnect that finds the
+    /// same state never replaces text the owner typed.
+    last_gate: std::cell::Cell<Option<monitor_core::gate::GateState>>,
+    sock: RefCell<Option<Sock>>,
+}
+
+/// A socket with the callbacks that belong to it, dropped together when it is replaced.
+struct Sock {
+    ws: WebSocket,
+    _on_message: Closure<dyn FnMut(MessageEvent)>,
+    _on_close: Closure<dyn FnMut()>,
+}
+
+impl Sock {
+    fn detach(&self) {
+        self.ws.set_onmessage(None);
+        self.ws.set_onclose(None);
+    }
+}
+
 fn connect(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) -> Result<(), JsValue> {
     let token = token(&dom.doc);
     if token.is_empty() {
@@ -399,9 +568,6 @@ fn connect(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) -> Result
     for p in protocols(&token) {
         offered.push(&JsValue::from_str(&p));
     }
-    let ws = WebSocket::new_with_str_sequence(&url, &offered)?;
-    status(dom, "Connecting...");
-
     let gate_page = Rc::new(GatePage {
         dom: dom.clone(),
         gate: RefCell::new(Gate::default()),
@@ -414,64 +580,134 @@ fn connect(dom: &Rc<WebDom>, stage: &Rc<RefCell<Stage<WgpuRenderer>>>) -> Result
         token: token.clone(),
     });
     wire_editor(&editor_page);
-    // The editor first asks for the list once the gate says plan.md exists (the gate is Hidden
-    // without it, and without `docs/plan/` the server answers 404, which the browser reports as
-    // an error). It looks again on a change to the gate and never replaces text the owner typed.
-    let last = std::cell::Cell::new(None);
-    let session = Rc::new(RefCell::new(Session::default()));
-    let code_panel = crate::code::CodePanel::default();
-    let announcer = RefCell::new(monitor_core::announce::Announcer::default());
-    let on_open = {
-        let dom = dom.clone();
-        Closure::<dyn FnMut()>::new(move || status(&dom, "Connected."))
+    let link = Rc::new(RefCell::new(Link::default()));
+    let code_panel = Rc::new(crate::code::CodePanel::default());
+    wire_tabs(dom, &link, &code_panel);
+    let net = Rc::new(Net {
+        dom: dom.clone(),
+        stage: stage.clone(),
+        url,
+        offered,
+        link,
+        code_panel,
+        announcer: RefCell::default(),
+        gate_page,
+        editor_page,
+        last_gate: std::cell::Cell::new(None),
+        sock: RefCell::new(None),
+    });
+    show_link(&net);
+    open_socket(&net);
+    Ok(())
+}
+
+/// Header text, banner, the root's `data-connection` for the stylesheet, and whether the gate
+/// and Save may be used. Writes come back only with the first snapshot of a connection.
+fn show_link(net: &Net) {
+    let view = net.link.borrow().view();
+    status(&net.dom, &view.label);
+    // Before the first snapshot nothing is known, so the page does not claim there is no plan.
+    let no_plan = net
+        .link
+        .borrow()
+        .session
+        .snapshot()
+        .is_some_and(crate::lane::no_plan);
+    if let Some(el) = net.dom.by_id("banner") {
+        let text = crate::lane::banner(view.banner.as_deref(), no_plan);
+        net.dom.set_text(&el, text.as_deref().unwrap_or_default());
+    }
+    if let Some(root) = net.dom.doc.document_element() {
+        let _ = root.set_attribute("data-connection", view.state);
+    }
+    dispatch(&net.gate_page, Input::Writes(view.writes));
+    if let Ok(mut ui) = net.editor_page.ui.try_borrow_mut() {
+        ui.set_writes_off(&*net.dom, !view.writes);
+        ui.set_plan_present(&*net.dom, !no_plan);
+    }
+}
+
+fn open_socket(net: &Rc<Net>) {
+    let Ok(ws) = WebSocket::new_with_str_sequence(&net.url, &net.offered) else {
+        lost(net);
+        return;
     };
-    ws.set_onopen(Some(on_open.as_ref().unchecked_ref()));
     let on_message = {
-        let dom = dom.clone();
-        let stage = stage.clone();
+        let net = net.clone();
         Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
-            let Some(text) = ev.data().as_string() else {
-                return;
-            };
-            let mut s = session.borrow_mut();
-            match s.apply_text(&text) {
-                Ok(true) => {
-                    if let Some(snap) = s.snapshot() {
-                        render(&*dom, snap, &code_panel);
-                        if let Some(region) = dom.by_id(crate::roster::LIVE_ID) {
-                            let rows = crate::roster::rows(snap);
-                            crate::roster::announce(
-                                &*dom,
-                                &region,
-                                &mut announcer.borrow_mut(),
-                                &rows,
-                            );
-                        }
-                        gpu::device::update(&stage, gpu::crab_specs(snap));
-                        dispatch(&gate_page, Input::State(snap.gate));
-                        let now = snap.gate;
-                        if last.replace(Some(now)) != Some(now)
-                            && now != monitor_core::gate::GateState::Hidden
-                        {
-                            edispatch(&editor_page, editor::Event::Pushed);
-                        }
-                    }
-                    status(&dom, "Connected.");
-                }
-                Ok(false) => status(&dom, "Connected."),
-                Err(_) => status(&dom, "Ignored a frame the client could not read."),
+            if let Some(text) = ev.data().as_string() {
+                on_frame(&net, &text);
             }
         })
     };
     ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
     let on_close = {
-        let dom = dom.clone();
-        Closure::<dyn FnMut()>::new(move || status(&dom, "Disconnected. Reload to reconnect."))
+        let net = net.clone();
+        Closure::<dyn FnMut()>::new(move || lost(&net))
     };
     ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
-    // The page lives as long as the socket; the callbacks must outlive this call.
-    on_open.forget();
-    on_message.forget();
-    on_close.forget();
-    Ok(())
+    // The old socket's callbacks are not running: this is called from the retry timer or
+    // from the first start, never from inside them.
+    let old = net.sock.replace(Some(Sock {
+        ws,
+        _on_message: on_message,
+        _on_close: on_close,
+    }));
+    if let Some(old) = old {
+        old.detach();
+    }
+}
+
+/// The socket closed or never opened: disable writes, say so, and retry after the back-off.
+fn lost(net: &Rc<Net>) {
+    let jitter = (js_sys::Math::random() * f64::from(MAX_JITTER_PERMILLE)) as u32;
+    let effect = net.link.borrow_mut().on_close(jitter);
+    show_link(net);
+    let Effect::RetryIn { delay_ms } = effect else {
+        return;
+    };
+    let again = {
+        let net = net.clone();
+        Closure::once_into_js(move || open_socket(&net))
+    };
+    if let Some(w) = web_sys::window() {
+        let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(
+            again.unchecked_ref(),
+            i32::try_from(delay_ms).unwrap_or(i32::MAX),
+        );
+    }
+}
+
+fn on_frame(net: &Rc<Net>, text: &str) {
+    let result = net
+        .link
+        .borrow_mut()
+        .on_message(text, js_sys::Date::now() as u64);
+    show_link(net);
+    match result {
+        Ok(true) => {
+            let link = net.link.borrow();
+            let Some(snap) = link.session.snapshot() else {
+                return;
+            };
+            redraw(&net.dom, snap, &net.code_panel, None);
+            if let Some(region) = net.dom.by_id(crate::roster::LIVE_ID) {
+                let rows = crate::roster::rows(snap);
+                crate::roster::announce(&*net.dom, &region, &mut net.announcer.borrow_mut(), &rows);
+            }
+            gpu::device::update(&net.stage, gpu::crab_specs(snap));
+            dispatch(&net.gate_page, Input::State(snap.gate));
+            let now = snap.gate;
+            if net.last_gate.replace(Some(now)) != Some(now)
+                && now != monitor_core::gate::GateState::Hidden
+            {
+                edispatch(&net.editor_page, editor::Event::Pushed);
+            }
+        }
+        Ok(false) => {}
+        Err(_) if net.link.borrow().connection().writes_enabled() => {
+            status(&net.dom, "Ignored a frame the client could not read.");
+        }
+        Err(_) => {}
+    }
 }

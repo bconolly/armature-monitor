@@ -6,7 +6,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware::{from_fn_with_state, Next};
@@ -51,10 +51,20 @@ pub(crate) const TOKEN_HEADER: &str = "x-monitor-token";
 
 /// Host, Origin under `rule`, and token.
 pub(crate) fn passes(guard: &Guard, headers: &HeaderMap, rule: OriginRule) -> bool {
+    passes_with_token(guard, headers, rule, TOKEN_HEADER)
+}
+
+/// As `passes`, for a route whose token travels in another header.
+pub(crate) fn passes_with_token(
+    guard: &Guard,
+    headers: &HeaderMap,
+    rule: OriginRule,
+    token_header: &str,
+) -> bool {
     let presented = Presented {
         host: headers.get(header::HOST).map(|v| v.as_bytes()),
         origin: headers.get(header::ORIGIN).map(|v| v.as_bytes()),
-        token: headers.get(TOKEN_HEADER).map(|v| v.as_bytes()),
+        token: headers.get(token_header).map(|v| v.as_bytes()),
     };
     guard.check(&presented, rule).is_ok()
 }
@@ -127,6 +137,22 @@ pub(crate) fn is_json(headers: &HeaderMap) -> bool {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split(';').next())
         .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json"))
+}
+
+/// The JSON body, read to `cap` bytes; a refusal otherwise.
+pub(crate) async fn json_body(
+    headers: &HeaderMap,
+    body: Body,
+    cap: usize,
+) -> Result<Bytes, Response> {
+    if !is_json(headers) {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
+    }
+    // One byte over the cap is read so "too big" can be told apart from a read error.
+    match axum::body::to_bytes(body, cap + 1).await {
+        Ok(b) if b.len() <= cap => Ok(b),
+        _ => Err(StatusCode::PAYLOAD_TOO_LARGE.into_response()),
+    }
 }
 
 async fn write(

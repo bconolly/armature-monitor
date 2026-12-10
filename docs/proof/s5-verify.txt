@@ -1,0 +1,69 @@
+S5 VERIFY (T42): crates/monitor-server/tests/browser_s5.rs (AC-26, 27, 30, 31, 32, 33, 34, 35, 36, 37, 39, 40, 41, 42), shared helpers in
+tests/common/shared.rs, Page::axe and Page::eval_labelled in tests/common/browser.rs, Rig::stop_server and
+Rig::restart_on_same_port in tests/common/rig.rs. Run with
+  ARMATURE_PROOF_DIR=docs/proof cargo nextest run -p monitor-server --test browser_s5
+Real headless Chrome against the real server, fake content only. axe-core 4.14.1 is vendored under
+tests/vendor/axe-core-4.14.1/ (test-only, sha256 in tests/vendor/axe-core.sha256) and injected over CDP.
+
+Tests in browser_s5.rs (21):
+  a_400_character_line_in_the_editor_and_its_diff_never_widens_the_page_at_390
+  a_changed_axe_file_fails_the_hash_check
+  a_dropped_socket_closes_the_open_dialog_without_approving_and_focus_stays_on_the_page
+  a_dropped_socket_marks_the_page_disables_writes_and_restores_without_a_reload
+  a_dropped_socket_moves_focus_off_the_gate_button_it_disables_and_keeps_it_on_the_page
+  axe_finds_no_serious_or_critical_issue_in_monitor_dialog_and_editor_states
+  axe_finds_no_serious_or_critical_issue_while_reconnecting
+  axe_finds_no_serious_or_critical_issue_with_no_plan
+  axe_finds_no_serious_or_critical_issue_with_no_webgpu
+  axe_reports_a_known_fault_so_the_check_can_fail
+  every_named_width_has_no_sideways_scroll_the_right_stacking_and_big_targets
+  killing_the_real_server_shows_reconnecting_and_a_restart_on_the_same_port_sends_no_write
+  tab_order_follows_the_screen_with_a_visible_ring_and_the_dialog_never_approves_on_esc_or_cancel
+  text_contrast_is_at_least_4_5_to_1_as_rendered_in_every_state
+  the_editor_opens_edits_reviews_and_saves_by_keyboard_alone
+  the_focus_ring_and_control_borders_are_at_least_3_to_1_against_their_surroundings
+  the_running_server_answers_404_for_axe_and_vendor_paths
+  the_server_embeds_no_vendor_or_axe_path_and_only_tests_read_the_file
+  the_tablist_moves_with_arrows_and_selects_with_enter_and_space_and_states_carry_symbols
+  the_vendored_axe_file_matches_its_recorded_sha256_and_keeps_its_notices
+  with_no_plan_the_banner_says_so_nothing_offers_approval_and_agents_still_update
+
+browser_s5 run: Summary [  38.185s] 21 tests run: 21 passed, 0 skipped
+
+Measured output (cargo nextest run -p monitor-server --test browser_s5 --no-capture):
+AXE monitor: passes=41 violations=0 incomplete=0
+AXE dialog open: passes=22 violations=0 incomplete=0
+AXE editor: passes=41 violations=0 incomplete=0
+AXE reconnecting: passes=41 violations=0 incomplete=0
+AXE no plan: passes=38 violations=0 incomplete=0
+AXE no WebGPU: passes=40 violations=0 incomplete=0
+CONTRAST monitor: judged=35 lowest=5.1 skipped(disabled control or background image)=Array [String("disabled: editor-review"), String("disabled: editor-save"), String("disabled: editor-reload")]
+CONTRAST dialog open: judged=40 lowest=5.1 skipped(disabled control or background image)=Array [String("disabled: editor-review"), String("disabled: editor-save"), String("disabled: editor-reload")]
+CONTRAST editor with diff: judged=43 lowest=5.1 skipped(disabled control or background image)=Array [String("disabled: BUTTON"), String("disabled: editor-review")]
+CONTRAST reconnecting: judged=42 lowest=5.1 skipped(disabled control or background image)=Array [String("disabled: gate-button"), String("disabled: BUTTON"), String("disabled: editor-review"), String("disabled: editor-save")]
+CONTRAST no plan: judged=20 lowest=5.1 skipped(disabled control or background image)=Array []
+CONTRAST no WebGPU: judged=36 lowest=5.1 skipped(disabled control or background image)=Array [String("disabled: editor-review"), String("disabled: editor-save"), String("disabled: editor-reload")]
+NONTEXT monitor: judged=18 lowest=4.067009445205504
+NONTEXT dialog open: judged=6 lowest=3.5448862152994005
+NONTEXT editor with diff: judged=18 lowest=4.067009445205504
+NONTEXT reconnecting: judged=18 lowest=4.067009445205504
+NONTEXT no plan: judged=4 lowest=4.067009445205504
+
+Keyboard: Esc closes the dialog and focus returns to the gate button; the dialog's close event is
+dispatched a moment later, and an Enter before that dispatch is dropped (the page is still in the
+open phase). The test waits for the close event (counter 1), then reopens with Enter alone. The
+editor is opened, edited, reviewed and saved by keyboard alone and the file on disk is asserted.
+Dropped link with the gate button focused: focus moves to #gate (was BODY).
+AC-35: 3-task plan with long names; at 900 the button is not full width and rows do not wrap; at
+520 the button is full width and every row wraps. AC-37: the long line scrolls inside the code box
+at every width; the editor diff wraps inside its own box and the page does not scroll sideways at 390.
+Axe: any serious or critical violation or needs-review item fails; the editor pre has role=group.
+
+Screenshots (docs/proof): s5-width-1440.png s5-width-900.png s5-width-768.png s5-width-390.png s5-keyboard-skip-link.png
+s5-dialog-open.png s5-reconnecting.png s5-reconnected.png s5-no-plan.png
+
+Full workspace run (cargo nextest run --workspace --no-fail-fast):
+     Summary [  71.109s] 1041 tests run: 1041 passed, 0 skipped
+cargo fmt --all --check: exit 0
+cargo clippy --workspace --all-targets -- -D warnings: exit 0
+bash scripts/dist-hash.sh check: web/dist matches web/dist.sha256

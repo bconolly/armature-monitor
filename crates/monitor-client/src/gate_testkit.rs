@@ -17,6 +17,7 @@ pub(super) struct N {
 pub(super) struct Page {
     pub(super) nodes: RefCell<Vec<N>>,
     log: RefCell<Vec<String>>,
+    focused: RefCell<String>,
 }
 
 impl Page {
@@ -123,6 +124,12 @@ impl Modal for Page {
     fn focus(&self, node: &usize) {
         let id = self.id_of(*node);
         self.log.borrow_mut().push(format!("focus {id}"));
+        *self.focused.borrow_mut() = id;
+    }
+    fn refocus_if_focused(&self, from: &usize, to: &usize) {
+        if *self.focused.borrow() == self.id_of(*from) {
+            self.focus(to);
+        }
     }
     fn set_disabled(&self, node: &usize, d: bool) {
         self.nodes.borrow_mut()[*node].disabled = d;
