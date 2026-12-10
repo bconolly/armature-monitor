@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{header, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
@@ -18,8 +18,8 @@ use monitor_core::ingest::hook;
 
 use crate::app::docs::MAX_BODY_BYTES;
 use crate::app::state::StateHandle;
-use crate::http::docs::is_json;
-use crate::http::guard::{Guard, OriginRule, Presented};
+use crate::http::docs::{json_body, passes_with_token};
+use crate::http::guard::{Guard, OriginRule};
 use crate::ports::Clock;
 
 pub const TOKEN_HEADER: &str = "x-monitor-hook-token";
@@ -52,15 +52,9 @@ pub fn router(guard: Option<Guard>, state: StateHandle, clock: Arc<dyn Clock>) -
 }
 
 fn allowed(route: &HookRoute, headers: &axum::http::HeaderMap) -> bool {
-    let Some(guard) = &route.guard else {
-        return false;
-    };
-    let presented = Presented {
-        host: headers.get(header::HOST).map(|v| v.as_bytes()),
-        origin: headers.get(header::ORIGIN).map(|v| v.as_bytes()),
-        token: headers.get(TOKEN_HEADER).map(|v| v.as_bytes()),
-    };
-    guard.check(&presented, OriginRule::AbsentOrExact).is_ok()
+    route.guard.as_ref().is_some_and(|guard| {
+        passes_with_token(guard, headers, OriginRule::AbsentOrExact, TOKEN_HEADER)
+    })
 }
 
 async fn ingest(State(st): State<Arc<HookRoute>>, req: Request<Body>) -> Response {
@@ -69,13 +63,9 @@ async fn ingest(State(st): State<Arc<HookRoute>>, req: Request<Body>) -> Respons
     if !allowed(&st, &parts.headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if !is_json(&parts.headers) {
-        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
-    }
-    // One byte over the cap is read so "too big" can be told apart from a read error.
-    let bytes = match axum::body::to_bytes(body, MAX_BODY_BYTES + 1).await {
-        Ok(b) if b.len() <= MAX_BODY_BYTES => b,
-        _ => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+    let bytes = match json_body(&parts.headers, body, MAX_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(refusal) => return refusal,
     };
     match hook::map(&bytes, st.clock.now_ms()) {
         Ok(events) => {

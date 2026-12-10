@@ -327,13 +327,17 @@ impl Extractor {
     }
 
     fn tool_use(&mut self, b: &Value, agent: &str, ts_ms: u64, out: &mut Vec<Event>) {
+        let Some(tool) = b["name"].as_str() else {
+            return;
+        };
+        // Most tool uses are not edits; skip the id redaction for them.
+        if !matches!(tool, "Edit" | "Write" | "MultiEdit") || !b["input"]["file_path"].is_string() {
+            return;
+        }
         let id = b["id"].as_str().filter(|s| !s.is_empty());
         let id = id
             .and_then(|s| cleaned(s, MAX_ID_CHARS))
             .unwrap_or_else(|| format!("f{}l{}", self.file, self.stats.lines));
-        let Some(tool) = b["name"].as_str() else {
-            return;
-        };
         let (edits, denied) = edits_of(tool, &b["input"], id, agent, ts_ms, EditSource::Transcript);
         self.stats.denied_edits += denied;
         out.extend(edits.into_iter().map(Event::Edit));
