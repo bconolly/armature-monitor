@@ -32,8 +32,8 @@ WebGPU is needed for the crab scene; without it the page says so and everything 
 The monitor reads the transcript on its own. The hook adds edits a moment sooner and marks them as hook edits. It is off unless you set it up; nothing is installed for you.
 
 1. Make a random token of 32 or more characters from `A-Za-z0-9._~-`, for example `openssl rand -hex 24`.
-2. Start the monitor with `ARMATURE_MONITOR_HOOK_TOKEN=<token>`.
-3. Start Claude Code with the same `ARMATURE_MONITOR_HOOK_TOKEN` and with `ARMATURE_MONITOR_URL=http://127.0.0.1:<port>`.
+2. Put `export ARMATURE_MONITOR_HOOK_TOKEN=<token>` and `export ARMATURE_MONITOR_URL=http://127.0.0.1:<port>` in an env file that git ignores (for example `.armature-monitor.env`), and never commit it. Typing the token as a command prefix would store it in your shell history.
+3. In one terminal run `source .armature-monitor.env` and start the monitor. In another run the same `source` and start Claude Code, so both see the same variables.
 4. Add `snippets/armature-monitor-hook.sh` as a command hook for `PreToolUse` and `PostToolUse` in your own settings (for example `.claude/settings.local.json`; never commit the token).
 
 The script posts only to the loopback URL above, never prints the token and always exits 0, so a stopped monitor cannot block a tool use. The hook token can only post to `/hook`; every other route refuses it.

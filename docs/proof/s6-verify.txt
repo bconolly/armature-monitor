@@ -1,0 +1,31 @@
+S6 VERIFY (T44): real-session proof, README, SBOM note.
+
+Real session: Claude Code was run non-interactively as `claude -p "<prompt>"` in a scratch project with the
+Armature harness, while the monitor ran against that project (`armature-monitor --project <dir> --open`).
+The prompt asked the main agent to start a general-purpose subagent and edit files. No token, launch URL or
+home path is recorded here. Screenshot: docs/proof/s6-real-session.png (headless Chrome of the real page).
+
+The screenshot shows: agents main working and general-purpose asleep; lane S1 with T1 and T2 done; Recent
+edits with diffs; the connection status Connected.
+
+WebGPU: the scene area reads "WebGPU required" in this screenshot because the headless Chrome here has no
+WebGPU adapter. The page degrades as designed (AC-38); everything else still works.
+
+AC-1 (one crab per agent, distinct persona): the scene evidence stays in docs/proof/s4-scene.png and
+docs/proof/sh-scene.png (both exist), taken with a WebGPU adapter. It is not re-proved by the real run.
+
+AC-4 (no agent active without recent activity): the real run shows working and asleep. The test-based check is
+the fake-stream test crates/monitor-server/tests/e2e.rs
+  agents_wake_on_activity_edits_arrive_live_and_silence_puts_them_to_sleep
+
+AC-10 (redaction, no secret in the DOM, planted fake secret): tests
+  crates/monitor-server/tests/e2e.rs a_replayed_fixture_session_shows_its_agents_asleep_and_leaks_no_secret
+  (and the redactor unit tests in crates/monitor-server/src/redact.rs)
+
+Hook source marker not observed in the real run (snippet was configured; the browser_t43 test covers the marker):
+  crates/monitor-server/tests/browser_t43.rs
+  a_hook_edit_tab_says_hook_edit_and_a_transcript_tab_does_not
+  the_hook_edit_marker_is_readable_on_a_selected_and_an_unselected_tab
+
+Full workspace run (cargo nextest run --workspace):
+     Summary [  73.940s] 1087 tests run: 1087 passed, 0 skipped

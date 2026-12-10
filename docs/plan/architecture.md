@@ -133,7 +133,7 @@ Note on `--open`: the launch URL is passed to the OS opener as a command-line ar
 ## How to run it
 
 - Optional hook: run the monitor with `ARMATURE_MONITOR_HOOK_TOKEN` (32 or more characters from `A-Za-z0-9._~-`) and give Claude Code the same variable plus `ARMATURE_MONITOR_URL=http://127.0.0.1:<port>`; see `snippets/armature-monitor-hook.sh` and `README.md`.
-- Boot: `bash scripts/build.sh && ./target/release/armature-monitor --project <dir> --open` (flags: `--project`, `--session`, `--port`, `--open`, `--claude-home` for tests and replays, `--active-window` default 30 s).
+- Boot: `bash scripts/build.sh && ./target/release/armature-monitor --project <dir> --open` (flags: `--project`, `--port`, `--open`, `--claude-home` for tests and replays, `--active-window` default 30 s).
 - One flow end to end (S1): `scripts/replay.sh` writes the fake-content fixture transcript (built in T5, with a planted fake secret generated at run time) into a temp Claude home at human speed; the server tails it; the browser page shows the Developer agent as working with its role line, then the edit to `src/parser.rs` appears without reload with the planted secret shown as `[REDACTED]`; after the active window the Developer shows asleep.
 - Where the proof lands: `docs/proof/s1-walking-skeleton.png` (headless Chrome screenshot of the real app), `docs/proof/s1-dom.txt` (dumped DOM, grepped for the planted secret) and the `cargo nextest run --workspace` summary including `monitor-server` test `e2e`. Later slices write `docs/proof/s<n>-*.png` in the same way.
 
