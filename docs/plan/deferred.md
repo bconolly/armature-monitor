@@ -253,11 +253,11 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T47-sec-4 | T47 | crates/monitor-core/src/redact/scan.rs a chained binding leaves the later part visible and Known limits does not name it | security-reviewer | open |
 | T47-sec-5 | T47 | crates/monitor-core/src/redact/mod.rs Known limits leaks remain: Authorization with a type or compound operator, minus-equals and shift-equals, backtick value after a secret key | security-reviewer | open |
 | T53-sec-2 | T53 | crates/monitor-core/src/redact/mod.rs Redacted from an owned String copies instead of reusing the buffer; reviewer says fine as is | security-reviewer | open |
-| T53-sec-3 | T53 | crates/monitor-core/src/ingest/hook.rs (T43) must apply path_denied before accepting an edit body, because deserialising an Edit redacts but sees no path | security-reviewer | open |
+| T53-sec-3 | T53 | crates/monitor-core/src/ingest/hook.rs (T43) must apply path_denied before accepting an edit body, because deserialising an Edit redacts but sees no path | security-reviewer | fixed in T43 |
 | T53-sec-4 | T53 | crates/monitor-core/src/redact child modules can see the private Redacted field; move Redacted to its own leaf module | security-reviewer | open |
-| T48-code-1 | T48 | crates/monitor-core/src/ingest/hook.rs (T43): Edit.source defaults to Transcript at event.rs:60, so remove the default or never deserialise source from a hook body | code-reviewer | open |
-| T48-sec-1 | T48 | crates/monitor-core/src/ingest/hook.rs (T43): over 50 hook edits could push transcript edits out of the window; cap per source and add a property test | security-reviewer | open |
-| T48-sec-2 | T48 | crates/monitor-core/src/ingest/hook.rs (T43): set EditSource::Hook server side and test that a body claiming Transcript is refused or overwritten | security-reviewer | open |
+| T48-code-1 | T48 | crates/monitor-core/src/ingest/hook.rs (T43): Edit.source defaults to Transcript at event.rs:60, so remove the default or never deserialise source from a hook body | code-reviewer | fixed in T43 |
+| T48-sec-1 | T48 | crates/monitor-core/src/ingest/hook.rs (T43): over 50 hook edits could push transcript edits out of the window; cap per source and add a property test | security-reviewer | fixed in T43 |
+| T48-sec-2 | T48 | crates/monitor-core/src/ingest/hook.rs (T43): set EditSource::Hook server side and test that a body claiming Transcript is refused or overwritten | security-reviewer | fixed in T43 |
 | T48-sec-3 | T48 | crates/monitor-core/src/activity.rs a name flood can keep a returning agent out; let an evicted name come back without using a slot | security-reviewer | open |
 | T48-sec-4 | T48 | crates/monitor-core/src/lane.rs and gate/marker.rs nested types still accept unknown fields | security-reviewer | fixed in T56 |
 | T48-sec-5 | T48 | crates/monitor-core/src/event.rs same-name spawn rule is unused in production until something produces agent events | security-reviewer | open |
@@ -344,3 +344,10 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T42-sec-4 | T42 | docs/plan/security.md the approve row names a test no_approval_on_open_cancel_esc that does not exist; name the real tests in gate.rs and browser_s5.rs | security-reviewer | planned in T44 |
 | T42-code-7 | T42 | crates/monitor-server/tests/browser_s5.rs:491 the minimum judged text nodes in the monitor and reconnecting contrast checks dropped from 16 to 15 (rows.len() >= 15); pass 16 or keep a strict compare | code-reviewer | planned in T44 |
 | T42-code-8 | T42 | crates/monitor-client/src/gate.rs:246 a gate click while the phase is still Open but dialog.open is false is dropped silently (Enter right after Esc before the close event dispatches); fails safe, make the click read the dialog state or listen for cancel | code-reviewer | planned in T44 |
+| T43-sec-2 | T43 | crates/monitor-core/src/ingest/hook.rs a hook client can set agent_type to any name and use up the new-name window and MAX_AGENTS slots at a high rate; same root as T48-sec-3, give the hook source its own new-name budget | security-reviewer | open |
+| T43-sec-3 | T43 | crates/monitor-core/src/ingest/hook.rs a hook Tool event can set last_tool to any plain identifier for an existing agent; display only | security-reviewer | open |
+| T43-sec-4 | T43 | crates/monitor-server/src/http/hook.rs the hook body read has no time limit; reachable only after the token check | security-reviewer | open |
+| T43-sec-5 | T43 | crates/monitor-server/src/http/hook.rs any to_bytes error including a client disconnect is reported as 413; cosmetic | security-reviewer | open |
+| T43-sec-6 | T43 | docs/plan/security.md rows 43 and 53 name tests hook_cannot_reach_gate and line_buffer_never_exceeds_cap that do not exist, and rows 43, 51, 52, 53 still read open; name the real tests and update status | security-reviewer | open |
+| T43-sec-7 | T43 | crates/monitor-core/src/announce.rs the announcer de-duplicates per agent on whether a file was said, not on source, so a hook edit after an announced transcript edit is silent; store the source in Seen | security-reviewer | open |
+| T43-sec-8 | T43 | crates/monitor-core/src/announce.rs the entries() proptest always sets source None; generate Some("hook edit") so the caps and flood properties cover the labelled line | security-reviewer | open |
