@@ -232,20 +232,25 @@ fn tab_path(tab: &Element) -> Option<String> {
     tab.get_attribute("data-path")
 }
 
+/// The tabs of the code panel's tablist, if there is one.
+fn tab_els(doc: &Document) -> Option<web_sys::HtmlCollection> {
+    let list = doc.query_selector("#code [role=tablist]").ok().flatten()?;
+    Some(list.children())
+}
+
 /// The position of the code tab that has focus, if one does.
 fn focused_tab_index(doc: &Document) -> Option<u32> {
     let tab = focused_tab(doc)?;
-    let tabs = tab.parent_element()?.children();
+    let tabs = tab_els(doc)?;
     (0..tabs.length()).find(|i| tabs.item(*i).is_some_and(|t| t == tab))
 }
 
 /// Focus the code tab for `path`, if it is still there. A redraw can drop an old file, which
 /// shifts every index, so the tab is found by file and not by position.
 fn focus_tab_path(doc: &Document, path: &str) {
-    let Some(list) = doc.query_selector("#code [role=tablist]").ok().flatten() else {
+    let Some(tabs) = tab_els(doc) else {
         return;
     };
-    let tabs = list.children();
     let found = (0..tabs.length())
         .filter_map(|i| tabs.item(i))
         .find(|t| tab_path(t).as_deref() == Some(path));
@@ -256,11 +261,8 @@ fn focus_tab_path(doc: &Document, path: &str) {
 
 /// Focus the tab at `index` of the code panel's tablist, if there is one.
 fn focus_tab(doc: &Document, index: u32) {
-    let tab = doc
-        .query_selector("#code [role=tablist]")
-        .ok()
-        .flatten()
-        .and_then(|l| l.children().item(index))
+    let tab = tab_els(doc)
+        .and_then(|tabs| tabs.item(index))
         .and_then(|t| t.dyn_into::<HtmlElement>().ok());
     if let Some(t) = tab {
         let _ = t.focus();
@@ -312,12 +314,7 @@ fn wire_tabs(dom: &Rc<WebDom>, link: &Rc<RefCell<Link>>, code: &Rc<crate::code::
             }
             return;
         }
-        let len = d
-            .doc
-            .query_selector("#code [role=tablist]")
-            .ok()
-            .flatten()
-            .map_or(0, |l| l.children().length());
+        let len = tab_els(&d.doc).map_or(0, |tabs| tabs.length());
         if let Some(next) = crate::code::next_tab(len as usize, current as usize, &key) {
             e.prevent_default();
             focus_tab(&d.doc, next as u32);
