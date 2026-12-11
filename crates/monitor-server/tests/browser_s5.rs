@@ -299,9 +299,10 @@ async fn assert_layout_at(page: &mut Page, w: u32, h: u32, rects: &str) {
     settle(page).await;
     // AC-33: no horizontal scroll at page level.
     let v = page
-        .eval("[document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+        .eval("[document.documentElement.scrollWidth, document.documentElement.clientWidth, window.innerWidth]")
         .await;
-    assert_eq!(v[1], json!(w), "width {w}: {v}");
+    // innerWidth includes a classic scrollbar; clientWidth does not.
+    assert_eq!(v[2], json!(w), "width {w}: {v}");
     assert!(
         v[0].as_u64() <= v[1].as_u64(),
         "sideways scroll at {w}: {v}"

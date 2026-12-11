@@ -78,10 +78,11 @@ async fn the_page_never_scrolls_sideways_at_any_named_width() {
     for w in [1440u32, 900, 768, 390] {
         page.set_viewport(w, 900).await;
         let v = page
-            .eval("[document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+            .eval("[document.documentElement.scrollWidth, document.documentElement.clientWidth, window.innerWidth]")
             .await;
         assert!(v[0].as_u64() <= v[1].as_u64(), "width {w}: {v}");
-        assert_eq!(v[1], json!(w), "width {w}: {v}");
+        // innerWidth includes a classic scrollbar; clientWidth does not.
+        assert_eq!(v[2], json!(w), "width {w}: {v}");
     }
 }
 

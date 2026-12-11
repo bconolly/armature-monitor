@@ -65,6 +65,17 @@ impl LaunchFlag {
     }
 }
 
+/// `ARMATURE_CLASSIC_SCROLLBARS=1` makes headless Chrome use classic 15 px scrollbars as
+/// Linux does, so a macOS run can reproduce a Linux layout. Only a fixed list of flags is
+/// ever passed; the variable is just a switch. Off by default.
+fn classic_scrollbar_args() -> &'static [&'static str] {
+    if std::env::var_os("ARMATURE_CLASSIC_SCROLLBARS").is_some_and(|v| v == "1") {
+        &["--disable-features=OverlayScrollbar,FluentOverlayScrollbar,OverlayScrollbarFlashAfterAnyScrollUpdate"]
+    } else {
+        &[]
+    }
+}
+
 /// What a page needs set before its first script runs.
 #[derive(Default, Clone)]
 pub struct PageSetup {
@@ -141,6 +152,7 @@ impl Browser {
             ])
             .args(["--no-default-browser-check", "--window-size=1280,900"])
             .args(flags.iter().map(|f| f.arg()))
+            .args(classic_scrollbar_args())
             .arg(format!("--user-data-dir={}", profile.path().display()))
             .arg("about:blank")
             .stdout(Stdio::null())
