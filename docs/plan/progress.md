@@ -88,3 +88,4 @@
 | slice S6 | judged-fail | 11/12/2026 |
 | S6-fix1 | done | 2 | base: 7abe411ef37dc56609c3ff704931a324fb8d77d3, head: 65f1e9d4a00677c800cb13853bf88ab93de57e39, code: PASS, sec: PASS, cause: T44, 1 deferred, closed: code-1@2f, code-2@2f, code-3@1d, msg: "Fix now (Recommended)" msg: "Approve and review (Recommended)" |
 | S6-fix2 | done | 1 | base: b8e00d25833853ad6924203d31cb7c9b6ff52227, head: 0b125293547a3adb393b33a8ce700ee71592f3c4, code: PASS, sec: PASS, cause: T28, 1 deferred, closed: sec-1@1d, msg: "Approve the dist rebuild (Recommended)" |
+| FIX-1 | done | 1 | base: b6669ce8ff185339ac7c6d095e64bf660ba469de, head: eb4d6c0b3b8d76c0e327343a5964bcb884c80337, code: PASS, sec: PASS, 5 deferred, closed: code-1@1d, sec-1@1d, sec-2@1d, sec-3@1d, sec-4@1d |
