@@ -363,3 +363,4 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | FIX-1-sec-2 | FIX-1 | README step 4 names .claude/settings.local.json but this repo's .gitignore does not list it; add a keep-it-ignored note or an entry | security-reviewer hardening | open |
 | FIX-1-sec-3 | FIX-1 | README could say any variant env file name such as .env needs the same ignore entry | security-reviewer hardening | open |
 | FIX-1-sec-4 | FIX-1 | readme_env_ignore.rs check-ignore can pass via a global ignore file; same root as FIX-1-code-1 | security-reviewer hardening | open |
+| BUG-1-fix1-code-1 | BUG-1-fix1 | crates/monitor-client/src/gate.rs generated_runs_still_open_and_approve_at_depth uses a random TestRunner seed and failed once under load; a rare seed may never reach depth, so use TestRunner::deterministic() or more iterations (unconfirmed, no failure output kept) | code-reviewer | open |
