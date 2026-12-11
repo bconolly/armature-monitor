@@ -259,24 +259,51 @@ mod tests {
         assert_eq!(rows[2].turn, 0);
     }
 
-    /// A task row in the repo's file: `| T<n> ...`, or a judge fix row `| S<n>-fix<n> |`.
-    /// Header and `slice ` rows are neither.
+    /// A task row in the repo's file: `| T<n> ...`, a judge fix row `| S<n>-fix<n> |`
+    /// (or `SH`), a bugfix row `| FIX-<n> |`, or a step 4 failure row
+    /// `| BUG-<n>-fix<n> |`. Header and `slice ` rows are none of these.
     fn is_task_line(line: &str) -> bool {
         let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        let fix_row = line
-            .strip_prefix("| S")
+        let id = line
+            .strip_prefix("| ")
             .and_then(|rest| rest.split_once(" |"))
-            .and_then(|(id, _)| id.split_once("-fix"))
+            .map(|(id, _)| id);
+        let slice_fix = id
+            .and_then(|id| id.strip_prefix('S'))
+            .and_then(|id| id.split_once("-fix"))
             .is_some_and(|(slice, n)| (slice == "H" || digits(slice)) && digits(n));
-        fix_row || (line.starts_with("| T") && !line.starts_with("| Task"))
+        let bugfix = id
+            .and_then(|id| id.strip_prefix("FIX-"))
+            .is_some_and(digits);
+        let step4_fix = id
+            .and_then(|id| id.strip_prefix("BUG-"))
+            .and_then(|id| id.split_once("-fix"))
+            .is_some_and(|(n, m)| digits(n) && digits(m));
+        slice_fix || bugfix || step4_fix || (line.starts_with("| T") && !line.starts_with("| Task"))
     }
 
     #[test]
     fn the_task_line_helper_counts_fix_rows_of_numbered_and_hardening_slices() {
-        for id in ["SH-fix1", "S4-fix1"] {
+        for id in [
+            "SH-fix1",
+            "S4-fix1",
+            "FIX-1",
+            "FIX-12",
+            "BUG-1-fix1",
+            "BUG-12-fix3",
+        ] {
             assert!(is_task_line(&format!("| {id} | done | 1 | x |")), "{id}");
         }
-        for id in ["SHx-fix1", "SH-fix", "S-fix1"] {
+        for id in [
+            "SHx-fix1",
+            "SH-fix",
+            "S-fix1",
+            "FIX-",
+            "FIX-x",
+            "BUG--fix1",
+            "BUGx-1-fix1",
+            "BUG-1-fix",
+        ] {
             assert!(!is_task_line(&format!("| {id} | done | 1 | x |")), "{id}");
         }
     }
