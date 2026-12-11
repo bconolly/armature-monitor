@@ -342,14 +342,44 @@ impl Page {
 
     pub async fn wait_for_js(&mut self, expr: &str) {
         let start = Instant::now();
+        let mut last_error = String::from("none");
         while start.elapsed() < WAIT {
-            if self.eval(expr).await == json!(true) {
-                return;
+            // A fresh tab has no document yet, so a throw is "not ready", not a failure. A
+            // syntax error can never become ready, so it fails at once.
+            match self.try_eval(expr).await {
+                Ok(Value::Bool(true)) => return,
+                Ok(_) => {}
+                Err(e) => {
+                    assert!(!e.contains("SyntaxError"), "{expr}: {e}");
+                    last_error = e;
+                }
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        let text = self.text().await;
-        panic!("timed out waiting for `{expr}`; page text:\n{text}");
+        let text = self.try_eval("document.body.innerText").await;
+        let text = text.ok().and_then(|v| v.as_str().map(String::from));
+        panic!(
+            "timed out waiting for `{expr}`; last exception: {last_error}; page text:\n{}",
+            text.unwrap_or_default()
+        );
+    }
+
+    /// As `eval`, but a thrown exception comes back as its text instead of a panic.
+    async fn try_eval(&mut self, expr: &str) -> Result<Value, String> {
+        let r = self
+            .send(
+                "Runtime.evaluate",
+                json!({"expression": expr, "returnByValue": true, "awaitPromise": true}),
+            )
+            .await;
+        if r.get("exceptionDetails").is_some() {
+            let d = &r["exceptionDetails"];
+            let text = d["exception"]["description"]
+                .as_str()
+                .or_else(|| d["text"].as_str());
+            return Err(text.unwrap_or("unknown exception").to_string());
+        }
+        Ok(r["result"]["value"].clone())
     }
 
     pub async fn wait_for_text(&mut self, needle: &str) {
