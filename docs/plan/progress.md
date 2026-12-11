@@ -92,3 +92,4 @@
 | BUG-1-fix1 | done | 1 | base: ace31a6c60d8709eb2bab561522081bae453daec, head: ab81d09c0c4d44e5c47710934c11f29dd05699dc, code: PASS, sec: PASS, cause: FIX-1, 1 deferred, closed: code-1@1d |
 | BUG-1-fix2 | done | 1 | base: 0ba343d3fdc9e5ebbc8887b97db78aee870d8b7f, head: ea5eede7459a6d595cc0661d937d771fe3bd40b5, code: PASS, sec: PASS, cause: T42, 2 deferred, closed: code-1@1d, code-2@1d |
 | BUG-1-fix3 | done | 1 | base: 94ced091a59fd5e8d4f24730713432a44be41821, head: b49279d01caf7b0795d93b8fc018f80a37b87694, code: PASS, sec: PASS, cause: T42, 1 deferred, closed: sec-1@1d |
+| BUG-1-fix4 | reviewed | 1 | base: 2b043bb7dc8f3d83530dad67bc603be94b9d030a, head: b59916c8752ec4e7f01bcba66e3d0f948e3a9038, code: PASS, sec: CHANGES, cause: T67, msg: "Approve bump and dist rebuild (Recommended)" |
