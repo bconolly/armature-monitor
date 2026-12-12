@@ -171,7 +171,7 @@ mod tests {
 
     fn snap(seq: u64) -> String {
         format!(
-            r#"{{"seq":{seq},"kind":"snapshot","data":{{"agents":[],"tasks":[],"plan_present":false,"recent_edits":[],"gate_approved":false}}}}"#
+            r#"{{"seq":{seq},"kind":"snapshot","data":{{"agents":[],"tasks":[],"recent_edits":[],"gate_approved":false}}}}"#
         )
     }
 
@@ -295,7 +295,6 @@ mod tests {
         s.apply_text(&snap(1)).unwrap();
         let frames = [
             r#"{"seq":2,"kind":"tasks","data":[]}"#,
-            r#"{"seq":3,"kind":"plan","data":true}"#,
             r#"{"seq":4,"kind":"gate","data":{"approved":true}}"#,
             r#"{"seq":5,"kind":"activity","data":{"agent":"dev","ts_ms":9}}"#,
             r#"{"seq":6,"kind":"tick","data":{"now_ms":10}}"#,
@@ -306,7 +305,7 @@ mod tests {
             assert_eq!(s.apply_text(f), Ok(true), "{f}");
         }
         let snap = s.snapshot().unwrap();
-        assert!(snap.plan_present && snap.gate_approved);
+        assert!(snap.gate_approved);
         assert_eq!(snap.recent_edits.len(), 1);
     }
 
