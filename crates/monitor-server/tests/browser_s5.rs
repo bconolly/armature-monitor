@@ -561,13 +561,21 @@ async fn assert_rings(page: &mut Page, state: &str, scope: &str, at_least: usize
     // A reading counts only when every control really showed a keyboard-focus ring; a run
     // where focus did not land is read again, and a ratio below 3:1 is never retried.
     let mut out = Value::Null;
-    for _ in 0..5 {
+    for attempt in 1..=5 {
+        // Start from the first control: Tab from the last one (or from the body after a
+        // reconnect dropped focus there) leaves the page for the browser, so it loses focus.
+        let first = format!("document.querySelector({scope:?}).focus() || true");
+        page.eval(&first).await;
         page.press_key("Tab").await; // a key press makes script focus count as keyboard focus
         page.wait_for_js("document.hasFocus()").await;
         out = page.eval(&ring_probe(scope)).await;
         if out["unfocused"].as_array().unwrap().is_empty() {
             break;
         }
+        eprintln!(
+            "RING-RETRY {state}: attempt {attempt}, unfocused {}",
+            out["unfocused"]
+        );
         settle(page).await;
     }
     assert!(

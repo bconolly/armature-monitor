@@ -219,6 +219,11 @@ impl Browser {
         for domain in ["Runtime", "Log", "Page"] {
             page.send(&format!("{domain}.enable"), json!({})).await;
         }
+        // Headless Chrome on Linux sometimes never gives a tab window focus, so script focus()
+        // and Tab would not draw :focus-visible rings. Emulating focus makes it deterministic.
+        let on = json!({"enabled": true});
+        page.send("Emulation.setFocusEmulationEnabled", on).await;
+        page.send("Page.bringToFront", json!({})).await;
         for source in &setup.init_scripts {
             let p = json!({"source": source});
             page.send("Page.addScriptToEvaluateOnNewDocument", p).await;

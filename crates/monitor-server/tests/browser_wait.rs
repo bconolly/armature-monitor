@@ -37,3 +37,24 @@ async fn wait_for_js_reports_the_last_exception_on_timeout() {
     let mut page = browser.open("about:blank").await;
     page.wait_for_js("window.__never.x === true").await;
 }
+
+#[tokio::test]
+async fn a_fresh_page_has_focus_and_keeps_it_after_another_tab_opens_and_the_link_drops() {
+    use common::rig::Rig;
+    use common::shared::{drop_link, ready};
+    let Some(browser) = Browser::launch() else {
+        eprintln!("SKIP browser_wait: no Chrome found (set CHROME=/path/to/chrome)");
+        return;
+    };
+    let rig = Rig::start_with_plan_dir();
+    let mut page = ready(&browser, &rig).await;
+    assert_eq!(page.eval("document.hasFocus()").await, true, "after open");
+    // A second tab would take window focus from the first on a real desktop.
+    let mut other = browser.open("about:blank").await;
+    other
+        .wait_for_js("document.readyState === 'complete'")
+        .await;
+    assert_eq!(other.eval("document.hasFocus()").await, true, "second tab");
+    drop_link(&mut page).await;
+    assert_eq!(page.eval("document.hasFocus()").await, true, "reconnecting");
+}
