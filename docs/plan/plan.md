@@ -52,6 +52,7 @@ Mockups: `docs/plan/mockups/` (screenshots in `docs/plan/mockups/screenshots/`).
 - AC-40: When the live connection drops, the header shows "Reconnecting" with the attempt number, a banner with the last-data time appears, crabs and tabs are marked "last known", and the gate and Save are disabled (checked by test with a dropped socket).
 - AC-41: When the connection returns, the banner clears, state is replaced from the server, and controls re-enable without reload.
 - AC-42: Reconnect uses a capped back-off and never sends an approval or save on its own after reconnecting.
+- AC-43: This repo's `.gitignore` ignores `.armature-monitor.env`, and the README step that sets the hook token tells owners to add that file to the `.gitignore` of the project where it lives before creating it (the regression test passes, it fails before the fix, and the full suite passes).
 
 ## Architecture
 
@@ -152,6 +153,7 @@ SH Hardening holds the deferred review findings the owner planned (T47 to T69). 
 | T42 | S5 Responsive, a11y, degraded | AC-26, AC-27, AC-30, AC-31, AC-32, AC-33, AC-34, AC-35, AC-36, AC-37, AC-39, AC-40, AC-41, AC-42 | VERIFY: widths, keyboard walk, axe in every state, dropped socket | crates/monitor-server/tests/browser_s5.rs, docs/proof/s5-*.png | 350 | n/a: integration test and evidence | planned |
 | T43 | S6 Polish and integration | AC-9, AC-10 | Hook ingest and optional snippet | crates/monitor-core/src/ingest/hook.rs, crates/monitor-server/src/http/hook.rs, snippets/armature-monitor-hook.sh | 300 | hook mapping can only yield activity or edit events; merging transcript and hook events in any interleaving gives the same snapshot; never panics on arbitrary JSON | planned |
 | T44 | S6 Polish and integration | AC-1, AC-4, AC-10 | VERIFY on a real session, README, SBOM, and doc alignment: wire kinds in architecture.md, STRIDE test names and token storage in security.md, reload message | README.md, sbom.cdx.json, docs/proof/s6-real-session.png, docs/plan/architecture.md, docs/plan/security.md, crates/monitor-client/src/net.rs (message text) | 330 | n/a: documentation and evidence | planned |
+| FIX-1 | BUG-1 Env file not ignored | AC-43 | Ignore the hook env file and say so in the README | .gitignore, README.md, crates/monitor-server/tests/readme_env_ignore.rs | 60 | n/a: reads two files, no parsing or state | planned |
 
 ### Deferred finding ids per task
 
@@ -187,13 +189,13 @@ Choices made where a finding offered options (the owner may overturn any before 
 
 ## Deferred acceptance criteria
 
-None. Every AC from AC-1 to AC-42 is owned by a task above.
+None. Every AC from AC-1 to AC-43 is owned by a task above.
 
 ## Planning gate checklist
 
 - [x] Intent framed through the interview: `docs/plan/intent.md`, owner confirmed 02/12/2026
 - [x] UX mocked up: `docs/plan/mockups/` and screenshots, owner approved
-- [x] Goals and acceptance criteria written from the mockups: AC-1 to AC-42 above, all owned (check-owners.sh)
+- [x] Goals and acceptance criteria written from the mockups: AC-1 to AC-43 above, all owned (check-owners.sh)
 - [x] Architecture uses DDD and vertical slices: bounded contexts and slices S1 to S6 in `architecture.md`; SH Hardening (deferred findings, no new boundary) is in this plan only
 - [x] SOLID principles applied: logic in the domain crate, ports and adapters, fakes per port
 - [x] ACID transactions wherever there is a data store: no database; each plan-document write and the approval transaction are atomic (temp file, sync, rename) under a mutex with compare-and-write and crash ordering (T23, T25, T46)

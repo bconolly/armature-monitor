@@ -68,6 +68,35 @@ pub async fn drop_link(page: &mut Page) {
     .await;
 }
 
+/// Colours of every element, joined to one string, to compare two frames.
+const COLOUR_SNAPSHOT: &str = "[...document.querySelectorAll('*')].map(e => { \
+    const s = getComputedStyle(e); \
+    return [s.color, s.backgroundColor, s.outlineColor, s.outlineStyle, s.borderTopColor, \
+    s.borderTopStyle, s.opacity].join('/'); }).join('|')";
+
+/// Waits until the page is at rest, so a computed-colour read is the steady-state value: no
+/// animation or transition (including `CSSTransition`) is running or pending, and the colours
+/// of every element are the same in two consecutive frames.
+pub async fn settle(page: &mut Page) {
+    page.wait_for_js(
+        "document.getAnimations({ subtree: true }).every(a => a.playState === 'finished' \
+         || a.playState === 'idle')",
+    )
+    .await;
+    let stable = format!(
+        "new Promise(done => {{ const snap = () => {COLOUR_SNAPSHOT}; let last = snap(), n = 0, frames = 0; \
+         const step = () => {{ requestAnimationFrame(() => {{ const now = snap(); \
+         if (++frames > 600) return done(false); \
+         if (now === last && ++n >= 2) return done(true); \
+         if (now !== last) {{ last = now; n = 0; }} step(); }}); }}; step(); }})"
+    );
+    assert_eq!(
+        page.eval(&stable).await,
+        serde_json::json!(true),
+        "the page's colours never came to rest"
+    );
+}
+
 /// The proof directory: `ARMATURE_PROOF_DIR`, else the system temp directory.
 pub fn proof_dir() -> PathBuf {
     let out = std::env::var_os("ARMATURE_PROOF_DIR")

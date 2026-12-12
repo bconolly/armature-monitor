@@ -9,7 +9,7 @@ use std::process::Command;
 
 use common::browser::{Browser, Page, AXE_PATH};
 use common::rig::Rig;
-use common::shared::{contrast_js, drop_link, ready, ready_with, with_wcag};
+use common::shared::{contrast_js, drop_link, ready, ready_with, settle, with_wcag};
 use serde_json::{json, Value};
 
 macro_rules! chrome_or_skip {
@@ -281,15 +281,6 @@ async fn axe_reports_a_known_fault_so_the_check_can_fail() {
 const RECT: &str = "(id) => { const r = document.querySelector(id).getBoundingClientRect(); \
     return [r.left, r.top, r.width, r.height]; }";
 
-async fn settle(page: &mut Page) {
-    page.wait_for_js("document.getAnimations().every(a => a.playState !== 'running')")
-        .await;
-    page.eval(
-        "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))",
-    )
-    .await;
-}
-
 /// One named width: no sideways scroll, the stacking order, touch targets and the code box.
 async fn assert_layout_at(page: &mut Page, w: u32, h: u32, rects: &str) {
     page.set_viewport(w, h).await;
@@ -299,9 +290,10 @@ async fn assert_layout_at(page: &mut Page, w: u32, h: u32, rects: &str) {
     settle(page).await;
     // AC-33: no horizontal scroll at page level.
     let v = page
-        .eval("[document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+        .eval("[document.documentElement.scrollWidth, document.documentElement.clientWidth, window.innerWidth]")
         .await;
-    assert_eq!(v[1], json!(w), "width {w}: {v}");
+    // innerWidth includes a classic scrollbar; clientWidth does not.
+    assert_eq!(v[2], json!(w), "width {w}: {v}");
     assert!(
         v[0].as_u64() <= v[1].as_u64(),
         "sideways scroll at {w}: {v}"
@@ -448,6 +440,7 @@ async fn a_400_character_line_in_the_editor_and_its_diff_never_widens_the_page_a
 
 /// Judges every visible text node (WCAG 1.4.3: 4.5:1) and fails on any under it.
 async fn assert_text_contrast(page: &mut Page, state: &str, at_least_judged: usize) {
+    settle(page).await;
     let r = page.eval(&contrast_js()).await;
     let rows = r["out"].as_array().unwrap();
     assert!(
@@ -545,24 +538,52 @@ fn ring_probe(scope: &str) -> String {
       const back = e => { for (let n = e.parentElement; n; n = n.parentElement) {
         const c = getComputedStyle(n).backgroundColor; const v = rgb(c);
         if (!/rgba\(.*, 0\)|transparent/.test(c)) return v; } return [255, 255, 255]; };
-      const rows = [];
+      const rows = [], unfocused = [];
       for (const e of document.querySelectorAll(SCOPE)) {
         if (e.getClientRects().length === 0) continue;
         e.focus({ focusVisible: true });
+        // Without a keyboard-focus ring the outline falls back to the text colour, which says
+        // nothing about the ring, so the row records whether the ring was really on. A disabled
+        // control cannot take focus and is judged on what it draws, as before.
+        if (!e.disabled && (document.activeElement !== e || !e.matches(':focus-visible'))) unfocused.push(e.id || e.className || e.tagName);
         const s = getComputedStyle(e), bg = back(e);
         rows.push([e.id || e.className || e.tagName, 'ring', ratio(rgb(s.outlineColor), bg)]);
         if (parseFloat(s.borderTopWidth) > 0) rows.push([e.id || e.className || e.tagName, 'border', ratio(rgb(s.borderTopColor), bg)]);
       }
       document.activeElement.blur();
-      return rows; })()"#;
+      return { rows, unfocused }; })()"#;
     with_wcag(&script.replace("SCOPE", &json!(scope).to_string()))
 }
 
 /// Focuses each control in `scope` and judges its ring and border against its backdrop.
 async fn assert_rings(page: &mut Page, state: &str, scope: &str, at_least: usize) {
-    page.press_key("Tab").await; // a key press makes script focus count as keyboard focus
-    let rows = page.eval(&ring_probe(scope)).await;
-    let rows = rows.as_array().unwrap();
+    settle(page).await;
+    // A reading counts only when every control really showed a keyboard-focus ring; a run
+    // where focus did not land is read again, and a ratio below 3:1 is never retried.
+    let mut out = Value::Null;
+    for attempt in 1..=5 {
+        // Start from the first control: Tab from the last one (or from the body after a
+        // reconnect dropped focus there) leaves the page for the browser, so it loses focus.
+        let first = format!("document.querySelector({scope:?}).focus() || true");
+        page.eval(&first).await;
+        page.press_key("Tab").await; // a key press makes script focus count as keyboard focus
+        page.wait_for_js("document.hasFocus()").await;
+        out = page.eval(&ring_probe(scope)).await;
+        if out["unfocused"].as_array().unwrap().is_empty() {
+            break;
+        }
+        eprintln!(
+            "RING-RETRY {state}: attempt {attempt}, unfocused {}",
+            out["unfocused"]
+        );
+        settle(page).await;
+    }
+    assert!(
+        out["unfocused"].as_array().unwrap().is_empty(),
+        "{state}: no keyboard-focus ring on {}",
+        out["unfocused"]
+    );
+    let rows = out["rows"].as_array().unwrap();
     assert!(
         rows.iter().filter(|r| r[1] == "ring").count() >= at_least,
         "{state}: {rows:?}"
@@ -1123,4 +1144,29 @@ async fn with_no_plan_the_banner_says_so_nothing_offers_approval_and_agents_stil
         .await;
     assert!(page.console_errors().await.is_empty());
     common::shared::shot(&mut page, "s5-no-plan.png", "").await;
+}
+
+/// A throwaway page whose button colour eases over two seconds once `go` is added.
+const TRANSITION_PAGE: &str = "data:text/html,<style>button{background:rgb(255,0,0);\
+    transition:background-color 2s linear}button.go{background:rgb(0,0,255)}</style>\
+    <button id=b>x</button>";
+
+#[tokio::test]
+async fn settle_waits_out_a_running_transition_so_a_probe_reads_the_steady_colour() {
+    let browser = chrome_or_skip!();
+    let mut page = browser.open(TRANSITION_PAGE).await;
+    page.wait_for_js("!!document.getElementById('b')").await;
+    let bg = "getComputedStyle(document.getElementById('b')).backgroundColor";
+    page.eval("(document.getElementById('b').classList.add('go'), getComputedStyle(document.getElementById('b')).backgroundColor, true)")
+        .await;
+    page.wait_for_js(&format!("{bg} !== 'rgb(255, 0, 0)'"))
+        .await;
+    let mid = page.eval(bg).await;
+    assert_ne!(
+        mid,
+        json!("rgb(0, 0, 255)"),
+        "the probe must land mid-transition"
+    );
+    settle(&mut page).await;
+    assert_eq!(page.eval(bg).await, json!("rgb(0, 0, 255)"));
 }
