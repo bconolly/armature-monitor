@@ -96,3 +96,4 @@
 | BUG-1-fix5 | done | 1 | base: d3fd76628f3d79560c9b08130fdfbacd410e7675, head: 4455aaa4e08a87c0bd04627cea01d54c1a184537, code: PASS, sec: PASS, cause: T42, 2 deferred, closed: code-1@1d, code-2@1d |
 | BUG-1-fix6 | done | 1 | base: 38a4c1b97509431f4c574335e255b2402973de16, head: 79bfc962698a9c8c8cf26808bdaee89539742a1f, code: PASS, sec: PASS, cause: T42, 2 deferred, closed: code-1@1d, code-2@1d |
 | FIX-2 | done | 1 | base: f9f580c9486cd13f257f396fa817715d8ff7ccbe, head: 4340854695c7e3033d468d5a7721d9941dcce08a, code: PASS, sec: PASS, 0 deferred, closed: none, msg: "Change route for both (Recommended)" |
+| FIX-3 | done | 2 | base: be23eb57578453837fc8349f2a45193da1863b3d, head: a05a441114f3dac5b691f8dcefc36573335ff78a, code: PASS, sec: PASS, 1 deferred, closed: code-1@2f, code-2@2f, sec-1@2f, sec-2@1d, msg: "Change route for both (Recommended)" |
