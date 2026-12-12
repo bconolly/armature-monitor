@@ -151,24 +151,20 @@ impl Event {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "SnapshotWire")]
 pub struct Snapshot {
+    // Defaults for absent input fields live on `SnapshotWire`.
     /// One entry per agent name, at most [`MAX_AGENTS`].
     pub agents: Vec<AgentState>,
     /// One entry per agent name, at most [`MAX_AGENTS`].
-    #[serde(default)]
     pub activity: Vec<AgentActivity>,
     /// Latest clock seen on a tick; never moves back.
-    #[serde(default)]
     pub now_ms: Option<u64>,
-    #[serde(default = "default_window")]
     pub active_window_ms: u64,
     pub tasks: Vec<TaskRow>,
     pub recent_edits: Vec<Edit>,
     pub gate_approved: bool,
     /// What the gate control shows; `Hidden` until the server has derived it.
-    #[serde(default)]
     pub gate: GateState,
     /// Slices in plan order; empty when there is no readable `plan.md`.
-    #[serde(default)]
     pub lane: Vec<LaneSlice>,
 }
 
@@ -580,10 +576,10 @@ mod tests {
         s.apply(&Event::Lane(vec![]));
         assert!(s.lane.is_empty());
         let old = r#"{"agents":[],"tasks":[],"plan_present":false,"recent_edits":[],"gate_approved":false}"#;
-        assert!(serde_json::from_str::<Snapshot>(old)
-            .unwrap()
-            .lane
-            .is_empty());
+        let old = serde_json::from_str::<Snapshot>(old).unwrap();
+        assert!(old.lane.is_empty() && old.activity.is_empty() && old.now_ms.is_none());
+        assert_eq!(old.active_window_ms, DEFAULT_ACTIVE_WINDOW_MS);
+        assert_eq!(old.gate, GateState::Hidden);
     }
 
     #[test]

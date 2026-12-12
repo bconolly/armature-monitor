@@ -18,10 +18,9 @@ pub fn protocols(token: &str) -> [String; 2] {
 }
 
 /// Delta kinds this client understands; any other kind is skipped.
-const KNOWN_KINDS: [&str; 10] = [
+const KNOWN_KINDS: [&str; 9] = [
     "agent",
     "tasks",
-    "plan",
     "edit",
     "gate",
     "gate_state",
@@ -246,6 +245,11 @@ mod tests {
         s.apply_text(&snap(1)).unwrap();
         assert_eq!(
             s.apply_text(r#"{"seq":2,"kind":"nope","data":null}"#),
+            Ok(false)
+        );
+        // The retired "plan" kind is now just another unknown kind.
+        assert_eq!(
+            s.apply_text(r#"{"seq":3,"kind":"plan","data":true}"#),
             Ok(false)
         );
         // Ignored, not consumed: the next known delta still applies.
