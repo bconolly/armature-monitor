@@ -54,4 +54,4 @@ Live region wording: lines are "<agent> started working/reviewing", "<agent> sta
 Last full run (cargo nextest run --workspace --no-fail-fast, outside the sandbox):
 689 tests run, 689 passed, 0 skipped, no SKIP lines. One earlier run of the same code failed
 browser_s3::a_concurrent_write_keeps_the_owners_text_disables_save_and_reload_recovers
-(open row S4-fix5-flaky-1); it then passed 5 of 5 alone and in the run above.
+once; it then passed 5 of 5 alone and in the run above.
