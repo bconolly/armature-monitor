@@ -79,7 +79,7 @@ Case against raw web-sys, which decides it:
 - `wgpu` built without any `--cfg` flag in this spike, so `build.sh` stays unchanged. It also returns a clean `Err` for both no-GPU shapes (section 1), which is what AC-38 needs.
 - The `Renderer` port in architecture.md (`init(canvas) -> Result<_, Unavailable>`, `frame(view)`) is the same abstraction either way, so the choice stays local to `crates/monitor-client/src/gpu/`. If wgpu's size ever matters, the port lets raw bindings replace it without touching core logic.
 
-Trade-off named: about 75 KB more optimised wasm and 35 more `Cargo.lock` entries (14 of them compiled for wasm32; the other 21 are native-only entries no build here compiles) in the lock file and the SBOM, in return for a stable typed API and no unstable cfg in the build. Against the strategic principle of reuse, wgpu is the mainstream Rust path; raw bindings would be a bespoke binding layer the team maintains.
+Trade-off named: about 75 KB more optimised wasm and 35 more `Cargo.lock` entries (14 of them compiled for wasm32; the other 21 never reach the shipped wasm, and 7 of those, naga, bit-set, bit-vec, codespan-reporting, half, libm and unicode-width, are built natively for tests through the naga dev-dependency of `monitor-client`) in the lock file and the SBOM, in return for a stable typed API and no unstable cfg in the build. Against the strategic principle of reuse, wgpu is the mainstream Rust path; raw bindings would be a bespoke binding layer the team maintains.
 
 ## Reproducing
 
