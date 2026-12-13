@@ -305,7 +305,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let p = t.path().join("f");
         let at = p.clone();
-        let raced = swap_while_reading(&p, "good", Duration::from_secs(1), move || {
+        let raced = swap_while_reading(&p, "good", Duration::from_secs(2), move || {
             let got = read_capped(&at, 64).unwrap_or_default();
             String::from_utf8_lossy(&got).into_owned()
         });

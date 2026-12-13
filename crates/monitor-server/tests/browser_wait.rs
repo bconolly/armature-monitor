@@ -33,10 +33,10 @@ async fn wait_for_js_retries_a_runtime_syntax_error_until_it_clears() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "SyntaxError")]
+#[should_panic(expected = "window.x === (: SyntaxError")]
 async fn wait_for_js_fails_at_once_on_a_syntax_error() {
     let Some(browser) = Browser::launch() else {
-        panic!("SyntaxError (no Chrome: skipped)");
+        panic!("window.x === (: SyntaxError (no Chrome: skipped)");
     };
     let mut page = browser.open("about:blank").await;
     page.wait_for_js("window.x === (").await;
