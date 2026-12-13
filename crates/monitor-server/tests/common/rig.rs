@@ -98,10 +98,23 @@ impl Rig {
             .and_then(|p| p.parse().ok())
             .expect("port in the launch url");
         self.stop_server();
-        let (child, url) = spawn_server(port, self.window, &self.project, &self.home);
-        self.child = child;
-        self.url = url.clone();
-        url
+        // Between the kill and the bind another local process could take the port, which
+        // makes the new server exit at once; try again a few times before failing the test.
+        const BIND_ATTEMPTS: u32 = 5;
+        for attempt in 1..=BIND_ATTEMPTS {
+            match try_spawn_server(port, self.window, &self.project, &self.home) {
+                Ok((child, url)) => {
+                    self.child = child;
+                    self.url = url.clone();
+                    return url;
+                }
+                Err(Spawn::Exited) if attempt < BIND_ATTEMPTS => {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                Err(e) => panic!("the server did not restart on port {port}: {e:?}"),
+            }
+        }
+        unreachable!("the last attempt returns or panics")
     }
 
     /// Kills the server; the project and its files stay.
@@ -198,6 +211,27 @@ impl Rig {
 
 /// Starts the binary on `port` (0 picks one) and returns it with the launch URL it printed.
 fn spawn_server(port: u16, window: u32, project: &Path, home: &Path) -> (Child, String) {
+    match try_spawn_server(port, window, project, home) {
+        Ok(started) => started,
+        Err(e) => panic!("the server did not print a launch line: {e:?}"),
+    }
+}
+
+/// Why a server start gave no launch line.
+#[derive(Debug)]
+enum Spawn {
+    /// The process ended before printing it, as when its port is already taken.
+    Exited,
+    /// It was still running 20 s later.
+    TimedOut,
+}
+
+fn try_spawn_server(
+    port: u16,
+    window: u32,
+    project: &Path,
+    home: &Path,
+) -> Result<(Child, String), Spawn> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_armature-monitor"))
         .args(["--port", &port.to_string(), "--active-window"])
         .arg(window.to_string())
@@ -222,14 +256,17 @@ fn spawn_server(port: u16, window: u32, project: &Path, home: &Path) -> (Child, 
     });
     let line = match rx.recv_timeout(Duration::from_secs(20)) {
         Ok(l) => l,
-        Err(_) => {
+        Err(e) => {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("the server printed no launch line in 20 s");
+            return Err(match e {
+                mpsc::RecvTimeoutError::Disconnected => Spawn::Exited,
+                mpsc::RecvTimeoutError::Timeout => Spawn::TimedOut,
+            });
         }
     };
     // "armature-monitor: open http://127.0.0.1:PORT/?launch=CODE"
-    (child, line.trim().rsplit(' ').next().unwrap().to_string())
+    Ok((child, line.trim().rsplit(' ').next().unwrap().to_string()))
 }
 
 /// ISO 8601 UTC with milliseconds, from the system clock (Hinnant's civil-date algorithm).

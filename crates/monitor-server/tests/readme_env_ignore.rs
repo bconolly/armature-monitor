@@ -20,17 +20,47 @@ fn read(name: &str) -> String {
     std::fs::read_to_string(workspace_root().join(name)).expect("read workspace file")
 }
 
+/// What `git check-ignore -v` names as the rule that ignores the file: `source:line:pattern`.
+/// The global ignore file and `.git/info/exclude` also ignore files here, so only a rule in
+/// this repo's own `.gitignore` counts.
+fn ignored_by_repo_gitignore(verbose_line: &str) -> bool {
+    let Some((rule, _path)) = verbose_line.split_once('\t') else {
+        return false;
+    };
+    let mut parts = rule.splitn(3, ':');
+    let (source, _line, pattern) = (parts.next(), parts.next(), parts.next());
+    source == Some(".gitignore") && pattern.is_some_and(|p| !p.starts_with('!'))
+}
+
 fn git_says_ignored() -> Option<bool> {
     let out = Command::new("git")
-        .args(["check-ignore", "-q", ENV_FILE])
+        .args(["check-ignore", "-v", ENV_FILE])
         .current_dir(workspace_root())
         .output()
         .ok()?;
     match out.status.code() {
-        Some(0) => Some(true),
+        Some(0) => Some(ignored_by_repo_gitignore(
+            String::from_utf8_lossy(&out.stdout).trim_end(),
+        )),
         Some(1) => Some(false),
         _ => None, // git missing or not a work tree: fall back to parsing
     }
+}
+
+#[test]
+fn only_a_rule_in_the_repo_gitignore_counts_as_ignoring_the_env_file() {
+    let line = |src: &str, pat: &str| format!("{src}:3:{pat}\t{ENV_FILE}");
+    assert!(ignored_by_repo_gitignore(&line(".gitignore", ENV_FILE)));
+    assert!(!ignored_by_repo_gitignore(&line(
+        ".git/info/exclude",
+        ENV_FILE
+    )));
+    assert!(!ignored_by_repo_gitignore(&line(
+        "/Users/x/.config/git/ignore",
+        ENV_FILE
+    )));
+    assert!(!ignored_by_repo_gitignore(&line(".gitignore", "!*.env")));
+    assert!(!ignored_by_repo_gitignore(""));
 }
 
 #[test]

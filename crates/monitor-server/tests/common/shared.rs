@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use serde_json::json;
+
 use super::browser::{Browser, Page, PageSetup};
 use super::rig::{Rig, DEV_ID};
 
@@ -167,11 +169,20 @@ const CONTRAST_SCRIPT: &str = r#"(() => {
 /// the text a bounded time to arrive before it tries again.
 pub async fn open_doc(page: &mut Page, name: &str) {
     const TRIES: u32 = 4;
-    let button = format!("#editor-docs button[data-doc='{name}']");
-    let enabled = format!("!!document.querySelector(\"{button}:not(:disabled)\")");
+    // The name goes into a CSS string and a JS string, so each is escaped for its own syntax.
+    let css_name = name
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\a ");
+    let button = format!("#editor-docs button[data-doc=\"{css_name}\"]");
+    let enabled = format!(
+        "!!document.querySelector({})",
+        json!(format!("{button}:not(:disabled)"))
+    );
     let loaded = format!(
         "document.getElementById('editor-text').value.length > 0 \
-         && document.getElementById('editor-label').innerText === 'Edit {name}'"
+         && document.getElementById('editor-label').innerText === {}",
+        json!(format!("Edit {name}"))
     );
     for _ in 0..TRIES {
         page.wait_for_js(&enabled).await;

@@ -19,6 +19,20 @@ async fn wait_for_js_retries_while_the_expression_throws_until_the_page_is_ready
 }
 
 #[tokio::test]
+async fn wait_for_js_retries_a_runtime_syntax_error_until_it_clears() {
+    let Some(browser) = Browser::launch() else {
+        eprintln!("SKIP browser_wait: no Chrome found (set CHROME=/path/to/chrome)");
+        return;
+    };
+    let mut page = browser.open("about:blank").await;
+    // JSON.parse of data still loading throws a SyntaxError that has stack frames.
+    page.eval("setTimeout(() => { window.__data = '{\"ok\":true}'; }, 700); true")
+        .await;
+    page.wait_for_js("JSON.parse(window.__data ?? '{').ok === true")
+        .await;
+}
+
+#[tokio::test]
 #[should_panic(expected = "SyntaxError")]
 async fn wait_for_js_fails_at_once_on_a_syntax_error() {
     let Some(browser) = Browser::launch() else {

@@ -387,6 +387,9 @@ async fn a_crash_after_the_plan_write_never_reads_approved() {
         .eval("document.getElementById('gate-note').innerText")
         .await;
     assert!(note.as_str().unwrap().contains("not accepted"), "{note}");
+    // While the fault is live the gate never reads Approved, whichever state it settles in.
+    assert!(!gate_text(&mut page).await.starts_with("Plan approved"));
+    assert!(!page.text().await.contains("Plan approved 0"));
 
     // With the fault gone, the ticked plan and no marker read Plan changed, never Approved.
     std::fs::remove_file(marker_path(&rig)).unwrap();

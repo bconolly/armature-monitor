@@ -555,6 +555,16 @@ fn ring_probe(scope: &str) -> String {
     with_wcag(&script.replace("SCOPE", &json!(scope).to_string()))
 }
 
+/// Puts keyboard focus on the first control in `scope` with a real Tab press, which is what
+/// makes script focus count as keyboard focus. It starts from the first control because Tab
+/// from the last one (or from the body after a reconnect dropped focus there) leaves the page
+/// for the browser, which loses focus.
+async fn tab_into_scope(page: &mut Page, scope: &str) {
+    let first = format!("document.querySelector({scope:?}).focus() || true");
+    page.eval(&first).await;
+    page.press_key("Tab").await;
+}
+
 /// Focuses each control in `scope` and judges its ring and border against its backdrop.
 async fn assert_rings(page: &mut Page, state: &str, scope: &str, at_least: usize) {
     settle(page).await;
@@ -562,11 +572,9 @@ async fn assert_rings(page: &mut Page, state: &str, scope: &str, at_least: usize
     // where focus did not land is read again, and a ratio below 3:1 is never retried.
     let mut out = Value::Null;
     for attempt in 1..=5 {
-        // Start from the first control: Tab from the last one (or from the body after a
-        // reconnect dropped focus there) leaves the page for the browser, so it loses focus.
-        let first = format!("document.querySelector({scope:?}).focus() || true");
-        page.eval(&first).await;
-        page.press_key("Tab").await; // a key press makes script focus count as keyboard focus
+        tab_into_scope(page, scope).await;
+        // Focus emulation is on for every page, so this is always true here; it only guards a
+        // run without emulation, where a page that lost focus would draw no ring.
         page.wait_for_js("document.hasFocus()").await;
         out = page.eval(&ring_probe(scope)).await;
         if out["unfocused"].as_array().unwrap().is_empty() {
@@ -1169,4 +1177,74 @@ async fn settle_waits_out_a_running_transition_so_a_probe_reads_the_steady_colou
     );
     settle(&mut page).await;
     assert_eq!(page.eval(bg).await, json!("rgb(0, 0, 255)"));
+}
+
+#[tokio::test]
+async fn tabbing_in_after_focus_left_the_last_control_keeps_focus_inside_the_page() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with_plan_dir();
+    let mut page = ready(&browser, &rig).await;
+    // The state a ring check can start from: focus was on the last control and then left it.
+    let last = "(() => { const all = [...document.querySelectorAll(ALL)]\
+        .filter(e => e.getClientRects().length > 0 && !e.disabled); \
+        const e = all[all.length - 1]; e.focus(); e.blur(); return all.length; })()";
+    let n = page
+        .eval(&last.replace("ALL", &json!(ALL_CONTROLS).to_string()))
+        .await;
+    assert!(n.as_u64().unwrap() >= 5, "controls found: {n}");
+    tab_into_scope(&mut page, ALL_CONTROLS).await;
+    let at = page
+        .eval(&format!(
+            "[document.activeElement !== document.body, \
+             !!document.activeElement.matches({}), document.hasFocus()]",
+            json!(ALL_CONTROLS)
+        ))
+        .await;
+    assert_eq!(at, json!([true, true, true]), "focus left the page: {at}");
+}
+
+/// A page that changes a colour from a script on every frame, with no CSS animation or
+/// transition for `getAnimations` to see. It runs for `FRAMES` frames, or for ever when 0.
+fn frame_loop_page(frames: u32) -> String {
+    let script = format!(
+        "const b = document.getElementById('b'); let n = 0; \
+         const step = () => {{ n++; b.style.backgroundColor = `rgb(${{n % 256}}, 0, 0)`; \
+         if ({frames} === 0 || n < {frames}) requestAnimationFrame(step); \
+         else {{ b.style.backgroundColor = 'rgb(0, 0, 255)'; window.__done = true; }} }}; \
+         requestAnimationFrame(step);"
+    );
+    format!("data:text/html,<button id=b>x</button><script>{script}</script>")
+}
+
+#[tokio::test]
+async fn settle_waits_for_a_script_driven_colour_change_that_has_no_animation_object() {
+    let browser = chrome_or_skip!();
+    let mut page = browser.open(&frame_loop_page(90)).await;
+    page.wait_for_js("!!document.getElementById('b').style.backgroundColor")
+        .await;
+    assert_eq!(
+        page.eval("document.getAnimations({ subtree: true }).length")
+            .await,
+        json!(0),
+        "nothing for the animation wait to see"
+    );
+    settle(&mut page).await;
+    assert_eq!(
+        page.eval("getComputedStyle(document.getElementById('b')).backgroundColor")
+            .await,
+        json!("rgb(0, 0, 255)"),
+        "read while the script was still changing the colour"
+    );
+}
+
+#[tokio::test]
+#[should_panic(expected = "never came to rest")]
+async fn settle_fails_when_the_colours_never_come_to_rest() {
+    let Some(browser) = Browser::launch() else {
+        panic!("never came to rest (no Chrome: skipped)");
+    };
+    let mut page = browser.open(&frame_loop_page(0)).await;
+    page.wait_for_js("!!document.getElementById('b').style.backgroundColor")
+        .await;
+    settle(&mut page).await;
 }

@@ -297,21 +297,19 @@ mod tests {
         }
     }
 
-    // The first read is late so that the swapper reaches its first stall before
-    // it, which makes the unlucky schedule happen every time.
+    // The swapper is held on a regular file until the first read has been taken and is then
+    // stalled again, so the unlucky schedule happens every time. The racing reads go on until
+    // a whole cycle of swaps has happened under them, whatever the scheduler does.
     #[test]
     fn the_swap_check_does_not_depend_on_the_swapper_being_scheduled() {
         let t = tempfile::tempdir().unwrap();
         let p = t.path().join("f");
         let at = p.clone();
-        let mut first = true;
-        let raced = swap_while_reading(&p, "good", Duration::from_secs(3), move || {
-            if std::mem::take(&mut first) {
-                std::thread::sleep(Duration::from_millis(100));
-            }
+        let raced = swap_while_reading(&p, "good", Duration::from_secs(1), move || {
             let got = read_capped(&at, 64).unwrap_or_default();
             String::from_utf8_lossy(&got).into_owned()
         });
+        // The helper's loop already waits for a whole cycle; this guards a change to it.
         assert!(raced >= 4, "only {raced} swaps happened under the reads");
     }
 
