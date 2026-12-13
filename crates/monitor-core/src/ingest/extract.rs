@@ -187,6 +187,8 @@ fn settle(s: &str, passes: usize, step: impl Fn(&str) -> String) -> Option<Strin
 /// Tools that Claude Code and the Armature harness emit. A name outside this
 /// list and the `mcp__server__tool` form is not forwarded: the redactor cannot
 /// tell an unrecognised secret from a name, so only a name we know is shown.
+/// It must be extended when Claude Code adds a tool, or the new tool shows as
+/// [`OTHER_TOOL`].
 const KNOWN_TOOLS: &[&str] = &[
     "Agent",
     "AskUserQuestion",
@@ -204,6 +206,7 @@ const KNOWN_TOOLS: &[&str] = &[
     "Grep",
     "KillBash",
     "KillShell",
+    "LSP",
     "LS",
     "ListMcpResourcesTool",
     "Monitor",
@@ -218,6 +221,7 @@ const KNOWN_TOOLS: &[&str] = &[
     "SendMessage",
     "Skill",
     "SlashCommand",
+    "StructuredOutput",
     "SubagentHandback",
     "Task",
     "TaskCreate",
@@ -226,6 +230,8 @@ const KNOWN_TOOLS: &[&str] = &[
     "TaskOutput",
     "TaskStop",
     "TaskUpdate",
+    "TeamCreate",
+    "TeamDelete",
     "TodoRead",
     "TodoWrite",
     "ToolSearch",
@@ -1251,14 +1257,28 @@ mod tests {
         }
 
         #[test]
-        fn tool_events_are_total_capped_and_plain(name in "\\PC{0,80}") {
+        fn tool_events_are_total_capped_and_plain(
+            name in prop_oneof![
+                prop::sample::select(KNOWN_TOOLS).prop_map(String::from),
+                "mcp__[a-z.-]{1,10}__[a-z_:]{1,10}",
+                "\\PC{0,80}",
+            ]
+        ) {
             let mut ex = Extractor::new();
             let block = json!({"type":"tool_use","id":"t","name":name,"input":{}});
-            for (_, tool) in tools(&run(&mut ex, &tool_line(None, Some(T), block))) {
+            let shown = tools(&run(&mut ex, &tool_line(None, Some(T), block)));
+            let known = (KNOWN_TOOLS.contains(&name.as_str()) || is_mcp_name(&name))
+                && redact(&name) == name;
+            // A known name is always shown as itself; anything else only as
+            // the generic label.
+            if known {
+                prop_assert_eq!(shown.len(), 1);
+                prop_assert_eq!(&shown[0].1, &name);
+            }
+            for (_, tool) in shown {
                 prop_assert!(!tool.is_empty() && tool.chars().count() <= MAX_TOOL_CHARS);
                 prop_assert!(tool.chars().all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c)));
-                prop_assert!(tool == OTHER_TOOL || tool == name);
-                prop_assert!(tool != name || KNOWN_TOOLS.contains(&name.as_str()) || is_mcp_name(&name));
+                prop_assert!(known && tool == name || tool == OTHER_TOOL);
             }
         }
 
