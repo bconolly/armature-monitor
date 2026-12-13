@@ -288,7 +288,12 @@ const CHAIN_CAP: usize = 8;
 pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
     let (start, mut end) = binding(c, i)?;
     for _ in 0..CHAIN_CAP {
-        let eq = end + run_len(c, end, is_inline_space);
+        // A value that swallowed its own trailing `=` (`a= b`) has the link.
+        let eq = if end > 0 && c[end - 1] == '=' && c.get(end) != Some(&'=') {
+            end - 1
+        } else {
+            end + run_len(c, end, is_inline_space)
+        };
         if c.get(eq) != Some(&'=') || matches!(c.get(eq + 1), Some('=' | '>' | '~')) {
             break;
         }
@@ -329,8 +334,8 @@ fn binding(c: &[char], i: usize) -> Option<(usize, usize)> {
     let name_end = j;
     if c.get(j) == Some(&'\\') && matches!(c.get(j + 1), Some('"')) {
         j += 2; // closing quote of a key inside an escaped JSON string
-    } else if matches!(c.get(j), Some('"') | Some('\'')) {
-        j += 1; // closing quote of a JSON-style key
+    } else if matches!(c.get(j), Some('"' | '\'' | '`')) {
+        j += 1; // closing quote of a JSON-style key, or a markdown span
     }
     j = skip_subscript(c, name_end, j);
     j += run_len(c, j, is_inline_space);
@@ -392,13 +397,21 @@ pub(super) fn skip_subscript(c: &[char], name_end: usize, j: usize) -> usize {
     }
 }
 
+/// Length of the compound assignment operator at `j` (`+=`, `-=`, `<<=`...).
+pub(super) fn compound_op(c: &[char], j: usize) -> Option<usize> {
+    const COMPOUND: [&str; 8] = ["+=", "??=", "||=", "&&=", ".=", "-=", "<<=", ">>="];
+    COMPOUND
+        .iter()
+        .find(|op| starts_with(c, j, op))
+        .map(|op| op.len())
+}
+
 /// Steps to the `=` of a compound assignment, or to the separator after the
 /// mark of TypeScript's `key?:` and `key!:` and of make's `key ?=`. Anything
 /// else is returned as is.
 fn skip_operator(c: &[char], j: usize) -> usize {
-    const COMPOUND: [&str; 8] = ["+=", "??=", "||=", "&&=", ".=", "-=", "<<=", ">>="];
-    if let Some(op) = COMPOUND.iter().find(|op| starts_with(c, j, op)) {
-        return j + op.len() - 1;
+    if let Some(len) = compound_op(c, j) {
+        return j + len - 1;
     }
     let Some(&mark @ ('?' | '!')) = c.get(j) else {
         return j;
@@ -417,7 +430,7 @@ const TYPE_CAP: usize = 128;
 
 /// The `=` that ends a type annotation starting at `j`. A comma, semicolon or
 /// closing bracket outside the type's own brackets ends the binding first.
-fn type_end(c: &[char], j: usize) -> Option<usize> {
+pub(super) fn type_end(c: &[char], j: usize) -> Option<usize> {
     // Not a quote (that is the value itself), and not our marker, or a chain
     // of `=` would lose one link on every pass.
     let first = *c.get(j)?;
@@ -705,19 +718,29 @@ pub(super) fn quoted_end(c: &[char], j: usize) -> Option<(usize, bool)> {
     }
 }
 
-/// A backtick literal (a JS template string, a markdown span) that opens at
-/// `j`, cut at the end of its line. Kept apart from [`quoted_end`], which curl
-/// arguments also use and where a backtick is a command substitution.
+/// A backtick literal (a JS template string, a markdown code span) that
+/// opens at `j`, cut at the end of its line. A markdown span closes on a run
+/// of backticks as long as the one that opened it. Kept apart from
+/// [`quoted_end`], which curl arguments also use and where a backtick is a
+/// command substitution.
 fn backtick_end(c: &[char], j: usize) -> Option<(usize, bool)> {
-    if c.get(j) != Some(&'`') {
+    let open = run_len(c, j, |ch| ch == '`');
+    if open == 0 {
         return None;
     }
-    let mut k = j + 1;
+    let mut k = j + open;
     loop {
         match c.get(k) {
-            None | Some('\n') => return Some((k.min(c.len()), false)),
-            Some('\\') => k += 2,
-            Some('`') => return Some((k + 1, true)),
+            None | Some('\n' | '\r') => return Some((k.min(c.len()), false)),
+            // A backslash carries the next char, but not over a line break.
+            Some('\\') if !matches!(c.get(k + 1), Some('\n' | '\r')) => k += 2,
+            Some('`') => {
+                let run = run_len(c, k, |ch| ch == '`');
+                if run == open {
+                    return Some((k + run, true));
+                }
+                k += run;
+            }
             Some(_) => k += 1,
         }
     }
@@ -1152,6 +1175,60 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_chain_link_whose_equals_touches_the_value_is_hidden() {
+        let (q, z) = ("Q".repeat(12), "Z".repeat(12));
+        for s in [
+            format!("token=\"{z}\"=\"{q}\""),
+            format!("token = \"{z}\"= \"{q}\""),
+            format!("token = {z}= {q}"),
+            format!("token = '{z}'='{q}'"),
+            format!("export TOKEN='{z}'=\"{q}\""),
+            format!("token = {z} ={q}"),
+        ] {
+            let out = redact(&s);
+            assert!(
+                !out.contains("QQQ") && !out.contains("ZZZ"),
+                "{s:?} -> {out:?}"
+            );
+            assert_eq!(redact(&out), out, "{s:?}");
+        }
+        assert_eq!(redact("token = a == b"), "token = [REDACTED] == b");
+        assert_eq!(redact("token = a=~ b"), "token = [REDACTED] b");
+        assert_eq!(redact("token = a=> b"), "token = [REDACTED] b");
+    }
+
+    #[test]
+    fn an_escaped_backtick_stays_inside_a_backtick_value() {
+        let out = redact("token = `a\\`QQQQQQQQQQQQ ZZZZZZZZZZZZ`");
+        assert!(!out.contains("ZZZ") && !out.contains("QQQ"), "{out:?}");
+    }
+
+    #[test]
+    fn backtick_shapes_around_the_value_are_hidden() {
+        let (q, z) = ("Q".repeat(12), "Z".repeat(12));
+        for s in [
+            format!("``token = {q} ` {z}``"),
+            format!("`token`: `{q}`"),
+            format!("token = ``a ``` {q}`` rest"),
+            format!("`token`: ``{q} ` {z}``"),
+            format!("token = `{q}\\\n{z}`"),
+        ] {
+            let out = redact(&s);
+            assert!(!out.contains("QQQ"), "{s:?} -> {out:?}");
+            assert_eq!(redact(&out), out, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn chain_and_backtick_shapes_are_fast_at_100k() {
+        let start = std::time::Instant::now();
+        for unit in ["token = a = ", "token=a=", "token = `a ", "token = ``a ` "] {
+            let _ = redact(&unit.repeat(100_000 / unit.len()));
+        }
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
+
+    #[test]
     fn minus_and_shift_assignments_to_a_key_are_redacted() {
         let q = "Q".repeat(12);
         for op in ["<<=", ">>="] {
@@ -1240,13 +1317,14 @@ pub(super) mod tests {
             op in prop::sample::select(vec!["=", ":", "-=", "<<=", ">>=", "+="]),
             open in prop::sample::select(vec!["", "\"", "'", "`"]),
             links in 1usize..6,
+            sep in prop::sample::select(vec![" = ", "=", "= ", " ="]),
         ) {
             let q = "Q".repeat(12);
             let close = open;
             let chain = (0..links)
                 .map(|_| format!("{open}{q}{close}"))
                 .collect::<Vec<_>>()
-                .join(" = ");
+                .join(sep);
             let s = format!("{pre}\ntoken {op} {chain}");
             let out = redact(&s);
             prop_assert!(!out.contains("QQQ"), "{:?} -> {:?}", s, out);
