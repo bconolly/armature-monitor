@@ -32,6 +32,8 @@ pub(crate) const MAX_ID_CHARS: usize = 128;
 const MAX_PATH_CHARS: usize = 512;
 /// Longest tool name shown; real names (including `mcp__server__tool`) are shorter.
 const MAX_TOOL_CHARS: usize = 64;
+/// Shown for a well-formed tool name that is not a known one.
+pub(crate) const OTHER_TOOL: &str = "other";
 /// Largest name, id or path handed to the redactor, well inside its own
 /// 16 KiB cap plus 4 KiB scan margin, so it always sees the whole text.
 const MAX_FIELD_BYTES: usize = 16 * 1024;
@@ -162,28 +164,100 @@ pub(crate) fn cleaned(s: &str, max: usize) -> Option<String> {
     if visible > MAX_FIELD_BYTES || s.len() > MAX_SCANNED_BYTES {
         return None;
     }
-    let cut = |t: &str| redact_line(t).chars().take(max).collect::<String>();
-    let mut out = cut(s);
-    for _ in 0..MAX_CUT_PASSES {
-        let next = cut(&out);
+    settle(s, MAX_CUT_PASSES, |t| {
+        redact_line(t).chars().take(max).collect::<String>()
+    })
+}
+
+/// Applies `step` until its output stops changing. Running out of `passes`
+/// first yields `None`: text that is still moving may still hold part of a
+/// secret, so it is refused rather than shown.
+fn settle(s: &str, passes: usize, step: impl Fn(&str) -> String) -> Option<String> {
+    let mut out = step(s);
+    for _ in 0..passes {
+        let next = step(&out);
         if next == out {
-            break;
+            return Some(out);
         }
         out = next;
     }
-    Some(out)
+    None
 }
 
-/// The tool's name when it is a short plain identifier that the redactor leaves alone. Anything
-/// else (spaces, control characters, a token-shaped string) is dropped, so no text from the
-/// transcript beyond a tool name can reach the page.
+/// Tools that Claude Code and the Armature harness emit. A name outside this
+/// list and the `mcp__server__tool` form is not forwarded: the redactor cannot
+/// tell an unrecognised secret from a name, so only a name we know is shown.
+const KNOWN_TOOLS: &[&str] = &[
+    "Agent",
+    "AskUserQuestion",
+    "Bash",
+    "BashOutput",
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "Edit",
+    "EnterPlanMode",
+    "EnterWorktree",
+    "ExitPlanMode",
+    "ExitWorktree",
+    "Glob",
+    "Grep",
+    "KillBash",
+    "KillShell",
+    "LS",
+    "ListMcpResourcesTool",
+    "Monitor",
+    "MultiEdit",
+    "NotebookEdit",
+    "NotebookRead",
+    "PushNotification",
+    "Read",
+    "ReadMcpResourceTool",
+    "RemoteTrigger",
+    "ScheduleWakeup",
+    "SendMessage",
+    "Skill",
+    "SlashCommand",
+    "SubagentHandback",
+    "Task",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskOutput",
+    "TaskStop",
+    "TaskUpdate",
+    "TodoRead",
+    "TodoWrite",
+    "ToolSearch",
+    "WebFetch",
+    "WebSearch",
+    "Workflow",
+    "Write",
+];
+
+/// `mcp__<server>__<tool>`, each part non-empty.
+fn is_mcp_name(n: &str) -> bool {
+    n.strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+        .is_some_and(|(server, tool)| !server.is_empty() && !tool.is_empty())
+}
+
+/// The tool's name when it is a short plain identifier that the redactor
+/// leaves alone: a known tool or an MCP tool as is, any other plain name as
+/// [`OTHER_TOOL`]. A name that is not plain (spaces, control characters, a
+/// token-shaped string) is dropped, so no text from the transcript beyond a
+/// tool name can reach the page.
 pub(crate) fn tool_name(block: &Value) -> Option<String> {
     let n = block["name"].as_str()?;
     let plain = !n.is_empty()
         && n.chars().count() <= MAX_TOOL_CHARS
         && n.chars()
             .all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c));
-    (plain && redact(n) == n).then(|| n.to_string())
+    if !(plain && redact(n) == n) {
+        return None;
+    }
+    let known = KNOWN_TOOLS.contains(&n) || is_mcp_name(n);
+    Some(if known { n } else { OTHER_TOOL }.to_string())
 }
 
 pub(crate) fn name_of(s: &str) -> String {
@@ -475,6 +549,55 @@ mod tests {
         let out = run(&mut ex, &tool_line(Some(AID), Some(T), bash));
         assert_eq!(tools(&out), [("developer".to_string(), "Bash".to_string())]);
         assert!(!serde_json::to_string(&out).unwrap().contains("hunter2"));
+    }
+
+    #[test]
+    fn a_cut_that_never_settles_is_refused() {
+        let grows = |t: &str| format!("{t}x");
+        assert_eq!(settle("a", 4, grows), None);
+        let shrinks_to_a_stop = |t: &str| {
+            t.chars()
+                .take(t.chars().count().saturating_sub(1).max(3))
+                .collect()
+        };
+        assert_eq!(settle("abcdef", 4, shrinks_to_a_stop), Some("abc".into()));
+        // Settling on exactly the last pass is still settled.
+        assert_eq!(settle("abcdefg", 4, shrinks_to_a_stop), Some("abc".into()));
+        assert_eq!(settle("abcdefgh", 4, shrinks_to_a_stop), None);
+    }
+
+    #[test]
+    fn an_unknown_tool_name_shows_a_generic_label() {
+        let mut ex = Extractor::new();
+        for unknown in [
+            "Zq9Lm2Xv7Kp4Rt8",
+            "mcp__only",
+            "mcp____x",
+            "mcp__a__",
+            "Edit2",
+            "edit",
+        ] {
+            let block = json!({"type":"tool_use","id":"t","name":unknown,"input":{}});
+            assert_eq!(
+                tools(&run(&mut ex, &tool_line(None, Some(T), block))),
+                [("main".to_string(), OTHER_TOOL.to_string())],
+                "{unknown:?}"
+            );
+        }
+        for known in [
+            "Agent",
+            "Bash",
+            "MultiEdit",
+            "SubagentHandback",
+            "mcp__claude-in-chrome__tabs_create",
+            "mcp__srv.a__tool:b",
+        ] {
+            let block = json!({"type":"tool_use","id":"t","name":known,"input":{}});
+            assert_eq!(
+                tools(&run(&mut ex, &tool_line(None, Some(T), block)))[0].1,
+                known
+            );
+        }
     }
 
     #[test]
@@ -1134,7 +1257,8 @@ mod tests {
             for (_, tool) in tools(&run(&mut ex, &tool_line(None, Some(T), block))) {
                 prop_assert!(!tool.is_empty() && tool.chars().count() <= MAX_TOOL_CHARS);
                 prop_assert!(tool.chars().all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c)));
-                prop_assert_eq!(tool, name.clone());
+                prop_assert!(tool == OTHER_TOOL || tool == name);
+                prop_assert!(tool != name || KNOWN_TOOLS.contains(&name.as_str()) || is_mcp_name(&name));
             }
         }
 
