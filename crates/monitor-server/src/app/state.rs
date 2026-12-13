@@ -286,7 +286,6 @@ mod tests {
             Event::Tick { now_ms: u64::MAX },
             Event::Gate { approved: true },
             Event::GateState(GateState::PlanChanged),
-            Event::PlanPresent(true),
             Event::Tasks(vec![]),
             Event::Lane(vec![LaneSlice {
                 name: "planted".into(),
@@ -296,12 +295,7 @@ mod tests {
         ]);
         let snap = st.subscribe().snapshot;
         assert_eq!(snap.now_ms, None);
-        assert!(
-            !snap.gate_approved
-                && snap.gate == GateState::Hidden
-                && !snap.plan_present
-                && snap.lane.is_empty()
-        );
+        assert!(!snap.gate_approved && snap.gate == GateState::Hidden && snap.lane.is_empty());
         assert_eq!(st.seq(), 1, "only the activity record was applied");
         st.tick(10);
         assert_eq!(st.subscribe().snapshot.now_ms, Some(10));

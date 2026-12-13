@@ -266,7 +266,7 @@ mod tests {
                 &before.tasks
             )
         );
-        assert!(!after.plan_present && after.agents.is_empty());
+        assert!(after.agents.is_empty());
     }
 
     #[tokio::test]

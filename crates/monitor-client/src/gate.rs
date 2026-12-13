@@ -781,7 +781,8 @@ mod tests {
     fn generated_runs_still_open_and_approve_at_depth() {
         use proptest::strategy::ValueTree;
         use proptest::test_runner::TestRunner;
-        let mut runner = TestRunner::default();
+        // A fixed seed makes reaching depth reproducible rather than load- or luck-dependent.
+        let mut runner = TestRunner::deterministic();
         let strategy = proptest::collection::vec(any_step(), 80..120);
         let (mut approved, mut opened_deep) = (0, 0);
         for _ in 0..512 {

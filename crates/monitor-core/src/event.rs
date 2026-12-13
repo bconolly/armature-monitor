@@ -94,8 +94,6 @@ pub struct Edit {
 pub enum Event {
     Agent(AgentState),
     Tasks(Vec<TaskRow>),
-    #[serde(rename = "plan")]
-    PlanPresent(bool),
     Edit(Edit),
     Gate {
         approved: bool,
@@ -151,28 +149,63 @@ impl Event {
 /// [`MAX_EDITS`] edits, so a repeat of an already evicted edit is re-added.
 /// Merge ordering across sources is tested in the hook-ingest task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "SnapshotWire")]
 pub struct Snapshot {
+    // Defaults for absent input fields live on `SnapshotWire`.
     /// One entry per agent name, at most [`MAX_AGENTS`].
     pub agents: Vec<AgentState>,
     /// One entry per agent name, at most [`MAX_AGENTS`].
-    #[serde(default)]
     pub activity: Vec<AgentActivity>,
     /// Latest clock seen on a tick; never moves back.
-    #[serde(default)]
     pub now_ms: Option<u64>,
-    #[serde(default = "default_window")]
     pub active_window_ms: u64,
     pub tasks: Vec<TaskRow>,
-    pub plan_present: bool,
     pub recent_edits: Vec<Edit>,
     pub gate_approved: bool,
     /// What the gate control shows; `Hidden` until the server has derived it.
-    #[serde(default)]
     pub gate: GateState,
     /// Slices in plan order; empty when there is no readable `plan.md`.
-    #[serde(default)]
     pub lane: Vec<LaneSlice>,
+}
+
+/// Wire shape of [`Snapshot`] on input. It stays strict about unknown fields but
+/// still accepts the retired `plan_present` key, which older snapshots carry.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SnapshotWire {
+    agents: Vec<AgentState>,
+    #[serde(default)]
+    activity: Vec<AgentActivity>,
+    #[serde(default)]
+    now_ms: Option<u64>,
+    #[serde(default = "default_window")]
+    active_window_ms: u64,
+    tasks: Vec<TaskRow>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    plan_present: Option<bool>,
+    recent_edits: Vec<Edit>,
+    gate_approved: bool,
+    #[serde(default)]
+    gate: GateState,
+    #[serde(default)]
+    lane: Vec<LaneSlice>,
+}
+
+impl From<SnapshotWire> for Snapshot {
+    fn from(w: SnapshotWire) -> Self {
+        Self {
+            agents: w.agents,
+            activity: w.activity,
+            now_ms: w.now_ms,
+            active_window_ms: w.active_window_ms,
+            tasks: w.tasks,
+            recent_edits: w.recent_edits,
+            gate_approved: w.gate_approved,
+            gate: w.gate,
+            lane: w.lane,
+        }
+    }
 }
 
 fn default_window() -> u64 {
@@ -187,7 +220,6 @@ impl Default for Snapshot {
             now_ms: None,
             active_window_ms: DEFAULT_ACTIVE_WINDOW_MS,
             tasks: Vec::new(),
-            plan_present: false,
             recent_edits: Vec::new(),
             gate_approved: false,
             gate: GateState::Hidden,
@@ -228,7 +260,6 @@ impl Snapshot {
                 }
             }
             Event::Tasks(t) => self.tasks = t.clone(),
-            Event::PlanPresent(p) => self.plan_present = *p,
             Event::Edit(ed) => {
                 // Keyed by source too, so one path cannot pre-empt another's edit.
                 let held = |x: &Edit| x.source == ed.source && x.id == ed.id;
@@ -481,10 +512,9 @@ mod tests {
             turn: 2,
             owner_accepted: true,
         }]));
-        s.apply(&Event::PlanPresent(true));
         s.apply(&Event::Gate { approved: true });
         assert_eq!(s.tasks.len(), 1);
-        assert!(s.plan_present && s.gate_approved);
+        assert!(s.gate_approved);
     }
 
     #[test]
@@ -523,7 +553,7 @@ mod tests {
         assert!(j.contains(r#""kind":"agent""#));
         assert_eq!(serde_json::from_str::<Event>(&j).unwrap(), e);
 
-        let e = Event::PlanPresent(true);
+        let e = Event::Tasks(vec![]);
         let j = serde_json::to_string(&e).unwrap();
         assert_eq!(serde_json::from_str::<Event>(&j).unwrap(), e);
     }
@@ -546,10 +576,10 @@ mod tests {
         s.apply(&Event::Lane(vec![]));
         assert!(s.lane.is_empty());
         let old = r#"{"agents":[],"tasks":[],"plan_present":false,"recent_edits":[],"gate_approved":false}"#;
-        assert!(serde_json::from_str::<Snapshot>(old)
-            .unwrap()
-            .lane
-            .is_empty());
+        let old = serde_json::from_str::<Snapshot>(old).unwrap();
+        assert!(old.lane.is_empty() && old.activity.is_empty() && old.now_ms.is_none());
+        assert_eq!(old.active_window_ms, DEFAULT_ACTIVE_WINDOW_MS);
+        assert_eq!(old.gate, GateState::Hidden);
     }
 
     #[test]
@@ -558,7 +588,6 @@ mod tests {
             (Event::Agent(agent("a", AgentStatus::Idle)), "agent"),
             (Event::Edit(edit("e")), "edit"),
             (Event::Tasks(vec![]), "tasks"),
-            (Event::PlanPresent(false), "plan"),
             (Event::Gate { approved: false }, "gate"),
             (Event::GateState(GateState::PlanChanged), "gate_state"),
             (
@@ -836,7 +865,6 @@ mod tests {
             prop_oneof![
                 arb_agent().prop_map(Event::Agent),
                 proptest::collection::vec(arb_task(), 0..4).prop_map(Event::Tasks),
-                any::<bool>().prop_map(Event::PlanPresent),
                 arb_edit().prop_map(Event::Edit),
                 any::<bool>().prop_map(|approved| Event::Gate { approved }),
                 arb_activity_event(),
@@ -872,7 +900,6 @@ mod tests {
             match e {
                 Event::Agent(_) => "agent",
                 Event::Tasks(_) => "tasks",
-                Event::PlanPresent(_) => "plan",
                 Event::Edit(_) => "edit",
                 Event::Gate { .. } => "gate",
                 Event::GateState(_) => "gate_state",
