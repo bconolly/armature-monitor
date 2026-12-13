@@ -279,10 +279,32 @@ fn wide_userinfo(c: &[char], start: usize, run: usize) -> Option<(usize, usize)>
     None
 }
 
+/// Links of a chained binding (`token = a = b = c`) followed past the first.
+const CHAIN_CAP: usize = 8;
+
+/// A binding, with the later links of a chain (`token = a = b`) taken too: a
+/// secret copied into several names is as secret in each. Only a lone `=`
+/// followed by a value chains, so `==`, `=>`, `=~` and a dangling `=` stay.
+pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
+    let (start, mut end) = binding(c, i)?;
+    for _ in 0..CHAIN_CAP {
+        let eq = end + run_len(c, end, is_inline_space);
+        if c.get(eq) != Some(&'=') || matches!(c.get(eq + 1), Some('=' | '>' | '~')) {
+            break;
+        }
+        let v = eq + 1 + run_len(c, eq + 1, is_inline_space);
+        match value_end(c, v, false) {
+            Some((_, next)) if next > v => end = next,
+            _ => break,
+        }
+    }
+    Some((start, end))
+}
+
 /// `password|passwd|secret|token|api_key|apikey` (also as part of a longer
 /// identifier, e.g. `DB_PASSWORD`) followed by `=` or `:`. Keeps the key and
 /// separator, redacts the value, which may sit on the next indented line.
-pub(super) fn assignment(c: &[char], i: usize) -> Option<(usize, usize)> {
+fn binding(c: &[char], i: usize) -> Option<(usize, usize)> {
     const KEYS: [&str; 12] = [
         "password",
         "passwd",
@@ -374,7 +396,7 @@ pub(super) fn skip_subscript(c: &[char], name_end: usize, j: usize) -> usize {
 /// mark of TypeScript's `key?:` and `key!:` and of make's `key ?=`. Anything
 /// else is returned as is.
 fn skip_operator(c: &[char], j: usize) -> usize {
-    const COMPOUND: [&str; 5] = ["+=", "??=", "||=", "&&=", ".="];
+    const COMPOUND: [&str; 8] = ["+=", "??=", "||=", "&&=", ".=", "-=", "<<=", ">>="];
     if let Some(op) = COMPOUND.iter().find(|op| starts_with(c, j, op)) {
         return j + op.len() - 1;
     }
@@ -487,7 +509,7 @@ fn continue_value(c: &[char], j: usize, m: (usize, usize), key_indent: usize) ->
         eol += run_len(c, eol, |ch| ch != '\n' && ch != '\r');
     }
     // A quote known to be closed ends the value; in doubt, fold on.
-    let closed = quoted_end(c, j).is_some_and(|(_, closed)| closed);
+    let closed = literal_end(c, j).is_some_and(|(_, closed)| closed);
     let Some(next) = next_line_start(c, eol).filter(|_| !closed) else {
         return m;
     };
@@ -683,6 +705,29 @@ pub(super) fn quoted_end(c: &[char], j: usize) -> Option<(usize, bool)> {
     }
 }
 
+/// A backtick literal (a JS template string, a markdown span) that opens at
+/// `j`, cut at the end of its line. Kept apart from [`quoted_end`], which curl
+/// arguments also use and where a backtick is a command substitution.
+fn backtick_end(c: &[char], j: usize) -> Option<(usize, bool)> {
+    if c.get(j) != Some(&'`') {
+        return None;
+    }
+    let mut k = j + 1;
+    loop {
+        match c.get(k) {
+            None | Some('\n') => return Some((k.min(c.len()), false)),
+            Some('\\') => k += 2,
+            Some('`') => return Some((k + 1, true)),
+            Some(_) => k += 1,
+        }
+    }
+}
+
+/// A quoted or backtick literal at `j`, and whether its end was found.
+fn literal_end(c: &[char], j: usize) -> Option<(usize, bool)> {
+    quoted_end(c, j).or_else(|| backtick_end(c, j))
+}
+
 /// End of a prefixed string literal at `j` (`r"x"`, `b'x'`, `br#"x"#`, `f"x"`),
 /// cut at the end of its line like any quoted value.
 fn prefixed_end(c: &[char], j: usize) -> Option<usize> {
@@ -710,7 +755,7 @@ fn value_end(c: &[char], j: usize, to_eol: bool) -> Option<(usize, usize)> {
         return Some((j, end));
     }
     c.get(j)?;
-    let literal = quoted_end(c, j)
+    let literal = literal_end(c, j)
         .map(|(end, _)| end)
         .or_else(|| prefixed_end(c, j));
     let quoted_end = if let Some(end) = literal {
@@ -1077,6 +1122,93 @@ pub(super) mod tests {
         }
     }
 
+    #[test]
+    fn a_chained_binding_hides_every_link() {
+        let (q, z) = ("Q".repeat(12), "Z".repeat(12));
+        for s in [
+            format!("token = {q} = {z}"),
+            format!("token = '{q}' = '{z}'"),
+            format!("token = {q} = {q} = {z}"),
+            format!("password: a = {q} = {z}"),
+        ] {
+            let out = redact(&s);
+            assert!(
+                !out.contains("QQQ") && !out.contains("ZZZ"),
+                "{s:?} -> {out:?}"
+            );
+            assert_eq!(redact(&out), out, "{s:?}");
+        }
+        // Only a single `=` chains: comparisons and a dangling `=` stay as before.
+        assert_eq!(redact("token = a == b"), "token = [REDACTED] == b");
+        assert_eq!(redact("token = a =~ b"), "token = [REDACTED] =~ b");
+        assert_eq!(redact("token = a => b"), "token = [REDACTED] => b");
+        assert_eq!(redact("token = Kind ="), "token = [REDACTED] =");
+        let nine = vec!["Q".repeat(12); 9].join(" = ");
+        assert!(!redact(&format!("token = {nine}")).contains("QQQ"));
+        assert_eq!(
+            redact("token = a =\nnext = 1"),
+            "token = [REDACTED] =\nnext = 1"
+        );
+    }
+
+    #[test]
+    fn minus_and_shift_assignments_to_a_key_are_redacted() {
+        let q = "Q".repeat(12);
+        for op in ["<<=", ">>="] {
+            for s in [
+                format!("token {op} \"{q}\""),
+                format!("cfg[\"token\"] {op} '{q}'"),
+                format!("password{op}{q}"),
+            ] {
+                let out = redact(&s);
+                assert!(!out.contains("QQQ"), "{s:?} -> {out:?}");
+                assert!(out.contains(op), "{s:?} -> {out:?}");
+                assert_eq!(redact(&out), out, "{s:?}");
+            }
+        }
+        for s in [
+            "token <= \"x\"",
+            "token >= \"x\"",
+            "token -> \"x\"",
+            "token << \"x\"",
+        ] {
+            assert_eq!(redact(s), s);
+        }
+    }
+
+    #[test]
+    fn a_backtick_value_is_taken_whole() {
+        let (q, z) = ("Q".repeat(12), "Z".repeat(12));
+        for s in [
+            format!("token = `{q} {z}`"),
+            format!("token: `{q} {z}` rest"),
+            format!("const apiKey = `{q} two {z}`;"),
+        ] {
+            let out = redact(&s);
+            assert!(
+                !out.contains("QQQ") && !out.contains("ZZZ"),
+                "{s:?} -> {out:?}"
+            );
+            assert_eq!(redact(&out), out, "{s:?}");
+        }
+        assert_eq!(redact("token: `x` rest"), "token: [REDACTED] rest");
+    }
+
+    #[test]
+    fn new_binding_shapes_are_fast() {
+        let start = std::time::Instant::now();
+        for unit in [
+            "token = a = ",
+            "token = a = b",
+            "token -= `",
+            "token <<= `a ",
+            "token = `",
+        ] {
+            let _ = redact(&unit.repeat(20_000 / unit.len()));
+        }
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
+
     proptest! {
         #[test]
         fn tag_word_steps_are_linear_in_input_length(
@@ -1099,6 +1231,26 @@ pub(super) mod tests {
             let s = format!("{pre}\ntoken: {tags}{}", "Q".repeat(20));
             let out = redact(&s);
             prop_assert!(!out.contains("QQQ"), "{:?}", out);
+            prop_assert_eq!(redact(&out), out);
+        }
+
+        #[test]
+        fn a_planted_secret_in_a_new_shape_is_hidden_and_output_stays_capped(
+            pre in "[^Q]{0,40}",
+            op in prop::sample::select(vec!["=", ":", "-=", "<<=", ">>=", "+="]),
+            open in prop::sample::select(vec!["", "\"", "'", "`"]),
+            links in 1usize..6,
+        ) {
+            let q = "Q".repeat(12);
+            let close = open;
+            let chain = (0..links)
+                .map(|_| format!("{open}{q}{close}"))
+                .collect::<Vec<_>>()
+                .join(" = ");
+            let s = format!("{pre}\ntoken {op} {chain}");
+            let out = redact(&s);
+            prop_assert!(!out.contains("QQQ"), "{:?} -> {:?}", s, out);
+            prop_assert!(out.len() <= s.len() + 10 * (links + 1), "{:?}", out);
             prop_assert_eq!(redact(&out), out);
         }
     }

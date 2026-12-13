@@ -20,13 +20,16 @@
 //!   password (unless the user is itself a token shape) and a comma-setter
 //!   `Authorization` value with no scheme are not covered. Nor are: a curl word
 //!   joined from several quoted pieces (`-u "name":pw`, `a:b"c d"`, `$'..'`);
-//!   a backtick value after a secret key (only its first word goes); a key
+//!   a backtick value that runs past its line end (it is cut there); a key
 //!   set by a call (`.set("token", "x")`), by a chain of subscripts
 //!   (`cfg["token"]["value"]`) or by an index that is not a string literal;
-//!   `-=`, `<<=` and other compound operators outside `+=`, `.=`, `??=`, `||=`
-//!   and `&&=`; and `Authorization` with a compound operator or a type
-//!   annotation. A YAML continuation at the key's own indent is a sibling, not
-//!   part of the value.
+//!   compound operators outside `+=`, `-=`, `<<=`, `>>=`, `.=`, `??=`, `||=`
+//!   and `&&=` (`^=`, `|=`, `*=`, `/=`, `%=`, `&=`); a chain of `=` bindings
+//!   past its ninth link (`token = a = b` hides every link up to there, joined
+//!   by a lone `=` only); and `Authorization` with a compound operator or a
+//!   type annotation. A backtick value is hidden to its closing backtick. A
+//!   YAML continuation at the key's own indent is a sibling, not part of the
+//!   value.
 //!   Accepted over-redaction (fail closed): a JWT segment longer than 1 KiB
 //!   is taken whole; token prefixes need no word boundary (`task_live_` plus
 //!   ten letters reads as a Stripe key); a URL tail of digits followed by
