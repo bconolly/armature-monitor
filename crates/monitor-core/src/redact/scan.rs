@@ -732,8 +732,9 @@ fn backtick_end(c: &[char], j: usize) -> Option<(usize, bool)> {
     loop {
         match c.get(k) {
             None | Some('\n' | '\r') => return Some((k.min(c.len()), false)),
-            // A backslash carries the next char, but not over a line break.
-            Some('\\') if !matches!(c.get(k + 1), Some('\n' | '\r')) => k += 2,
+            // A backslash carries the next char, even a line break: in doubt
+            // the value runs on, which hides more.
+            Some('\\') => k += 2,
             Some('`') => {
                 let run = run_len(c, k, |ch| ch == '`');
                 if run == open {
@@ -1216,6 +1217,18 @@ pub(super) mod tests {
             let out = redact(&s);
             assert!(!out.contains("QQQ"), "{s:?} -> {out:?}");
             assert_eq!(redact(&out), out, "{s:?}");
+        }
+        // A backslash before a line break carries the value over it.
+        for s in [
+            format!("token = `{q}\\\n{z}`\nnext = 1"),
+            format!("token = `a\\\n{q}`\nnext = 1"),
+        ] {
+            let out = redact(&s);
+            assert!(
+                !out.contains("ZZZ") && !out.contains("QQQ"),
+                "{s:?} -> {out:?}"
+            );
+            assert!(out.ends_with("\nnext = 1"), "{s:?} -> {out:?}");
         }
     }
 

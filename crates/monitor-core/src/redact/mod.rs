@@ -20,8 +20,8 @@
 //!   password (unless the user is itself a token shape) and a comma-setter
 //!   `Authorization` value with no scheme are not covered. Nor are: a curl word
 //!   joined from several quoted pieces (`-u "name":pw`, `a:b"c d"`, `$'..'`);
-//!   a backtick value that runs past its line end (it is cut there, and a
-//!   backslash does not carry it over the break); a key
+//!   a backtick value that runs past its line end (it is cut there, unless a
+//!   backslash precedes the break, which carries the value over it); a key
 //!   set by a call (`.set("token", "x")`), by a chain of subscripts
 //!   (`cfg["token"]["value"]`) or by an index that is not a string literal;
 //!   compound operators outside `+=`, `-=`, `<<=`, `>>=`, `.=`, `??=`, `||=`
@@ -30,7 +30,8 @@
 //!   by a lone `=` only; a value that ends in `=` joins the next link, so
 //!   base64 padding before a word is over-redacted). A backtick value is
 //!   hidden to its closing run of backticks (a markdown span of the same run
-//!   length), and a backticked key is read. `Authorization` with a type
+//!   length), and a key in single backticks is read (a key inside a
+//!   double-backtick span is not). `Authorization` with a type
 //!   annotation (`: string =`) or a compound operator is read for `Basic`. A
 //!   YAML continuation at the key's own indent is a sibling, not part of the
 //!   value.
