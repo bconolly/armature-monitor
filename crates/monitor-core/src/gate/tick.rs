@@ -156,9 +156,9 @@ impl Headings {
                 }
             }
         }
-        let item = ["- ", "* ", "+ "]
-            .iter()
-            .any(|m| line.strip_prefix(m).is_some_and(|t| !t.trim().is_empty()));
+        let item = indent == 0
+            && line.starts_with(['-', '*', '+'])
+            && list_marker(line).is_some_and(|t| !t.trim().is_empty());
         let heading_line = atx_level(body).is_some() && indent <= 3;
         // Only an unindented line that is not an item, and follows a break, ends the list.
         if list_marker(body).is_some() {
@@ -182,7 +182,10 @@ impl Headings {
 
 /// The text after a list marker, when the line starts with one.
 fn list_marker(body: &str) -> Option<&str> {
-    if let Some(r) = ["- ", "* ", "+ "].iter().find_map(|m| body.strip_prefix(m)) {
+    if let Some(r) = body
+        .strip_prefix(['-', '*', '+'])
+        .filter(|r| r.starts_with([' ', '\t']))
+    {
         return Some(r);
     }
     let digits = body.bytes().take_while(u8::is_ascii_digit).count();
@@ -208,38 +211,41 @@ fn inside_container(mut body: &str) -> bool {
     nested && (atx_level(body).is_some_and(|l| l <= 2) || is_underline(body))
 }
 
-/// HTML that a reader does not see as the lines it is written in: a comment, a raw-text block
-/// such as `<pre>`, or any block that starts with a tag, which runs to the next blank line.
-/// A line that merely looks like one is refused too, so doubt only ever removes a line.
+/// HTML that a reader does not see as the lines it is written in: a comment, a block that runs
+/// to its own closing text such as `<pre>` or `<?`, or any block that starts with a tag, which
+/// runs to the next blank line. A line that merely looks like one is refused too, so doubt only
+/// ever removes a line.
 #[derive(Default)]
 enum Html {
     #[default]
     Clear,
-    Comment,
-    /// Runs to a line holding this closing tag, blank lines or not.
-    Raw(&'static str),
+    /// Whether it sits in a tag block, which carries on after the comment ends.
+    Comment(bool),
+    /// Runs to a line holding this text, blank lines or not.
+    Until(&'static str),
     Block,
 }
 
+/// Raw-text tags and the exact closing tag that ends them.
 const RAW_TAGS: [(&str, &str); 4] = [
-    ("<pre", "</pre"),
-    ("<script", "</script"),
-    ("<style", "</style"),
-    ("<textarea", "</textarea"),
+    ("<pre", "</pre>"),
+    ("<script", "</script>"),
+    ("<style", "</style>"),
+    ("<textarea", "</textarea>"),
 ];
 
 impl Html {
     /// Takes the next line outside every fence. True when the line starts in, or is, HTML.
     fn covers(&mut self, line: &str) -> bool {
         match *self {
-            Html::Comment => {
+            Html::Comment(block) => {
                 if let Some(at) = line.find("-->") {
-                    *self = Html::Clear;
+                    *self = if block { Html::Block } else { Html::Clear };
                     self.open_comment(&line[at + 3..]);
                 }
                 return true;
             }
-            Html::Raw(close) => {
+            Html::Until(close) => {
                 if line.to_ascii_lowercase().contains(close) {
                     *self = Html::Clear;
                 }
@@ -250,6 +256,7 @@ impl Html {
                     *self = Html::Clear;
                     return false;
                 }
+                self.open_comment(line);
                 return true;
             }
             Html::Clear => {}
@@ -259,33 +266,51 @@ impl Html {
             .strip_prefix('<')
             .and_then(|r| r.chars().next())
             .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
-        self.open_comment(line);
         // A comment ends at the line that holds its end, so it never runs on as a block.
-        if tag && matches!(self, Html::Clear) && !body.starts_with("<!--") {
-            let lower = body.to_ascii_lowercase();
-            let raw = RAW_TAGS.iter().find(|(open, _)| {
-                lower
-                    .strip_prefix(open)
-                    .is_some_and(|r| r.is_empty() || r.starts_with([' ', '\t', '>']))
-            });
-            *self = match raw {
-                Some((_, close)) if lower.contains(close) => Html::Clear,
-                Some((_, close)) => Html::Raw(close),
-                None => Html::Block,
-            };
+        if tag && !body.starts_with("<!--") {
+            *self = Self::start_of(body);
         }
+        self.open_comment(line);
         tag
     }
 
-    /// Opens a comment for the last `<!--` in `rest` that no `-->` after it closes.
+    /// The state a tag line leaves. A closing text on the opening line ends it there.
+    fn start_of(body: &str) -> Html {
+        let lower = body.to_ascii_lowercase();
+        let raw = RAW_TAGS.iter().find(|(open, _)| {
+            lower
+                .strip_prefix(open)
+                .is_some_and(|r| r.is_empty() || r.starts_with([' ', '\t', '>']))
+        });
+        let (close, skip) = match raw {
+            Some((open, close)) => (*close, open.len()),
+            None if lower.starts_with("<?") => ("?>", 2),
+            None if lower.starts_with("<![cdata[") => ("]]>", 9),
+            None if lower.starts_with("<!") => (">", 2),
+            None => return Html::Block,
+        };
+        if lower[skip..].contains(close) {
+            Html::Clear
+        } else {
+            Html::Until(close)
+        }
+    }
+
+    /// Opens a comment for the last `<!--` in `rest` that no `-->` after it closes. Raw
+    /// blocks hold `<!--` as plain text, so they are left alone.
     fn open_comment(&mut self, rest: &str) {
+        let block = match self {
+            Html::Clear => false,
+            Html::Block => true,
+            _ => return,
+        };
         let mut from = 0;
         while let Some(at) = rest[from..].find("<!--") {
             let start = from + at + 4;
             match rest[start..].find("-->") {
                 Some(end) => from = start + end + 3,
                 None => {
-                    *self = Html::Comment;
+                    *self = Html::Comment(block);
                     return;
                 }
             }
@@ -504,6 +529,9 @@ mod tests {
     fn a_tab_or_deep_indented_heading_or_underline_in_a_list_item_is_doubtful() {
         for body in [
             "- item\n\t# Other\n{L}",
+            "-\t# Other\n{L}",
+            "*\t## Other\n{L}",
+            "+\t---\n{L}",
             "- item\n\t## Other\n{L}",
             "- item\n    # Other\n{L}",
             "- item\n \t# Other\n{L}",
@@ -529,6 +557,14 @@ mod tests {
             "<script>\n\n{L}\n</script>",
             "<?php\n{L}",
             "<!DOCTYPE x\n{L}",
+            "<?x\n\n{L}\n?>",
+            "<!X\n\n{L}\n>",
+            "<![CDATA[\n\n{L}\n]]>",
+            "<pre>\n</prex\n\n{L}\n</pre>",
+            "<pre>\n</pre x\n\n{L}\n</pre>",
+            "<div>\n<!--\n\n{L}\n-->",
+            "<div>\n<!-- a\n-->\n<!--\n\n{L}\n-->",
+            "<div>\n<!-- a\n-->\n{L}",
         ] {
             assert_doubtful(body);
         }
@@ -538,6 +574,11 @@ mod tests {
     fn a_comment_or_block_that_has_ended_leaves_the_line_live() {
         for body in [
             "<!-- note -->\n{L}",
+            "<?x ?>\n{L}",
+            "<!X>\n{L}",
+            "<![CDATA[ x ]]>\n{L}",
+            "<?x\n\n?>\n{L}",
+            "<pre>\n\n</pre>\n{L}",
             "<!--\nnote\n-->\n{L}",
             "<div>\n\n{L}",
             "<pre>x</pre>\n{L}",
@@ -1122,12 +1163,15 @@ mod tests {
         fn a_line_in_open_html_is_never_ticked(
             open in prop::sample::select(vec![
                 "<!--", "<!-- note", "text <!--", "<div>", "<details>", "</div>", "<?x",
-                "<pre>", "<script src=a>", "<style>", "<textarea>",
+                "<pre>", "<script src=a>", "<style>", "<textarea>", "<![CDATA[", "<!X",
             ]),
             filler in prop::collection::vec("[a-z ]{0,6}", 0..3),
             eol in prop::sample::select(vec!["\n", "\r\n"]),
         ) {
-            let raw = ["<pre>", "<script src=a>", "<style>", "<textarea>"].contains(&open);
+            let raw = [
+                "<pre>", "<script src=a>", "<style>", "<textarea>", "<?x", "<![CDATA[", "<!X",
+            ]
+            .contains(&open);
             let mut lines = vec![HEADING.to_string(), open.to_string()];
             // Raw text runs through blank lines; the other blocks end at one.
             lines.extend(filler.into_iter().filter(|f| raw || !f.trim().is_empty()));
@@ -1139,7 +1183,7 @@ mod tests {
         #[test]
         fn a_heading_in_a_nested_block_makes_the_line_after_it_doubtful(
             prefix in prop::sample::select(
-                vec!["> ", ">", "> > ", "- ", "* ", "+ ", "1. ", "12) ", "\t", "  \t", "    ", "  ", " "]),
+                vec!["> ", ">", "> > ", "- ", "* ", "+ ", "-\t", "*\t", "+\t", "1. ", "12) ", "\t", "  \t", "    ", "  ", " "]),
             text in prop::sample::select(vec!["# Other", "## Other", "#", "##\tOther"]),
             eol in prop::sample::select(vec!["\n", "\r\n"]),
         ) {

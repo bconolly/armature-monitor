@@ -83,7 +83,6 @@ fn plan_changed() -> Reply {
     reason(409, "plan_changed")
 }
 
-/// Moves the transaction one step; a transition the table forbids is a bug, not a request error.
 fn marker_refusal(e: StoreError) -> Refusal {
     Refusal {
         failure: Failure::MarkerWrite,
@@ -91,6 +90,7 @@ fn marker_refusal(e: StoreError) -> Refusal {
     }
 }
 
+/// Moves the transaction one step; a transition the table forbids is a bug, not a request error.
 fn advance(step: &mut Step, outcome: Outcome) -> Result<(), Refusal> {
     *step = step
         .apply(outcome)

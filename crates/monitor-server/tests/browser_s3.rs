@@ -393,6 +393,8 @@ async fn an_unreadable_marker_stops_the_approval_before_the_plan_is_ticked() {
     // With the fault gone the untouched plan is still waiting for review, never Approved.
     std::fs::remove_file(marker_path(&rig)).unwrap();
     page.click("#gate-cancel").await;
+    page.wait_for_text("Review and approve plan").await;
+    assert_eq!(gate_text(&mut page).await, "Review and approve plan");
     assert!(!gate_text(&mut page).await.starts_with("Plan approved"));
     assert!(!page.text().await.contains("Plan approved 0"));
     // The refused approval is the one failed request Chrome logs.
