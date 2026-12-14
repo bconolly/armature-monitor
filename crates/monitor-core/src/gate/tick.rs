@@ -215,20 +215,39 @@ fn inside_container(mut body: &str) -> bool {
 /// to its own closing text such as `<pre>` or `<?`, or any block that starts with a tag, which
 /// runs to the next blank line. A line that merely looks like one is refused too, so doubt only
 /// ever removes a line.
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 enum Html {
     #[default]
     Clear,
-    /// Whether it sits in a tag block, which carries on after the comment ends.
-    Comment(bool),
+    /// What the comment sits in, which carries on after the comment ends.
+    Comment(Resume),
     /// Runs to a line holding this text, blank lines or not.
     Until(&'static str),
     Block,
 }
 
+#[derive(Clone, Copy)]
+enum Resume {
+    Clear,
+    Block,
+    Until(&'static str),
+}
+
+impl From<Resume> for Html {
+    fn from(r: Resume) -> Self {
+        match r {
+            Resume::Clear => Html::Clear,
+            Resume::Block => Html::Block,
+            Resume::Until(close) => Html::Until(close),
+        }
+    }
+}
+
+const PRE_CLOSE: &str = "</pre>";
+
 /// Raw-text tags and the exact closing tag that ends them.
 const RAW_TAGS: [(&str, &str); 4] = [
-    ("<pre", "</pre>"),
+    ("<pre", PRE_CLOSE),
     ("<script", "</script>"),
     ("<style", "</style>"),
     ("<textarea", "</textarea>"),
@@ -238,17 +257,8 @@ impl Html {
     /// Takes the next line outside every fence. True when the line starts in, or is, HTML.
     fn covers(&mut self, line: &str) -> bool {
         match *self {
-            Html::Comment(block) => {
-                if let Some(at) = line.find("-->") {
-                    *self = if block { Html::Block } else { Html::Clear };
-                    self.open_comment(&line[at + 3..]);
-                }
-                return true;
-            }
-            Html::Until(close) => {
-                if line.to_ascii_lowercase().contains(close) {
-                    *self = Html::Clear;
-                }
+            Html::Comment(_) | Html::Until(_) => {
+                self.feed(line);
                 return true;
             }
             Html::Block => {
@@ -256,7 +266,7 @@ impl Html {
                     *self = Html::Clear;
                     return false;
                 }
-                self.open_comment(line);
+                self.feed(line);
                 return true;
             }
             Html::Clear => {}
@@ -268,51 +278,66 @@ impl Html {
             .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
         // A comment ends at the line that holds its end, so it never runs on as a block.
         if tag && !body.starts_with("<!--") {
-            *self = Self::start_of(body);
+            let (state, skip) = Self::start_of(body);
+            *self = state;
+            self.feed(&body[skip..]);
+        } else {
+            self.feed(line);
         }
-        self.open_comment(line);
         tag
     }
 
-    /// The state a tag line leaves. A closing text on the opening line ends it there.
-    fn start_of(body: &str) -> Html {
+    /// The state a tag line leaves and how much of the line the opener takes up. Its closing
+    /// text may be on the same line, which `feed` then finds.
+    fn start_of(body: &str) -> (Html, usize) {
         let lower = body.to_ascii_lowercase();
         let raw = RAW_TAGS.iter().find(|(open, _)| {
             lower
                 .strip_prefix(open)
                 .is_some_and(|r| r.is_empty() || r.starts_with([' ', '\t', '>']))
         });
-        let (close, skip) = match raw {
-            Some((open, close)) => (*close, open.len()),
-            None if lower.starts_with("<?") => ("?>", 2),
-            None if lower.starts_with("<![cdata[") => ("]]>", 9),
-            None if lower.starts_with("<!") => (">", 2),
-            None => return Html::Block,
-        };
-        if lower[skip..].contains(close) {
-            Html::Clear
-        } else {
-            Html::Until(close)
+        match raw {
+            Some((open, close)) => (Html::Until(close), open.len()),
+            None if lower.starts_with("<?") => (Html::Until("?>"), 2),
+            None if lower.starts_with("<![cdata[") => (Html::Until("]]>"), 9),
+            None if lower.starts_with("<!") => (Html::Until(">"), 2),
+            None => (Html::Block, 0),
         }
     }
 
-    /// Opens a comment for the last `<!--` in `rest` that no `-->` after it closes. Raw
-    /// blocks hold `<!--` as plain text, so they are left alone.
-    fn open_comment(&mut self, rest: &str) {
-        let block = match self {
-            Html::Clear => false,
-            Html::Block => true,
-            _ => return,
-        };
-        let mut from = 0;
-        while let Some(at) = rest[from..].find("<!--") {
-            let start = from + at + 4;
-            match rest[start..].find("-->") {
-                Some(end) => from = start + end + 3,
-                None => {
-                    *self = Html::Comment(block);
-                    return;
+    /// Follows the state through some text of a line, left to right, so text after a closer or
+    /// after a comment's end is read in the state it leaves. Only `<pre>`, among the blocks
+    /// that run to a closing text, lets `<!--` open a comment: the others hold it as text.
+    fn feed(&mut self, mut rest: &str) {
+        loop {
+            let lower = rest.to_ascii_lowercase();
+            let (resume, closer) = match *self {
+                Html::Comment(resume) => match rest.find("-->") {
+                    Some(at) => {
+                        *self = resume.into();
+                        rest = &rest[at + 3..];
+                        continue;
+                    }
+                    None => return,
+                },
+                Html::Clear => (Resume::Clear, None),
+                Html::Block => (Resume::Block, None),
+                Html::Until(close) => (Resume::Until(close), Some(close)),
+            };
+            let closes = closer.and_then(|c| lower.find(c).map(|at| (at, c.len())));
+            let opens = (closer.is_none() || closer == Some(PRE_CLOSE))
+                .then(|| rest.find("<!--"))
+                .flatten();
+            match (opens, closes) {
+                (Some(o), c) if c.is_none_or(|(at, _)| o < at) => {
+                    *self = Html::Comment(resume);
+                    rest = &rest[o + 4..];
                 }
+                (_, Some((at, len))) => {
+                    *self = Html::Clear;
+                    rest = &rest[at + len..];
+                }
+                _ => return,
             }
         }
     }
@@ -356,9 +381,9 @@ fn find_approval(text: &str) -> Result<Found, TickError> {
             headings.above = Above::Closed;
             approval_paragraph = false;
         } else {
-            let hidden = html.covers(line);
+            let hidden = html.covers(seen);
             let before = headings.section;
-            let underlined = headings.take(line);
+            let underlined = headings.take(seen);
             // A heading in HTML never enters the section, and may be the end of it.
             if hidden
                 && matches!(headings.section, Section::Inside)
@@ -565,9 +590,39 @@ mod tests {
             "<div>\n<!--\n\n{L}\n-->",
             "<div>\n<!-- a\n-->\n<!--\n\n{L}\n-->",
             "<div>\n<!-- a\n-->\n{L}",
+            "<pre><!--\n</pre>\n\n{L}\n-->",
+            "<pre>\n</pre><!--\n\n{L}\n-->",
+            "<?x\n?><!--\n\n{L}\n-->",
+            "<!X\n><!--\n\n{L}\n-->",
+            "<pre>\n<!--\n</pre>\n\n{L}\n-->",
+            "<pre>\n<!--\n-->\n\n{L}\n</pre>",
+            "<![CDATA[\n]]><!--\n\n{L}\n-->",
+            "<pre>x</pre><!--\n\n{L}\n-->",
         ] {
             assert_doubtful(body);
         }
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_hide_html_on_the_first_line() {
+        for (open, close) in [
+            ("<?x", "?>"),
+            ("<!X", ">"),
+            ("<![CDATA[", "]]>"),
+            ("<pre>", "</pre>"),
+            ("<div>", ""),
+            ("<!--", "-->"),
+        ] {
+            let src = format!("\u{feff}{open}\n{HEADING}\n{LINE}\n{close}\n");
+            assert_eq!(
+                tick_plan_approved(src.as_bytes()),
+                Err(TickError::Missing),
+                "{open}"
+            );
+        }
+        // Without HTML the mark is only a mark.
+        let src = format!("\u{feff}# T\n{HEADING}\n{LINE}\n");
+        assert!(tick_plan_approved(src.as_bytes()).is_ok_and(|t| t.changed));
     }
 
     #[test]
@@ -1157,6 +1212,29 @@ mod tests {
             let lines = [HEADING, above, rule.as_str(), LINE];
             let src = (lines.join("\n").replace('\n', eol) + eol).into_bytes();
             prop_assert!(tick_plan_approved(&src).is_ok_and(|t| t.changed));
+        }
+
+        #[test]
+        fn a_comment_opened_around_a_closer_hides_the_lines_after_it(
+            pair in prop::sample::select(vec![
+                ("<pre>", "</pre><!--"),
+                ("<pre><!--", "</pre>"),
+                ("<pre>", "<!-- x </pre> <!--"),
+                ("<pre>x</pre><!--", ""),
+                ("<?x", "?><!--"),
+                ("<!X", "><!--"),
+                ("<![CDATA[", "]]><!--"),
+                ("<div><!--", ""),
+            ]),
+            blanks in 0usize..3,
+            eol in prop::sample::select(vec!["\n", "\r\n"]),
+        ) {
+            let mut lines = vec![HEADING.to_string(), pair.0.to_string()];
+            lines.extend((!pair.1.is_empty()).then(|| pair.1.to_string()));
+            lines.extend(std::iter::repeat_n(String::new(), blanks));
+            lines.extend([LINE.to_string(), "-->".to_string()]);
+            let src = (lines.join(eol) + eol).into_bytes();
+            prop_assert_eq!(tick_plan_approved(&src), Err(TickError::Missing));
         }
 
         #[test]
