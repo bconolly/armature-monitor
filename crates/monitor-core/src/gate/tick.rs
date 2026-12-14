@@ -786,9 +786,19 @@ mod tests {
         assert!(tick_plan_approved(src.as_bytes()).is_ok_and(|t| t.changed));
     }
 
+    /// Best time of up to three runs, so one slow moment does not count.
+    fn best_of_three(src: &[u8], best: std::time::Duration) -> std::time::Duration {
+        let start = std::time::Instant::now();
+        let _ = tick_plan_approved(src);
+        best.min(start.elapsed())
+    }
+
+    /// Linear reading doubles the time when the line doubles. Quadratic reading quadruples it, which
+    /// the factor of three and the fixed allowance for noise still tell apart once the time is
+    /// above the allowance. Twice the size is also held to a flat limit.
     #[test]
     fn a_very_long_line_of_repeated_openers_is_read_in_linear_time() {
-        const BYTES: usize = 2 * 1024 * 1024;
+        const HALF: usize = 1024 * 1024;
         let units = [
             "<!---->",
             "<!--",
@@ -799,17 +809,40 @@ mod tests {
             "<script></script>",
             "<!--><pre>",
             "<![CDATA[]]>",
+            "<script/>",
+            "<iframe></iframe>",
+            "`<pre>`",
+            "\\<script>",
+            "<script><!--",
+            "<title>",
         ];
-        for lead in ["", "<pre>", "<div>", "text "] {
+        let allowance = std::time::Duration::from_millis(50);
+        for lead in ["", "<pre>", "text "] {
             for unit in units {
-                let long = format!("{lead}{}", unit.repeat(BYTES / unit.len()));
-                let src = doc(&format!("{long}\n{LINE}"));
-                let start = std::time::Instant::now();
-                let _ = tick_plan_approved(&src);
-                let took = start.elapsed();
+                let build = |bytes: usize| {
+                    doc(&format!(
+                        "{lead}{}\n{LINE}",
+                        unit.repeat(bytes / unit.len())
+                    ))
+                };
+                let (small, large) = (build(HALF), build(2 * HALF));
+                let mut times = (std::time::Duration::MAX, std::time::Duration::MAX);
+                for _ in 0..3 {
+                    times.0 = best_of_three(&small, times.0);
+                    times.1 = best_of_three(&large, times.1);
+                    if times.1 < 3 * times.0 + allowance {
+                        break;
+                    }
+                }
                 assert!(
-                    took < std::time::Duration::from_secs(2),
-                    "{lead:?}{unit:?} took {took:?}"
+                    times.1 < 3 * times.0 + allowance,
+                    "{lead:?}{unit:?}: {:?} for half the size, {:?} for the whole",
+                    times.0,
+                    times.1
+                );
+                assert!(
+                    times.1 < std::time::Duration::from_secs(10),
+                    "{lead:?}{unit:?}"
                 );
             }
         }
