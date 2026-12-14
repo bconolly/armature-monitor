@@ -334,8 +334,10 @@ fn binding(c: &[char], i: usize) -> Option<(usize, usize)> {
     let name_end = j;
     if c.get(j) == Some(&'\\') && matches!(c.get(j + 1), Some('"')) {
         j += 2; // closing quote of a key inside an escaped JSON string
-    } else if matches!(c.get(j), Some('"' | '\'' | '`')) {
-        j += 1; // closing quote of a JSON-style key, or a markdown span
+    } else if c.get(j) == Some(&'`') {
+        j += run_len(c, j, |ch| ch == '`'); // closing run of a markdown span
+    } else if matches!(c.get(j), Some('"' | '\'')) {
+        j += 1; // closing quote of a JSON-style key
     }
     j = skip_subscript(c, name_end, j);
     j += run_len(c, j, is_inline_space);
@@ -697,6 +699,11 @@ pub(super) fn quoted_end(c: &[char], j: usize) -> Option<(usize, bool)> {
                         return Some((k + 2, true));
                     }
                     k += n;
+                    // An odd run ends in a backslash that carries the next
+                    // char, a line break too.
+                    if n % 2 == 1 {
+                        k += break_len(c, k);
+                    }
                 }
                 Some(_) => k += 1,
             }
@@ -715,6 +722,15 @@ pub(super) fn quoted_end(c: &[char], j: usize) -> Option<(usize, bool)> {
             Some(&ch) if ch == first => return Some((k + 1, true)),
             Some(_) => k += 1,
         }
+    }
+}
+
+/// Length of the line break at `k` (LF, CRLF or CR), or 0.
+fn break_len(c: &[char], k: usize) -> usize {
+    match (c.get(k), c.get(k + 1)) {
+        (Some('\r'), Some('\n')) => 2,
+        (Some('\r' | '\n'), _) => 1,
+        _ => 0,
     }
 }
 
@@ -1228,20 +1244,21 @@ pub(super) mod tests {
             assert!(!out.contains("QQQ"), "{s:?} -> {out:?}");
             assert_eq!(redact(&out), out, "{s:?}");
         }
-        // A backslash before a line break carries the value over it.
-        for s in [
-            format!("token = `{q}\\\n{z}`\nnext = 1"),
-            format!("token = `a\\\n{q}`\nnext = 1"),
-            format!("token = `{q}\\\r\n{z}`\r\nnext = 1"),
-            format!("token = `a\\\r\n{q}`\r\nnext = 1"),
-            format!("token = `{q}\\\r{z}`\rnext = 1"),
+        // A backslash before a line break carries the value over it, and the
+        // break after the value is kept as it was.
+        for (s, br) in [
+            (format!("token = `{q}\\\n{z}`\nnext = 1"), "\n"),
+            (format!("token = `a\\\n{q}`\nnext = 1"), "\n"),
+            (format!("token = `{q}\\\r\n{z}`\r\nnext = 1"), "\r\n"),
+            (format!("token = `a\\\r\n{q}`\r\nnext = 1"), "\r\n"),
+            (format!("token = `{q}\\\r{z}`\rnext = 1"), "\r"),
         ] {
             let out = redact(&s);
             assert!(
                 !out.contains("ZZZ") && !out.contains("QQQ"),
                 "{s:?} -> {out:?}"
             );
-            assert!(out.ends_with("next = 1"), "{s:?} -> {out:?}");
+            assert!(out.ends_with(&format!("{br}next = 1")), "{s:?} -> {out:?}");
         }
     }
 
@@ -1255,7 +1272,35 @@ pub(super) mod tests {
                 !out.contains("ZZZ") && !out.contains("QQQ"),
                 "{s:?} -> {out:?}"
             );
-            assert!(out.ends_with("next = 1"), "{s:?} -> {out:?}");
+            assert!(out.ends_with("\r\nnext = 1"), "{s:?} -> {out:?}");
+        }
+    }
+
+    #[test]
+    fn a_backslash_before_a_raw_break_carries_an_escaped_json_value() {
+        let (q, z) = ("Q".repeat(12), "Z".repeat(12));
+        for br in ["\n", "\r\n", "\r"] {
+            let s = format!("\\\"token\\\": \\\"{q}\\{br}{z}\\\"{br}next = 1");
+            let out = redact(&s);
+            assert!(
+                !out.contains("ZZZ") && !out.contains("QQQ"),
+                "{s:?} -> {out:?}"
+            );
+            assert!(out.ends_with(&format!("{br}next = 1")), "{s:?} -> {out:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_in_a_double_backtick_span_is_read() {
+        let q = "Q".repeat(12);
+        for s in [
+            format!("``token`` = {q}"),
+            format!("``token``: {q}"),
+            format!("```token``` = '{q}'"),
+        ] {
+            let out = redact(&s);
+            assert!(!out.contains("QQQ"), "{s:?} -> {out:?}");
+            assert_eq!(redact(&out), out, "{s:?}");
         }
     }
 
