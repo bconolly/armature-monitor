@@ -59,6 +59,8 @@ Mockups: `docs/plan/mockups/` (screenshots in `docs/plan/mockups/screenshots/`).
 - AC-47: The documents named by the deferred rows T52-sec-4, T63-sec-1, T29-code-2, T32-code-2, FIX-1-sec-1, FIX-1-sec-2, FIX-1-sec-3 and S4-fix6-sec-2 are corrected as each row describes, change route, no behaviour change, no test deleted, skipped or weakened, full suite passes, msg: "Change route for FIX-4 and FIX-5 (Recommended)".
 - AC-48: Each leak named by the deferred rows T47-sec-4, T47-sec-5, T55-sec-1 and T35-sec-1 is closed: the regression test for each passes, fails for the reported gap before the fix, and the full suite passes.
 - AC-49: Each gate edge case named by the deferred rows T56-code-2, T56-sec-2, T56-sec-5, T56-sec-6, T60-sec-1, T60-sec-3 and T62-sec-3 is closed: the regression test for each passes, fails for the reported case before the fix, and the full suite passes.
+- AC-50: Each gap named by the deferred rows FIX-6-code-9, FIX-6-sec-3 and FIX-6-sec-4 is closed: the regression test for each passes, fails for the reported gap before the fix, and the full suite passes.
+- AC-51: Each hidden-line gap named by the deferred rows FIX-7-code-8, FIX-7-code-9, FIX-7-code-10, FIX-7-sec-7, FIX-7-sec-8 and FIX-7-sec-9 is closed: the regression test for each passes, fails for the reported case before the fix, and the full suite passes. FIX-7-sec-3 (details and hidden containers) stays open until the owner names the renderer.
 
 ## Architecture
 
@@ -166,6 +168,8 @@ SH Hardening holds the deferred review findings the owner planned (T47 to T69). 
 | FIX-5 | BUG-5 Doc accuracy | AC-47 | Correct the stale or wrong prose named by the deferred rows | docs/plan/security.md, docs/dev/webgpu-proof.md, docs/proof/s4-verify.txt, README.md, snippets/armature-monitor-hook.sh, .gitignore | 100 | n/a: docs only | planned |
 | FIX-6 | BUG-6 Redaction and tool-name gaps | AC-48 | Close the leaks named by the deferred rows | crates/monitor-core/src/redact/scan.rs, crates/monitor-core/src/redact/mod.rs, crates/monitor-core/src/redact/tokens.rs, crates/monitor-core/src/ingest/extract.rs | 350 | redaction never leaks a planted secret for the new shapes; cleaned fails closed when passes run out; tool names are known names or mcp__*__* | planned |
 | FIX-7 | BUG-7 Gate edge cases | AC-49 | Close the gate parsing and read edge cases named by the deferred rows | crates/monitor-core/src/gate/tick.rs, crates/monitor-server/src/app/gate.rs, crates/monitor-server/src/http/docs.rs, crates/monitor-core/src/editor.rs | 300 | an approval line in a comment, list item or after an indented underline never counts as live; generated documents never turn a doubtful approval into approved | planned |
+| FIX-8 | BUG-8 Redaction leftovers | AC-50 | Close the redaction gaps named by the deferred rows | crates/monitor-core/src/redact/scan.rs, crates/monitor-core/src/redact/tokens.rs, crates/monitor-core/src/redact/mod.rs | 150 | typed Authorization with ? or ! before the colon is redacted; a raw line feed after a backslash in an escaped JSON value no longer ends it early; the CRLF test pins its line break | planned |
+| FIX-9 | BUG-9 Gate HTML tail | AC-51 | Close the hidden-line gaps in the approval parser named by the deferred rows | crates/monitor-core/src/gate/tick.rs | 350 | a hidden approval line never ticks for a pre opened mid-line, an escaped script closer, a self-closing script or style, double-escaped script data or iframe, noscript, noembed, noframes and title; inline mentions of pre do not refuse approvals; the timing test measures growth | planned |
 
 ### Deferred finding ids per task
 
@@ -201,13 +205,13 @@ Choices made where a finding offered options (the owner may overturn any before 
 
 ## Deferred acceptance criteria
 
-None. Every AC from AC-1 to AC-49 is owned by a task above.
+None. Every AC from AC-1 to AC-51 is owned by a task above.
 
 ## Planning gate checklist
 
 - [x] Intent framed through the interview: `docs/plan/intent.md`, owner confirmed 02/12/2026
 - [x] UX mocked up: `docs/plan/mockups/` and screenshots, owner approved
-- [x] Goals and acceptance criteria written from the mockups: AC-1 to AC-49 above, all owned (check-owners.sh)
+- [x] Goals and acceptance criteria written from the mockups: AC-1 to AC-51 above, all owned (check-owners.sh)
 - [x] Architecture uses DDD and vertical slices: bounded contexts and slices S1 to S6 in `architecture.md`; SH Hardening (deferred findings, no new boundary) is in this plan only
 - [x] SOLID principles applied: logic in the domain crate, ports and adapters, fakes per port
 - [x] ACID transactions wherever there is a data store: no database; each plan-document write and the approval transaction are atomic (temp file, sync, rename) under a mutex with compare-and-write and crash ordering (T23, T25, T46)
