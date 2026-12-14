@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Optional Claude Code hook: sends each PostToolUse or PreToolUse payload to a running
-# armature-monitor on this machine. Nothing is installed for you. To use it, run the monitor with
-#   ARMATURE_MONITOR_HOOK_TOKEN=<32 or more random characters>
-# and give Claude Code the same variable plus ARMATURE_MONITOR_URL=http://127.0.0.1:<port>, then
-# add this script as a command hook for PreToolUse and PostToolUse in your own settings.
+# armature-monitor on this machine. Nothing is installed for you. To use it, put
+#   export ARMATURE_MONITOR_HOOK_TOKEN=<32 or more random characters>
+#   export ARMATURE_MONITOR_URL=http://127.0.0.1:<port>
+# in an env file your .gitignore lists (see the README), source that file in the shell that starts
+# the monitor and in the one that starts Claude Code, then add this script as a command hook for
+# PreToolUse and PostToolUse in your own settings. Do not type the token as a command prefix: it
+# would be stored in your shell history.
 #
 # It reads the hook JSON on stdin, posts it to the monitor's /hook and prints nothing. It talks
 # to a bare loopback origin only, never prints or logs the token, and always exits 0 so a stopped

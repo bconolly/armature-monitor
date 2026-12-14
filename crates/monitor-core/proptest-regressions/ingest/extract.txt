@@ -7,3 +7,5 @@
 cc 68d02f31d9fc06d99f229eee2335d001458d58afd436d18c7d136f154f897ce1 # shrinks to split = "s\u{e0080}k_live_XXXXXXXXXXXXXXXXXXXXXXXX"
 cc 6f6bed9a2c0aba8a1ba1ec0237361c5c87ac49dfee5142002de70a2f013ae47e # shrinks to split = "s\rk_live_XXXXXXXXXXXXXXXXXXXXXXXX", tool = 0, in_old = false
 cc a2418faa8a3d9cc8db17f9eba7b8f3efb71424da2a650e8739e8ff26b8135a16 # shrinks to text = "000000000000000A 000000000000\u{200b}", pad = 36, max = 64
+cc 89a37f7bedf9b272418edf6bcd0fca04019fb0973b259cc089bd17baca776122 # shrinks to name = "mcp__-u__:_"
+cc 1ab190d5d33ea8a7da9633e1249c53be921deb6bffe3d3ce923e064fcb550ba9 # shrinks to name = "mcp__-__a"

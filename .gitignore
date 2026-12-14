@@ -2,3 +2,4 @@ target/
 .superpowers/
 web/pkg/
 .armature-monitor.env
+.claude/settings.local.json

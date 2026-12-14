@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use serde_json::json;
+
 use super::browser::{Browser, Page, PageSetup};
 use super::rig::{Rig, DEV_ID};
 
@@ -84,9 +86,9 @@ pub async fn settle(page: &mut Page) {
     )
     .await;
     let stable = format!(
-        "new Promise(done => {{ const snap = () => {COLOUR_SNAPSHOT}; let last = snap(), n = 0, frames = 0; \
+        "new Promise(done => {{ const snap = () => {COLOUR_SNAPSHOT}; let last = snap(), n = 0, frames = 0, t0 = performance.now(); \
          const step = () => {{ requestAnimationFrame(() => {{ const now = snap(); \
-         if (++frames > 600) return done(false); \
+         if (++frames > 600 || performance.now() - t0 > 8000) return done(false); \
          if (now === last && ++n >= 2) return done(true); \
          if (now !== last) {{ last = now; n = 0; }} step(); }}); }}; step(); }})"
     );
@@ -167,11 +169,24 @@ const CONTRAST_SCRIPT: &str = r#"(() => {
 /// the text a bounded time to arrive before it tries again.
 pub async fn open_doc(page: &mut Page, name: &str) {
     const TRIES: u32 = 4;
-    let button = format!("#editor-docs button[data-doc='{name}']");
-    let enabled = format!("!!document.querySelector(\"{button}:not(:disabled)\")");
+    // The name goes into a CSS string and a JS string, so each is escaped for its own syntax.
+    let css_name: String = name
+        .chars()
+        .map(|c| match c {
+            '\\' | '"' => format!("\\{c}"),
+            c if c.is_control() => format!("\\{:x} ", u32::from(c)),
+            c => c.to_string(),
+        })
+        .collect();
+    let button = format!("#editor-docs button[data-doc=\"{css_name}\"]");
+    let enabled = format!(
+        "!!document.querySelector({})",
+        json!(format!("{button}:not(:disabled)"))
+    );
     let loaded = format!(
         "document.getElementById('editor-text').value.length > 0 \
-         && document.getElementById('editor-label').innerText === 'Edit {name}'"
+         && document.getElementById('editor-label').innerText === {}",
+        json!(format!("Edit {name}"))
     );
     for _ in 0..TRIES {
         page.wait_for_js(&enabled).await;

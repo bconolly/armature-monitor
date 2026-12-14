@@ -68,12 +68,24 @@ impl LaunchFlag {
 /// `ARMATURE_CLASSIC_SCROLLBARS=1` makes headless Chrome use classic 15 px scrollbars as
 /// Linux does, so a macOS run can reproduce a Linux layout. Only a fixed list of flags is
 /// ever passed; the variable is just a switch. Off by default.
-fn classic_scrollbar_args() -> &'static [&'static str] {
+fn classic_scrollbar_features() -> &'static [&'static str] {
     if std::env::var_os("ARMATURE_CLASSIC_SCROLLBARS").is_some_and(|v| v == "1") {
-        &["--disable-features=OverlayScrollbar,FluentOverlayScrollbar,OverlayScrollbarFlashAfterAnyScrollUpdate"]
+        &[
+            "OverlayScrollbar",
+            "FluentOverlayScrollbar",
+            "OverlayScrollbarFlashAfterAnyScrollUpdate",
+        ]
     } else {
         &[]
     }
+}
+
+/// The one `--disable-features` flag for every feature a launch turns off. Chrome may apply
+/// only one such flag when it is given twice, so a new source of disabled features is added
+/// to the list here and never as a second flag.
+fn disable_features_arg() -> Option<String> {
+    let features = classic_scrollbar_features();
+    (!features.is_empty()).then(|| format!("--disable-features={}", features.join(",")))
 }
 
 /// What a page needs set before its first script runs.
@@ -152,7 +164,7 @@ impl Browser {
             ])
             .args(["--no-default-browser-check", "--window-size=1280,900"])
             .args(flags.iter().map(|f| f.arg()))
-            .args(classic_scrollbar_args())
+            .args(disable_features_arg())
             .arg(format!("--user-data-dir={}", profile.path().display()))
             .arg("about:blank")
             .stdout(Stdio::null())
@@ -238,6 +250,12 @@ impl Browser {
     }
 }
 
+/// Why `try_eval` did not produce a value.
+struct EvalFailure {
+    text: String,
+    compile_error: bool,
+}
+
 pub struct Page {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
     next_id: u64,
@@ -248,6 +266,14 @@ pub struct Page {
 impl Page {
     /// Sends one command and returns its result, recording console errors seen meanwhile.
     async fn send(&mut self, method: &str, params: Value) -> Value {
+        match self.try_send(method, params).await {
+            Ok(result) => result,
+            Err(e) => panic!("{method}: {e}"),
+        }
+    }
+
+    /// As `send`, but a protocol-level error comes back as its text instead of a panic.
+    async fn try_send(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self.next_id += 1;
         let id = self.next_id;
         let mut msg = json!({"id": id, "method": method, "params": params});
@@ -266,8 +292,10 @@ impl Page {
             let Message::Text(t) = m else { continue };
             let v: Value = serde_json::from_str(&t).unwrap();
             if v["id"] == id {
-                assert!(v.get("error").is_none(), "{method}: {}", v["error"]);
-                return v["result"].clone();
+                if v.get("error").is_some() {
+                    return Err(v["error"].to_string());
+                }
+                return Ok(v["result"].clone());
             }
             self.note_event(&v);
         }
@@ -367,8 +395,8 @@ impl Page {
                 Ok(Value::Bool(true)) => return,
                 Ok(_) => {}
                 Err(e) => {
-                    assert!(!e.contains("SyntaxError"), "{expr}: {e}");
-                    last_error = e;
+                    assert!(!e.compile_error, "{expr}: {}", e.text);
+                    last_error = e.text;
                 }
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -382,19 +410,33 @@ impl Page {
     }
 
     /// As `eval`, but a thrown exception comes back as its text instead of a panic.
-    async fn try_eval(&mut self, expr: &str) -> Result<Value, String> {
+    /// A protocol error (no execution context while the first navigation commits) counts as
+    /// "not ready" too.
+    async fn try_eval(&mut self, expr: &str) -> Result<Value, EvalFailure> {
+        let params = json!({"expression": expr, "returnByValue": true, "awaitPromise": true});
         let r = self
-            .send(
-                "Runtime.evaluate",
-                json!({"expression": expr, "returnByValue": true, "awaitPromise": true}),
-            )
-            .await;
+            .try_send("Runtime.evaluate", params)
+            .await
+            .map_err(|text| EvalFailure {
+                text,
+                compile_error: false,
+            })?;
         if r.get("exceptionDetails").is_some() {
             let d = &r["exceptionDetails"];
             let text = d["exception"]["description"]
                 .as_str()
                 .or_else(|| d["text"].as_str());
-            return Err(text.unwrap_or("unknown exception").to_string());
+            // A script that fails to compile is a SyntaxError with no stack frames. A
+            // SyntaxError thrown while it runs (JSON.parse of data still loading) has frames
+            // and may clear once the page settles.
+            let compile_error = d["exception"]["className"] == "SyntaxError"
+                && d["stackTrace"]["callFrames"]
+                    .as_array()
+                    .is_none_or(|f| f.is_empty());
+            return Err(EvalFailure {
+                text: text.unwrap_or("unknown exception").to_string(),
+                compile_error,
+            });
         }
         Ok(r["result"]["value"].clone())
     }

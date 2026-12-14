@@ -388,6 +388,25 @@ fn an_all_crlf_document_is_edited_as_lf_and_saved_with_crlf() {
 }
 
 #[test]
+fn a_lone_cr_typed_into_an_all_crlf_document_is_saved_as_crlf() {
+    for typed in ["a\rb\rc\n", "a\r\rb\n", "a\n\r\nb\r"] {
+        let mut e = crlf_open("a\r\nb\r\n");
+        e.step(Event::Edit(typed.into()));
+        e.step(Event::Review);
+        match e.step(Event::Save) {
+            Some(Request::Put { content, .. }) => {
+                assert_eq!(
+                    content.matches('\r').count(),
+                    content.matches("\r\n").count(),
+                    "{typed:?} saved as {content:?}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
 fn a_document_with_mixed_endings_is_read_only_with_a_notice() {
     for content in ["a\r\nb\n", "a\rb\n", "a\r\nb\r"] {
         let mut e = crlf_open(content);
@@ -412,7 +431,7 @@ proptest! {
     #[test]
     fn a_saved_crlf_document_keeps_crlf_on_every_line(
         lines in prop::collection::vec("[a-z ]{0,6}", 1..6),
-        typed in "[a-z\n]{1,20}",
+        typed in "[a-z\n\r]{1,20}",
     ) {
         let disk = lines.iter().map(|l| format!("{l}\r\n")).collect::<String>();
         prop_assume!(typed.replace('\n', "\r\n") != disk);

@@ -4,7 +4,8 @@
 //! stretch and each that succeeds is consumed, so the work stays linear.
 
 use super::scan::{
-    is_inline_space, quoted_end, removed_at, run_len, skip_subscript, starts_with, starts_with_ci,
+    compound_op, is_inline_space, quoted_end, removed_at, run_len, skip_subscript, starts_with,
+    starts_with_ci, type_end,
 };
 
 fn is_alnum(ch: char) -> bool {
@@ -138,12 +139,32 @@ pub(super) fn basic_auth(c: &[char], i: usize, breaks: &[bool]) -> Option<(usize
     }
     let mut j = skip_subscript(c, i + 13, skip_quote(c, i + 13));
     j += run_len(c, j, is_inline_space);
-    let comma = match c.get(j) {
-        Some(':' | '=') => false,
-        Some(',') => true,
-        _ => return None,
-    };
-    j += 1;
+    // `+=`, `-=` and the like: the credentials follow the operator.
+    if let Some(len) = compound_op(c, j) {
+        return credentials(c, j + len - 1, breaks);
+    }
+    match c.get(j)? {
+        ':' | '=' => credentials(c, j, breaks).or_else(|| typed_credentials(c, j, breaks)),
+        ',' => credentials(c, j, breaks),
+        _ => None,
+    }
+}
+
+/// `Authorization: string = "Basic ..."`: a type annotation between the header
+/// name and the value, where `colon` is the `:`.
+fn typed_credentials(c: &[char], colon: usize, breaks: &[bool]) -> Option<(usize, usize)> {
+    if c[colon] != ':' {
+        return None;
+    }
+    let t = colon + 1 + run_len(c, colon + 1, is_inline_space);
+    credentials(c, type_end(c, t)?, breaks)
+}
+
+/// The credentials after the separator at `sep` (`:`, `=`, `=>` or the comma
+/// of a setter call).
+fn credentials(c: &[char], sep: usize, breaks: &[bool]) -> Option<(usize, usize)> {
+    let comma = c[sep] == ',';
+    let mut j = sep + 1;
     if c[j - 1] == '=' && c.get(j) == Some(&'>') {
         j += 1;
     }
@@ -333,6 +354,52 @@ mod tests {
         assert_eq!(redact(&s), "Authorization: Basic [REDACTED]");
         let s = ["x-api-", "key: ", RUN].concat();
         assert_eq!(redact(&s), "x-api-key: [REDACTED]");
+    }
+
+    #[test]
+    fn a_type_or_compound_operator_before_the_credentials_still_hides_them() {
+        let basic = ["Ba", "sic "].concat();
+        for head in [
+            "authorization: string =",
+            "Authorization: String =",
+            "const Authorization: &str =",
+            "headers.Authorization +=",
+            "headers.Authorization -=",
+            "headers[\"Authorization\"] <<=",
+            "Authorization ??=",
+            "Authorization ||=",
+            "Authorization .=",
+        ] {
+            for (open, close) in [("\"", "\""), ("'", "'"), ("`", "`"), ("", "")] {
+                let s = format!("{head} {open}{basic}{RUN}{close}");
+                let out = redact(&s);
+                assert!(!out.contains("QQQQ"), "{s} -> {out}");
+                assert!(out.contains("Basic [REDACTED]"), "{s} -> {out}");
+                assert_eq!(redact(&out), out, "{s}");
+            }
+        }
+        for s in [
+            "Authorization: Bearer abc",
+            "Authorization: string = none",
+            "Authorization -= \"x\"",
+            "Authorization: a = b",
+        ] {
+            assert_eq!(redact(s), s);
+        }
+    }
+
+    #[test]
+    fn typed_and_compound_authorization_shapes_are_fast() {
+        let start = std::time::Instant::now();
+        for unit in [
+            "Authorization: string = ",
+            "Authorization += ",
+            "Authorization: A = ",
+            "authorization: x",
+        ] {
+            let _ = redact(&unit.repeat(100_000 / unit.len()));
+        }
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 
     #[test]

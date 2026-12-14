@@ -55,6 +55,10 @@ Mockups: `docs/plan/mockups/` (screenshots in `docs/plan/mockups/screenshots/`).
 - AC-43: This repo's `.gitignore` ignores `.armature-monitor.env`, and the README step that sets the hook token tells owners to add that file to the `.gitignore` of the project where it lives before creating it (the regression test passes, it fails before the fix, and the full suite passes).
 - AC-44: The generated gate test `generated_runs_still_open_and_approve_at_depth` runs with a fixed seed, change route, no behaviour change, no test deleted, skipped or weakened, full suite passes, msg: "Change route for both (Recommended)".
 - AC-45: The unused `Snapshot::plan_present` field and `Event::PlanPresent` variant are removed, and a snapshot JSON that still carries `plan_present` still parses, change route, no behaviour change, no test deleted, skipped or weakened (tests removed only where they assert the removed field, none otherwise), full suite passes, msg: "Change route for both (Recommended)".
+- AC-46: The browser test helpers and tests named by the deferred rows BUG-1-fix2-code-1, BUG-1-fix2-code-2, BUG-1-fix3-sec-1, BUG-1-fix5-code-1, BUG-1-fix6-code-1, BUG-1-fix6-code-2, S6-fix2-sec-1, S4-fix3-code-1, T65-sec-1, T42-sec-3, SH-fix2-code-1, SH-fix2-code-2, SH-fix2-sec-1 and FIX-1-code-1 are tightened as each row describes, change route, no behaviour change, no test deleted, skipped or weakened, full suite passes, msg: "Change route for FIX-4 and FIX-5 (Recommended)".
+- AC-47: The documents named by the deferred rows T52-sec-4, T63-sec-1, T29-code-2, T32-code-2, FIX-1-sec-1, FIX-1-sec-2, FIX-1-sec-3 and S4-fix6-sec-2 are corrected as each row describes, change route, no behaviour change, no test deleted, skipped or weakened, full suite passes, msg: "Change route for FIX-4 and FIX-5 (Recommended)".
+- AC-48: Each leak named by the deferred rows T47-sec-4, T47-sec-5, T55-sec-1 and T35-sec-1 is closed: the regression test for each passes, fails for the reported gap before the fix, and the full suite passes.
+- AC-49: Each gate edge case named by the deferred rows T56-code-2, T56-sec-2, T56-sec-5, T56-sec-6, T60-sec-1, T60-sec-3 and T62-sec-3 is closed: the regression test for each passes, fails for the reported case before the fix, and the full suite passes.
 
 ## Architecture
 
@@ -158,6 +162,10 @@ SH Hardening holds the deferred review findings the owner planned (T47 to T69). 
 | FIX-1 | BUG-1 Env file not ignored | AC-43 | Ignore the hook env file and say so in the README | .gitignore, README.md, crates/monitor-server/tests/readme_env_ignore.rs | 60 | n/a: reads two files, no parsing or state | planned |
 | FIX-2 | BUG-2 Gate test seed | AC-44 | Fix the seed of the generated gate test | crates/monitor-client/src/gate.rs | 30 | n/a: test-only; covering test is `generated_runs_still_open_and_approve_at_depth` itself | planned |
 | FIX-3 | BUG-3 Dead plan_present flag | AC-45 | Remove Snapshot::plan_present and Event::PlanPresent | crates/monitor-core/src/event.rs, crates/monitor-server/src/app/state.rs, crates/monitor-server/src/http/hook.rs, crates/monitor-client/src/net.rs | 150 | n/a: removal; covering tests are the event.rs snapshot and event tests, state.rs, hook.rs and net.rs tests | planned |
+| FIX-4 | BUG-4 Test harness polish | AC-46 | Tighten the browser test helpers and tests named by the deferred rows | crates/monitor-server/tests/common/browser.rs, crates/monitor-server/tests/common/shared.rs, crates/monitor-server/tests/common/rig.rs, crates/monitor-server/tests/browser_s5.rs, crates/monitor-server/tests/browser_wait.rs, crates/monitor-server/tests/browser_s4.rs, crates/monitor-server/tests/browser_s3.rs, crates/monitor-server/src/adapters/fs_open.rs, crates/monitor-server/tests/readme_env_ignore.rs | 350 | n/a: test-only | planned |
+| FIX-5 | BUG-5 Doc accuracy | AC-47 | Correct the stale or wrong prose named by the deferred rows | docs/plan/security.md, docs/dev/webgpu-proof.md, docs/proof/s4-verify.txt, README.md, snippets/armature-monitor-hook.sh, .gitignore | 100 | n/a: docs only | planned |
+| FIX-6 | BUG-6 Redaction and tool-name gaps | AC-48 | Close the leaks named by the deferred rows | crates/monitor-core/src/redact/scan.rs, crates/monitor-core/src/redact/mod.rs, crates/monitor-core/src/redact/tokens.rs, crates/monitor-core/src/ingest/extract.rs | 350 | redaction never leaks a planted secret for the new shapes; cleaned fails closed when passes run out; tool names are known names or mcp__*__* | planned |
+| FIX-7 | BUG-7 Gate edge cases | AC-49 | Close the gate parsing and read edge cases named by the deferred rows | crates/monitor-core/src/gate/tick.rs, crates/monitor-server/src/app/gate.rs, crates/monitor-server/src/http/docs.rs, crates/monitor-core/src/editor.rs | 300 | an approval line in a comment, list item or after an indented underline never counts as live; generated documents never turn a doubtful approval into approved | planned |
 
 ### Deferred finding ids per task
 
@@ -193,13 +201,13 @@ Choices made where a finding offered options (the owner may overturn any before 
 
 ## Deferred acceptance criteria
 
-None. Every AC from AC-1 to AC-45 is owned by a task above.
+None. Every AC from AC-1 to AC-49 is owned by a task above.
 
 ## Planning gate checklist
 
 - [x] Intent framed through the interview: `docs/plan/intent.md`, owner confirmed 02/12/2026
 - [x] UX mocked up: `docs/plan/mockups/` and screenshots, owner approved
-- [x] Goals and acceptance criteria written from the mockups: AC-1 to AC-45 above, all owned (check-owners.sh)
+- [x] Goals and acceptance criteria written from the mockups: AC-1 to AC-49 above, all owned (check-owners.sh)
 - [x] Architecture uses DDD and vertical slices: bounded contexts and slices S1 to S6 in `architecture.md`; SH Hardening (deferred findings, no new boundary) is in this plan only
 - [x] SOLID principles applied: logic in the domain crate, ports and adapters, fakes per port
 - [x] ACID transactions wherever there is a data store: no database; each plan-document write and the approval transaction are atomic (temp file, sync, rename) under a mutex with compare-and-write and crash ordering (T23, T25, T46)
