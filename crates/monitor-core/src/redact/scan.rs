@@ -709,12 +709,22 @@ pub(super) fn quoted_end(c: &[char], j: usize) -> Option<(usize, bool)> {
     loop {
         match c.get(k) {
             None | Some('\n') => return Some((k.min(c.len()), false)),
-            Some('\\') => k += 2,
+            Some('\\') => k += backslash_len(c, k),
             // YAML escapes a single quote inside single quotes by doubling it.
             Some('\'') if first == '\'' && c.get(k + 1) == Some(&'\'') => k += 2,
             Some(&ch) if ch == first => return Some((k + 1, true)),
             Some(_) => k += 1,
         }
+    }
+}
+
+/// Chars a backslash at `k` carries: itself and the next one, or with it a
+/// whole CR LF, so a value runs across that break whichever way it is spelt.
+fn backslash_len(c: &[char], k: usize) -> usize {
+    if c.get(k + 1) == Some(&'\r') && c.get(k + 2) == Some(&'\n') {
+        3
+    } else {
+        2
     }
 }
 
@@ -734,7 +744,7 @@ fn backtick_end(c: &[char], j: usize) -> Option<(usize, bool)> {
             None | Some('\n' | '\r') => return Some((k.min(c.len()), false)),
             // A backslash carries the next char, even a line break: in doubt
             // the value runs on, which hides more.
-            Some('\\') => k += 2,
+            Some('\\') => k += backslash_len(c, k),
             Some('`') => {
                 let run = run_len(c, k, |ch| ch == '`');
                 if run == open {
@@ -1222,13 +1232,30 @@ pub(super) mod tests {
         for s in [
             format!("token = `{q}\\\n{z}`\nnext = 1"),
             format!("token = `a\\\n{q}`\nnext = 1"),
+            format!("token = `{q}\\\r\n{z}`\r\nnext = 1"),
+            format!("token = `a\\\r\n{q}`\r\nnext = 1"),
+            format!("token = `{q}\\\r{z}`\rnext = 1"),
         ] {
             let out = redact(&s);
             assert!(
                 !out.contains("ZZZ") && !out.contains("QQQ"),
                 "{s:?} -> {out:?}"
             );
-            assert!(out.ends_with("\nnext = 1"), "{s:?} -> {out:?}");
+            assert!(out.ends_with("next = 1"), "{s:?} -> {out:?}");
+        }
+    }
+
+    #[test]
+    fn a_backslash_before_crlf_carries_a_quoted_value_over_it() {
+        let (q, z) = ("Q".repeat(12), "Z".repeat(12));
+        for quote in ['"', '\''] {
+            let s = format!("token = {quote}{q}\\\r\n{z}{quote}\r\nnext = 1");
+            let out = redact(&s);
+            assert!(
+                !out.contains("ZZZ") && !out.contains("QQQ"),
+                "{s:?} -> {out:?}"
+            );
+            assert!(out.ends_with("next = 1"), "{s:?} -> {out:?}");
         }
     }
 

@@ -21,7 +21,8 @@
 //!   `Authorization` value with no scheme are not covered. Nor are: a curl word
 //!   joined from several quoted pieces (`-u "name":pw`, `a:b"c d"`, `$'..'`);
 //!   a backtick value that runs past its line end (it is cut there, unless a
-//!   backslash precedes the break, which carries the value over it); a key
+//!   backslash precedes the break (LF, CRLF or CR), which carries the value over
+//!   it, as in a quoted value); a key
 //!   set by a call (`.set("token", "x")`), by a chain of subscripts
 //!   (`cfg["token"]["value"]`) or by an index that is not a string literal;
 //!   compound operators outside `+=`, `-=`, `<<=`, `>>=`, `.=`, `??=`, `||=`
