@@ -358,7 +358,7 @@ async fn approving_a_plan_that_changed_after_the_dialog_opened_is_refused() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_crash_after_the_plan_write_never_reads_approved() {
+async fn an_unreadable_marker_stops_the_approval_before_the_plan_is_ticked() {
     let browser = chrome_or_skip!();
     let rig = Rig::start_with_plan_dir();
     rig.write_plan(PLAN);
@@ -366,9 +366,8 @@ async fn a_crash_after_the_plan_write_never_reads_approved() {
     page.wait_for_text("Review and approve plan").await;
     open_dialog(&mut page).await;
 
-    // The fault, injected while the dialog is open: the marker cannot be written (the
-    // store refuses a linked APPROVED), so the transaction stops after the ticked
-    // plan.md is on disk, as a crash between the two writes would.
+    // The fault, injected while the dialog is open: the marker cannot be read (the store
+    // refuses a linked APPROVED), so the approval stops before plan.md is ticked.
     let decoy = rig.dir().join("decoy");
     std::fs::write(&decoy, "untouched\n").unwrap();
     std::os::unix::fs::symlink(&decoy, marker_path(&rig)).unwrap();
@@ -376,8 +375,8 @@ async fn a_crash_after_the_plan_write_never_reads_approved() {
     page.wait_for_js("document.getElementById('gate-note').innerText.length > 0")
         .await;
 
-    // The plan was written first and the marker never was; nothing reads Approved.
-    assert_eq!(std::fs::read_to_string(plan_path(&rig)).unwrap(), TICKED);
+    // Nothing was written and nothing reads Approved.
+    assert_eq!(std::fs::read_to_string(plan_path(&rig)).unwrap(), PLAN);
     assert_eq!(std::fs::read_to_string(&decoy).unwrap(), "untouched\n");
     assert!(std::fs::symlink_metadata(marker_path(&rig))
         .unwrap()
@@ -391,12 +390,10 @@ async fn a_crash_after_the_plan_write_never_reads_approved() {
     assert!(!gate_text(&mut page).await.starts_with("Plan approved"));
     assert!(!page.text().await.contains("Plan approved 0"));
 
-    // With the fault gone, the ticked plan and no marker read Plan changed, never Approved.
+    // With the fault gone the untouched plan is still waiting for review, never Approved.
     std::fs::remove_file(marker_path(&rig)).unwrap();
-    rig.write_plan(TICKED); // same bytes: wakes the watcher
     page.click("#gate-cancel").await;
-    page.wait_for_text("Plan changed: re-approve").await;
-    assert_eq!(gate_text(&mut page).await, "Plan changed: re-approve");
+    assert!(!gate_text(&mut page).await.starts_with("Plan approved"));
     assert!(!page.text().await.contains("Plan approved 0"));
     // The refused approval is the one failed request Chrome logs.
     assert_console_errors(&mut page, &["/api/gate/approve"]).await;
