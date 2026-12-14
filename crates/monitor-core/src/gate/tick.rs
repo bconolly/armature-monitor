@@ -221,8 +221,8 @@ fn inside_container(mut body: &str) -> bool {
 #[derive(Default)]
 struct Html {
     stack: Vec<Frame>,
-    /// A comment was left open where the block around it ended, so a later `-->` is text and
-    /// nothing after can be told.
+    /// Something was left open where the markdown block around it ended, so what a reader sees
+    /// of every later line cannot be told.
     doomed: bool,
 }
 
@@ -230,27 +230,55 @@ struct Html {
 enum Frame {
     /// Runs to the next blank line.
     Block,
-    /// Runs to a line holding this text, blank lines or not.
-    Until(&'static str),
+    /// Runs to a line holding `close`.
+    Until {
+        close: &'static str,
+        /// A block that starts its line, which a blank line does not end. Otherwise the element
+        /// was opened in the middle of a line, and the markdown block around it ends at a blank
+        /// line while it stays open.
+        starts: bool,
+        /// Where reading went on after the opener, on the line it was found and not after.
+        opened: Option<usize>,
+        /// In a script: a comment has been opened and not ended.
+        escaped: bool,
+    },
     /// `inline` is false only for a comment that starts its line, which is a block of its own
     /// and runs through blank lines to its end.
     Comment { inline: bool },
 }
 
 const PRE_CLOSE: &str = "</pre>";
+const SCRIPT_CLOSE: &str = "</script>";
 
-/// Raw-text tags and the exact closing tag that ends them.
-const RAW_TAGS: [(&str, &str); 4] = [
+/// Tags that hold their contents as text, and the exact closing tag that ends them. The first
+/// four start a markdown block that ends at the closing text of any of the four.
+const RAW_TAGS: [(&str, &str); 9] = [
     ("<pre", PRE_CLOSE),
-    ("<script", "</script>"),
+    ("<script", SCRIPT_CLOSE),
     ("<style", "</style>"),
     ("<textarea", "</textarea>"),
+    ("<iframe", "</iframe>"),
+    ("<noscript", "</noscript>"),
+    ("<noembed", "</noembed>"),
+    ("<noframes", "</noframes>"),
+    ("<title", "</title>"),
 ];
+const BLOCK_TAGS: usize = 4;
 
 /// Only these hold `<!--` as plain text. Everything else that runs to a closing text can have a
 /// comment opened inside it.
 fn holds_text(close: &str) -> bool {
     close != PRE_CLOSE && RAW_TAGS.iter().any(|(_, c)| *c == close)
+}
+
+fn is_block_close(close: &str) -> bool {
+    RAW_TAGS[..BLOCK_TAGS].iter().any(|(_, c)| *c == close)
+}
+
+/// A tag name ends at one of these, or at the end of the line. Browsers ignore a self-closing
+/// slash on these tags.
+fn ends_name(c: Option<&u8>) -> bool {
+    c.is_none_or(|c| matches!(c, b' ' | b'\t' | b'>' | b'/' | b'\r' | 0x0c))
 }
 
 /// What opens next in a stretch of text.
@@ -267,20 +295,13 @@ enum Open {
 /// Searches one lower-cased line. A search remembers where it last found its needle, so a
 /// repeated one costs nothing until the position passes that point and the line is read once
 /// per needle, however many openers it holds.
-struct Scan<'a> {
-    lower: &'a [u8],
+struct Scan {
+    lower: Vec<u8>,
     /// Needle, the position searched from, and what it found.
     memo: Vec<(&'static str, usize, Option<usize>)>,
 }
 
-impl<'a> Scan<'a> {
-    fn new(lower: &'a str) -> Self {
-        Scan {
-            lower: lower.as_bytes(),
-            memo: Vec::new(),
-        }
-    }
-
+impl Scan {
     fn cached(
         &mut self,
         key: &'static str,
@@ -292,7 +313,7 @@ impl<'a> Scan<'a> {
                 return *found;
             }
         }
-        let found = search(self.lower, from);
+        let found = search(&self.lower, from);
         self.memo.retain(|(k, ..)| *k != key);
         self.memo.push((key, from, found));
         found
@@ -308,48 +329,100 @@ impl<'a> Scan<'a> {
         })
     }
 
-    /// The first raw-text opener of a tag at or after `from`: the tag name must end in a space,
-    /// a tab, `>` or the end of the line.
+    /// The first opening tag `open` at or after `from`, its name ended properly.
+    fn tag(&mut self, open: &'static str, from: usize) -> Option<usize> {
+        self.cached(open, from, |l, f| {
+            let n = open.as_bytes();
+            let mut at = f;
+            while let Some(i) = l.get(at..)?.windows(n.len()).position(|w| w == n) {
+                if ends_name(l.get(at + i + n.len())) {
+                    return Some(at + i);
+                }
+                at += i + 1;
+            }
+            None
+        })
+    }
+
+    /// The first raw-text opener at or after `from`.
     fn raw_open(&mut self, from: usize, with_pre: bool) -> Option<Open> {
         let mut best: Option<Open> = None;
         for (open, close) in RAW_TAGS.iter().filter(|(o, _)| with_pre || *o != "<pre") {
-            let found = self.cached(open, from, |l, f| {
-                let n = open.as_bytes();
-                let mut at = f;
-                while let Some(i) = l.get(at..)?.windows(n.len()).position(|w| w == n) {
-                    let end = at + i + n.len();
-                    if l.get(end).is_none_or(|c| matches!(c, b' ' | b'\t' | b'>')) {
-                        return Some(at + i);
-                    }
-                    at += i + 1;
-                }
-                None
-            });
-            if let Some(at) = found {
-                if best
-                    .as_ref()
-                    .is_none_or(|b| matches!(b, Open::Raw { at: x, .. } if at < *x))
-                {
-                    best = Some(Open::Raw {
-                        at,
-                        close,
-                        len: open.len(),
-                    });
-                }
+            let Some(at) = self.tag(open, from) else {
+                continue;
+            };
+            if best.is_none_or(|b| at < open_at(&b)) {
+                best = Some(Open::Raw {
+                    at,
+                    close,
+                    len: open.len(),
+                });
             }
         }
         best
     }
 
-    /// The earlier of a comment and a raw-text opener at or after `from`.
-    fn next_open(&mut self, from: usize, with_pre: bool) -> Option<Open> {
-        let raw = self.raw_open(from, with_pre);
+    /// The earlier of a comment and a raw-text opener at or after `from`. A `<pre>` in the
+    /// middle of a line opens nothing that hides a line, so it is never looked for.
+    fn next_open(&mut self, from: usize) -> Option<Open> {
+        let raw = self.raw_open(from, false);
         match (self.find("<!--", from), raw) {
             (Some(c), Some(Open::Raw { at, .. })) if at < c => raw,
             (Some(c), _) => Some(Open::Comment(c)),
             (None, raw) => raw,
         }
     }
+}
+
+/// The line lower-cased. In a paragraph line, what markdown shows as text and not as HTML
+/// (code spans and backslash escapes) is blanked out, so nothing in it opens or closes.
+fn lowered(line: &str, paragraph: bool) -> Vec<u8> {
+    let mut out = line.to_ascii_lowercase().into_bytes();
+    if !paragraph {
+        return out;
+    }
+    let src = line.as_bytes();
+    // Each run of backticks: where it starts and how long it is.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i < src.len() {
+        match src[i] {
+            b'\\' if src.get(i + 1).is_some_and(u8::is_ascii_punctuation) => {
+                out[i..i + 2].fill(b'_');
+                i += 2;
+            }
+            b'`' => {
+                let n = src[i..].iter().take_while(|b| **b == b'`').count();
+                runs.push((i, n));
+                i += n;
+            }
+            _ => i += 1,
+        }
+    }
+    // A span runs from a run to the next run as long as it.
+    let mut next = vec![None; runs.len()];
+    let mut later: Vec<(usize, usize)> = Vec::new();
+    for (k, (_, n)) in runs.iter().enumerate().rev() {
+        next[k] = later.iter().find(|(len, _)| len == n).map(|(_, j)| *j);
+        later.retain(|(len, _)| len != n);
+        later.push((*n, k));
+    }
+    let mut k = 0;
+    while k < runs.len() {
+        match next[k] {
+            Some(j) => {
+                out[runs[k].0..runs[j].0 + runs[j].1].fill(b'_');
+                k = j + 1;
+            }
+            None => k += 1,
+        }
+    }
+    out
+}
+
+fn contains(hay: &[u8], needle: &str) -> bool {
+    let n = needle.as_bytes();
+    hay.windows(n.len()).any(|w| w == n)
 }
 
 impl Html {
@@ -362,74 +435,115 @@ impl Html {
             return self.blank();
         }
         let started_open = !self.stack.is_empty();
-        let lower = line.to_ascii_lowercase();
-        let mut scan = Scan::new(&lower);
         let body_at = line.len() - line.trim_start_matches([' ', '\t']).len();
         let body = &line[body_at..];
-        let mut pos = 0;
         let tag = body
             .strip_prefix('<')
             .and_then(|r| r.chars().next())
             .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
-        if !started_open && body.starts_with("<!--") {
-            // A comment that starts its line is a block of its own.
+        let comment_start = !started_open && body.starts_with("<!--");
+        let block_start = !started_open && tag && !comment_start;
+        // Lines of an HTML block are read as HTML; any other is a paragraph, where code spans
+        // and escapes keep text from being HTML.
+        let html_line = match self.stack.first() {
+            None => comment_start || block_start,
+            Some(Frame::Block) => true,
+            Some(Frame::Until { starts, .. }) => *starts,
+            Some(Frame::Comment { inline }) => !inline,
+        };
+        let mut scan = Scan {
+            lower: lowered(line, !html_line),
+            memo: Vec::new(),
+        };
+        let mut pos = 0;
+        if comment_start {
             self.stack.push(Frame::Comment { inline: false });
             pos = body_at + 4;
-        } else if !started_open && tag {
-            let (frame, skip) = Self::start_of(body);
+        } else if block_start {
+            let (frame, skip) = Self::start_of(body, body_at);
             self.stack.push(frame);
             pos = body_at + skip;
         }
-        self.run(&mut scan, pos);
+        self.run(&mut scan, line, pos);
+        self.end_line(&scan.lower);
         started_open || tag
     }
 
-    /// A blank line ends a tag block and nothing else, and a comment still open in a block it
-    /// ends is open for good.
+    /// A blank line ends a tag block and nothing else. Whatever is open in a block that a blank
+    /// line ends stays open for good, as a comment or an element in a paragraph does.
     fn blank(&mut self) -> bool {
-        let Some(comment) = self
-            .stack
-            .iter()
-            .position(|f| *f == Frame::Comment { inline: true })
-        else {
-            return match self.stack.as_slice() {
-                [] => false,
-                [Frame::Block] => {
-                    self.stack.clear();
-                    false
-                }
-                _ => true,
-            };
-        };
-        if !self.stack[..comment]
-            .iter()
-            .any(|f| matches!(f, Frame::Until(_)))
-        {
-            self.doomed = true;
+        match self.stack.first() {
+            None => return false,
+            Some(Frame::Block) if self.stack.len() == 1 => {
+                self.stack.clear();
+                return false;
+            }
+            Some(Frame::Until { starts: true, .. } | Frame::Comment { inline: false }) => {}
+            Some(_) => self.doomed = true,
         }
         true
     }
 
-    /// The frame a tag line opens and how much of the line the opener takes up.
-    fn start_of(body: &str) -> (Frame, usize) {
+    /// What is left at the end of a line: the markdown block of the four tags that start with
+    /// one ends at a line holding the closing text of any of them. Whatever is open inside the
+    /// block, or the element itself if it hides text, is then open for good.
+    fn end_line(&mut self, lower: &[u8]) {
+        for f in &mut self.stack {
+            if let Frame::Until { opened, .. } = f {
+                *opened = None;
+            }
+        }
+        let Some(Frame::Until {
+            close,
+            starts: true,
+            ..
+        }) = self.stack.first().copied()
+        else {
+            return;
+        };
+        if is_block_close(close)
+            && RAW_TAGS[..BLOCK_TAGS]
+                .iter()
+                .any(|(_, c)| contains(lower, c))
+        {
+            if self.stack.len() > 1 || holds_text(close) {
+                self.doomed = true;
+            } else {
+                self.stack.clear();
+            }
+        }
+    }
+
+    /// The frame a tag line opens and how much of the line the opener takes up. Only the four
+    /// tags and the three kinds of declaration start a block that runs to its own text.
+    fn start_of(body: &str, at: usize) -> (Frame, usize) {
         let lower = body.to_ascii_lowercase();
-        let raw = RAW_TAGS.iter().find(|(open, _)| {
+        let opener = |close, skip| {
+            let frame = Frame::Until {
+                close,
+                starts: true,
+                opened: Some(at + skip),
+                escaped: false,
+            };
+            (frame, skip)
+        };
+        let raw = RAW_TAGS[..BLOCK_TAGS].iter().find(|(open, _)| {
             lower
                 .strip_prefix(open)
                 .is_some_and(|r| r.is_empty() || r.starts_with([' ', '\t', '>']))
         });
         match raw {
-            Some((open, close)) => (Frame::Until(close), open.len()),
-            None if lower.starts_with("<?") => (Frame::Until("?>"), 2),
-            None if lower.starts_with("<![cdata[") => (Frame::Until("]]>"), 9),
-            None if lower.starts_with("<!") => (Frame::Until(">"), 2),
+            Some((open, close)) => opener(close, open.len()),
+            None if lower.starts_with("<?") => opener("?>", 2),
+            None if lower.starts_with("<![cdata[") => opener("]]>", 9),
+            None if lower.starts_with("<!") => opener(">", 2),
             None => (Frame::Block, 0),
         }
     }
 
     /// Follows the stack through the rest of the line from `pos`, left to right.
-    fn run(&mut self, scan: &mut Scan, mut pos: usize) {
-        loop {
+    fn run(&mut self, scan: &mut Scan, line: &str, mut pos: usize) {
+        while !self.doomed {
             match self.stack.last().copied() {
                 Some(Frame::Comment { .. }) => match scan.find("-->", pos) {
                     Some(end) => {
@@ -439,18 +553,38 @@ impl Html {
                     None => {
                         // The block under it ends on this line, leaving the comment open.
                         let below = self.stack.len().checked_sub(2).map(|i| self.stack[i]);
-                        if let Some(Frame::Until(close)) = below {
+                        if let Some(Frame::Until { close, .. }) = below {
                             self.doomed = scan.find(close, pos).is_some();
                         }
                         return;
                     }
                 },
-                Some(Frame::Until(close)) => {
-                    let end = scan.find(close, pos);
+                Some(Frame::Until {
+                    close,
+                    starts,
+                    opened,
+                    escaped,
+                }) => {
+                    let end = self.closer(scan, line, close, pos);
+                    if close == SCRIPT_CLOSE {
+                        let seg_end = end.unwrap_or(line.len());
+                        let now = Self::double_escape(scan, pos, seg_end, escaped);
+                        let Some(now) = now else {
+                            self.doomed = true;
+                            return;
+                        };
+                        let top = self.stack.len() - 1;
+                        self.stack[top] = Frame::Until {
+                            close,
+                            starts,
+                            opened,
+                            escaped: now,
+                        };
+                    }
                     let open = if holds_text(close) {
                         None
                     } else {
-                        scan.next_open(pos, false)
+                        scan.next_open(pos)
                     };
                     match (open, end) {
                         (Some(o), e) if e.is_none_or(|e| open_at(&o) < e) => {
@@ -463,10 +597,64 @@ impl Html {
                         _ => return,
                     }
                 }
-                _ => match scan.next_open(pos, true) {
+                _ => match scan.next_open(pos) {
                     Some(o) => pos = self.push_open(o),
                     None => return,
                 },
+            }
+        }
+    }
+
+    /// Where the top element ends. An element opened in a paragraph ends only on its own line,
+    /// and not after a backtick or a backslash, which markdown may have taken for code or an
+    /// escape; in an HTML block any closing text counts.
+    fn closer(
+        &self,
+        scan: &mut Scan,
+        line: &str,
+        close: &'static str,
+        pos: usize,
+    ) -> Option<usize> {
+        let end = scan.find(close, pos)?;
+        let Some(Frame::Until { starts, opened, .. }) = self.stack.last() else {
+            return Some(end);
+        };
+        if self.stack.len() > 1 || *starts {
+            return Some(end);
+        }
+        let from = (*opened)?;
+        let between = line.as_bytes().get(from..end)?;
+        (!between.iter().any(|b| matches!(b, b'`' | b'\\'))).then_some(end)
+    }
+
+    /// Whether a script is double escaped after `pos..end`: a comment opened inside it and then
+    /// a script tag, after which the first closing tag does not end it. `None` when it is.
+    fn double_escape(
+        scan: &mut Scan,
+        mut pos: usize,
+        end: usize,
+        mut escaped: bool,
+    ) -> Option<bool> {
+        loop {
+            if !escaped {
+                match scan.find("<!--", pos) {
+                    Some(o) if o < end => {
+                        escaped = true;
+                        pos = o + 4;
+                    }
+                    _ => return Some(false),
+                }
+            } else {
+                let script = scan.tag("<script", pos).filter(|s| *s < end);
+                let comment_end = scan.find("-->", pos).filter(|c| *c < end);
+                match (script, comment_end) {
+                    (Some(s), c) if c.is_none_or(|c| s < c) => return None,
+                    (_, Some(c)) => {
+                        escaped = false;
+                        pos = c + 3;
+                    }
+                    _ => return Some(true),
+                }
             }
         }
     }
@@ -479,7 +667,12 @@ impl Html {
                 at + 4
             }
             Open::Raw { at, close, len } => {
-                self.stack.push(Frame::Until(close));
+                self.stack.push(Frame::Until {
+                    close,
+                    starts: false,
+                    opened: Some(at + len),
+                    escaped: false,
+                });
                 at + len
             }
         }
@@ -865,6 +1058,19 @@ mod tests {
             "<pre>\n<!-- c -->\n</pre>\n{L}",
             "<pre><prex>\n</pre>\n{L}",
             "text <scripts>\n\n{L}",
+            "text <pre> x\n{L}",
+            "see <pre> here\n\n{L}",
+            "text `<pre>` and `<!--` and `<script>` and `<iframe>`\n{L}",
+            "text `<script>`\n\n{L}",
+            "``<!--`` and `<script>`\n\n{L}",
+            "text \\<script> x\n{L}",
+            "text \\<!-- x\n\n{L}",
+            "<script>x</script>\n{L}",
+            "<script>\n<!-- a -->\n</script>\n{L}",
+            "<script>\n<!--\n</script>\n{L}",
+            "<script>\n<!-- a --> <script>\n</script>\n{L}",
+            "text <script>x</script> and <style>y</style>\n\n{L}",
+            "<pre>\n</script> x\n{L}",
             "<!--\nnote\n-->\n{L}",
             "<div>\n\n{L}",
             "<pre>x</pre>\n{L}",
