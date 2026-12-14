@@ -269,13 +269,13 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T55-sec-1 | T55 | crates/monitor-core/src/ingest/extract.rs cleaned should fail closed when passes run out, same point as T55-code-1 | security-reviewer | fixed in FIX-6 |
 | T55-sec-2 | T55 | crates/monitor-client could isolate name and path fields so strong right-to-left letters cannot reorder the line | security-reviewer | open |
 | T55-sec-3 | T55 | rescan cost, tool name list and merging of names that differ by invisible characters still need scheduling | security-reviewer | open |
-| T56-code-2 | T56 | crates/monitor-core/src/gate/tick.rs:126 a tab-indented heading or underline inside a list item does not make the section doubtful | code-reviewer | open |
+| T56-code-2 | T56 | crates/monitor-core/src/gate/tick.rs:126 a tab-indented heading or underline inside a list item does not make the section doubtful | code-reviewer | fixed in FIX-7 |
 | T56-code-3 | T56 | crates/monitor-client/src/gate.rs owner asked: a refusal caused by a fence, heading or lone CR should say why instead of saying there is no approval line (T62 reworded the message to name all three causes; distinct reasons still need server and core reason codes) | developer | open |
-| T56-sec-2 | T56 | crates/monitor-core/src/gate/tick.rs an approval line inside an HTML comment or block still counts as live | security-reviewer | open |
+| T56-sec-2 | T56 | crates/monitor-core/src/gate/tick.rs an approval line inside an HTML comment or block still counts as live | security-reviewer | fixed in FIX-7 |
 | T56-sec-3 | T56 | web/dist does not know the Unreadable gate state, so the shipped page keeps the last gate until the rebuild after T62 | security-reviewer | open |
 | T56-sec-4 | T56 | crates/monitor-server/src/app/gate.rs approve does not read the marker again before writing it | security-reviewer | fixed in T60 |
-| T56-sec-5 | T56 | crates/monitor-core/src/gate/tick.rs headings inside list items or blockquotes are not treated as doubtful | security-reviewer | open |
-| T56-sec-6 | T56 | crates/monitor-core/src/gate/tick.rs an indented underline after the approval line turns it into a heading but it is still ticked | security-reviewer | open |
+| T56-sec-5 | T56 | crates/monitor-core/src/gate/tick.rs headings inside list items or blockquotes are not treated as doubtful | security-reviewer | fixed in FIX-7 |
+| T56-sec-6 | T56 | crates/monitor-core/src/gate/tick.rs an indented underline after the approval line turns it into a heading but it is still ticked | security-reviewer | fixed in FIX-7 |
 | T49-code-1 | T49 | crates/monitor-server/src/adapters/plan_store.rs:173 compare_and_write takes the file mode by path after reading through the handle | code-reviewer | fixed in T57 |
 | T49-sec-1 | T49 | crates/monitor-server/src/adapters/fs_open.rs would open a device node at a watched path, which needs root to plant | security-reviewer | open |
 | T49-sec-2 | T49 | crates/monitor-server/src/adapters/fs_open.rs a non-blocking open of a pipe can release a blocked same-user writer | security-reviewer | open |
@@ -299,7 +299,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | SH-fix2-code-2 | SH-fix2 | crates/monitor-server/src/adapters/fs_open.rs:310 the 100 ms sleep appears to do nothing and its comment at line 300 describes an ordering it does not force | code-reviewer | fixed in FIX-4 |
 | SH-fix2-sec-1 | SH-fix2 | crates/monitor-server/src/adapters/fs_open.rs the new test sleeps 3 s twice, leaving less headroom under its 20 s limit on a slow runner | security-reviewer | fixed in FIX-4 |
 | T60-code-1 | T60 | crates/monitor-server/src/app/gate.rs:345 the marker is re-read after plan.md is ticked, so an unreadable marker leaves the plan ticked with no marker; read it before any write too | code-reviewer | open |
-| T60-sec-1 | T60 | crates/monitor-server/src/app/gate.rs checking the marker before the tick would avoid the half-done state | security-reviewer | open |
+| T60-sec-1 | T60 | crates/monitor-server/src/app/gate.rs checking the marker before the tick would avoid the half-done state | security-reviewer | fixed in FIX-7 |
 | T60-sec-2 | T60 | docs/plan/security.md some STRIDE evidence test names do not match the code, including no_approval_on_open_cancel_esc and oversize_body_413 | security-reviewer | fixed in T44 |
 | T60-sec-3 | T60 | crates/monitor-server/src/http/docs.rs an Origin-less docs read with no Sec-Fetch-Site header is still accepted; the token is the control there by design | security-reviewer | open |
 | T51-code-1 | T51 | crates/monitor-core/src/diff.rs:341 with one side empty the rows cannot show a trailing-newline difference, so diff of empty to a and to a with newline give the same rows; document the limit or change the rule | code-reviewer | fixed in T64 |
@@ -308,7 +308,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T61-sec-2 | T61 | crates/monitor-server/src/http/static_files.rs asset responses carry no Cache-Control header; they hold no secrets | security-reviewer | open |
 | T62-sec-1 | T62 | docs/plan/security.md the approve row names test no_approval_on_open_cancel_esc which does not exist; the client gate tests cover the behaviour | security-reviewer | fixed in T44 |
 | T62-sec-2 | T62 | web/dist/monitor_client_bg.wasm cannot be checked against the reviewed Rust from source; a reproducible-build check in CI would close it | security-reviewer | open |
-| T62-sec-3 | T62 | crates/monitor-core/src/editor.rs a lone CR reaching Edit for an all-CRLF file without passing the textarea would be saved as a bare CR; owner file only | security-reviewer | open |
+| T62-sec-3 | T62 | crates/monitor-core/src/editor.rs a lone CR reaching Edit for an all-CRLF file without passing the textarea would be saved as a bare CR; owner file only | security-reviewer | fixed in FIX-7 |
 | T68-code-1 | T68 | crates/monitor-core/tests/dist_integrity.rs:9 tests of repo tooling and the embedded client sit in the domain crate; move them to monitor-server tests where web/dist is embedded | code-reviewer | open |
 | T68-sec-2 | T68 | scripts/build.sh the Cargo home remap goes into RUSTFLAGS which splits on spaces, so a home path with a space would fail the build loudly | security-reviewer | open |
 | T68-sec-3 | T68 | crates/monitor-core/tests/dist_integrity.rs two guards only search the script and workflow text, the same limit as T67-sec-5 | security-reviewer | open |
@@ -379,3 +379,10 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | FIX-6-code-9 | FIX-6 | crates/monitor-core/src/redact/scan.rs:1244 the CRLF test checks ends_with next = 1 without the line break, so a regression that swallows the break would pass; pair each case with its own break | code-reviewer | open |
 | FIX-6-sec-3 | FIX-6 | crates/monitor-core/src/redact/scan.rs typed Authorization with ? or ! before the colon, and a key inside a double-backtick span, are still not redacted (the latter is named in Known limits) | security-reviewer hardening | open |
 | FIX-6-sec-4 | FIX-6 | crates/monitor-core/src/redact/scan.rs the escaped-JSON branch of quoted_end still stops at a raw line feed after a backslash; unusual input, code unchanged by this task | security-reviewer hardening | open |
+| FIX-7-code-8 | FIX-7 | crates/monitor-core/src/gate/tick.rs:243 RAW_TAGS lacks iframe, noscript, noembed, noframes and title, and script double-escape (comment then script inside a script) is not modelled, so a hidden approval line can still tick in a viewer that passes raw HTML through | code-reviewer | open |
+| FIX-7-code-9 | FIX-7 | crates/monitor-core/src/gate/tick.rs:466 a pre or other tag mentioned inline or in a code span opens a frame that wrongly refuses every later approval; pass with_pre false mid-line | code-reviewer | open |
+| FIX-7-code-10 | FIX-7 | crates/monitor-core/src/gate/tick.rs:811 the 2 MiB timing test has about 5x headroom against a 2 s wall clock limit; measure growth instead or raise the limit | code-reviewer | open |
+| FIX-7-sec-3 | FIX-7 | crates/monitor-core/src/gate/tick.rs details or div hidden collapse an approval line across blank lines; renderer the owner reads plan.md in is unknown and the monitor never renders markdown | security-reviewer needs_validation | open |
+| FIX-7-sec-7 | FIX-7 | crates/monitor-core/src/gate/tick.rs:406 blank() does not doom an open comment when a mid-line pre sits below it, so a pre opened inside a div then a comment can still tick a hidden line; mark each Until frame line-start or not | security-reviewer | open |
+| FIX-7-sec-8 | FIX-7 | crates/monitor-core/src/gate/tick.rs:449 a script or style frame closes on a textual closer even inside a code span, after a backslash or in indented code, where markdown escapes it | security-reviewer | open |
+| FIX-7-sec-9 | FIX-7 | crates/monitor-core/src/gate/tick.rs:321 script/ and style/ self-closing forms are not seen as raw-text openers although browsers ignore the self-closing flag | security-reviewer | open |
