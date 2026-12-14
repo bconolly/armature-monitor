@@ -137,8 +137,10 @@ fn endings_of(text: &str) -> Endings {
     }
 }
 
+/// A lone CR is a line end too, as the textarea treats it, so it cannot reach the saved bytes
+/// bare.
 fn to_lf(text: &str) -> String {
-    text.replace("\r\n", "\n")
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 fn to_crlf(text: &str) -> String {
