@@ -23,6 +23,11 @@ use crate::ports::PlanStore;
 /// header (which a foreign page cannot send without a failed preflight) and the
 /// exact Host are still required. Writes stay exact. An Origin-less read whose
 /// fetch metadata names another site is refused too.
+///
+/// Known limit, kept on purpose: an Origin-less read with no `Sec-Fetch-Site` header at all is
+/// accepted when Host and token pass. Requiring the header would only turn away honest
+/// non-browser callers (scripts, older browsers), because any such caller can send it forged,
+/// and a foreign page cannot reach this route without the token. The token is the control.
 pub const GET_ORIGIN_RULE: OriginRule = OriginRule::AbsentOrExact;
 
 pub struct DocsState {
@@ -528,6 +533,23 @@ mod tests {
                     assert_eq!(res.status, status, "{method} {path} {site:?}");
                 }
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_origin_less_get_with_no_fetch_metadata_is_accepted_with_host_and_token() {
+        let r = rig().await;
+        let h = [("x-monitor-token", TOKEN)];
+        for path in ["/api/docs", "/api/docs/plan.md"] {
+            for method in ["GET", "HEAD"] {
+                let res = request(r.addr, method, path, &r.host, &h, b"").await;
+                assert_eq!(res.status, 200, "{method} {path}");
+            }
+            // Still not without the token, or on another Host.
+            let res = request(r.addr, "GET", path, &r.host, &[], b"").await;
+            assert_eq!(res.status, 403, "{path} no token");
+            let res = request(r.addr, "GET", path, "evil.example:80", &h, b"").await;
+            assert_eq!(res.status, 403, "{path} foreign host");
         }
     }
 
