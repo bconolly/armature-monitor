@@ -219,7 +219,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T34-code-2 | T34 | crates/monitor-server/tests/browser_s2.rs:316 the same-state check waits a fixed 2 s and can pass without proving anything; wait on a visible update marker instead | code-reviewer | fixed in T65 |
 | T34-sec-1 | T34 | crates/monitor-core/src/announce.rs two agents whose names share the first 64 characters collapse to one entry so one change is not announced; accessibility only | security-reviewer | open |
 | T34-sec-2 | T34 | crates/monitor-client/src/roster.rs rapid snapshot bursts can make a screen reader read several 4-line batches in a row; coalesce across updates | security-reviewer | open |
-| T35-sec-1 | T35 | crates/monitor-core/src/ingest/extract.rs tool_name forwards any charset-valid name up to 64 chars that the redactor passes; accept only known tool names plus mcp__*__* to close a residual unrecognised-secret path | security-reviewer | open |
+| T35-sec-1 | T35 | crates/monitor-core/src/ingest/extract.rs tool_name forwards any charset-valid name up to 64 chars that the redactor passes; accept only known tool names plus mcp__*__* to close a residual unrecognised-secret path | security-reviewer | fixed in FIX-6 |
 | T35-code-4 | T35 | crates/monitor-core/src/event.rs wire_kind_of_every_variant omits Event::Tool so the server-side serde round-trip for the tool kind has no test | code-reviewer | fixed in T53 |
 | T35-code-5 | T35 | docs/plan/architecture.md not updated for the tool wire kind and AgentActivity.last_tool; needs owner confirmation to edit | code-reviewer | fixed in T44 |
 | S4-fix1-code-1 | S4-fix1 | crates/monitor-core/src/progress.rs:40 parser drops rows in the reviewing state so a task vanishes from the lane during review | code-reviewer | fixed in S4-fix2 |
@@ -250,8 +250,8 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T67-sec-5 | T67 | crates/monitor-core/tests/supply_chain.rs guards are text checks, so a step with continue-on-error would pass them | security-reviewer | open |
 | T67-sec-6 | T67 | docs/plan/deferred.md still showed T32-sec-1 and T66-sec-3 open at review time | security-reviewer | open |
 | T47-sec-2 | T47 | crates/monitor-core/src/redact/visible.rs re-scan after removed characters is quadratic and T47 added end-of-line readers; add a bound or a worst-case timing test | security-reviewer | open |
-| T47-sec-4 | T47 | crates/monitor-core/src/redact/scan.rs a chained binding leaves the later part visible and Known limits does not name it | security-reviewer | open |
-| T47-sec-5 | T47 | crates/monitor-core/src/redact/mod.rs Known limits leaks remain: Authorization with a type or compound operator, minus-equals and shift-equals, backtick value after a secret key | security-reviewer | open |
+| T47-sec-4 | T47 | crates/monitor-core/src/redact/scan.rs a chained binding leaves the later part visible and Known limits does not name it | security-reviewer | fixed in FIX-6 |
+| T47-sec-5 | T47 | crates/monitor-core/src/redact/mod.rs Known limits leaks remain: Authorization with a type or compound operator, minus-equals and shift-equals, backtick value after a secret key | security-reviewer | fixed in FIX-6 |
 | T53-sec-2 | T53 | crates/monitor-core/src/redact/mod.rs Redacted from an owned String copies instead of reusing the buffer; reviewer says fine as is | security-reviewer | open |
 | T53-sec-3 | T53 | crates/monitor-core/src/ingest/hook.rs (T43) must apply path_denied before accepting an edit body, because deserialising an Edit redacts but sees no path | security-reviewer | fixed in T43 |
 | T53-sec-4 | T53 | crates/monitor-core/src/redact child modules can see the private Redacted field; move Redacted to its own leaf module | security-reviewer | open |
@@ -266,7 +266,7 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T54-sec-2 | T54 | crates/monitor-core/src/progress.rs owner accepted match is case-sensitive as the hook is, and any agent can write it; the claimed label is the control | security-reviewer | open |
 | T54-sec-3 | T54 | crates/monitor-core/src/lane.rs state value stays the plain lane state, so nothing weights a claimed acceptance; reviewer says fine as is | security-reviewer | open |
 | T55-code-1 | T55 | crates/monitor-core/src/ingest/extract.rs:167 cleaned returns the last cut unchecked if it has not settled after four passes; return None instead | code-reviewer | open |
-| T55-sec-1 | T55 | crates/monitor-core/src/ingest/extract.rs cleaned should fail closed when passes run out, same point as T55-code-1 | security-reviewer | open |
+| T55-sec-1 | T55 | crates/monitor-core/src/ingest/extract.rs cleaned should fail closed when passes run out, same point as T55-code-1 | security-reviewer | fixed in FIX-6 |
 | T55-sec-2 | T55 | crates/monitor-client could isolate name and path fields so strong right-to-left letters cannot reorder the line | security-reviewer | open |
 | T55-sec-3 | T55 | rescan cost, tool name list and merging of names that differ by invisible characters still need scheduling | security-reviewer | open |
 | T56-code-2 | T56 | crates/monitor-core/src/gate/tick.rs:126 a tab-indented heading or underline inside a list item does not make the section doubtful | code-reviewer | open |
@@ -376,3 +376,6 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | FIX-4-sec-2 | FIX-4 | crates/monitor-server/tests/readme_env_ignore.rs ignored_by_repo_gitignore matches the source .gitignore exactly, so a rule in a subdirectory .gitignore does not count; fine for a root file | security-reviewer hardening | open |
 | FIX-5-sec-1 | FIX-5 | .github/workflows/ci.yml the security row reads mitigated only if the CI check is required on main by branch protection, a repository setting not visible in source; the owner should confirm it | security-reviewer hardening | open |
 | FIX-5-sec-2 | FIX-5 | crates/monitor-core/tests/supply_chain.rs no test pins the cargo cyclonedx step and its if-no-files-found error upload the way audit_fails_on_warnings pins cargo audit | security-reviewer hardening | open |
+| FIX-6-code-9 | FIX-6 | crates/monitor-core/src/redact/scan.rs:1244 the CRLF test checks ends_with next = 1 without the line break, so a regression that swallows the break would pass; pair each case with its own break | code-reviewer | open |
+| FIX-6-sec-3 | FIX-6 | crates/monitor-core/src/redact/scan.rs typed Authorization with ? or ! before the colon, and a key inside a double-backtick span, are still not redacted (the latter is named in Known limits) | security-reviewer hardening | open |
+| FIX-6-sec-4 | FIX-6 | crates/monitor-core/src/redact/scan.rs the escaped-JSON branch of quoted_end still stops at a raw line feed after a backslash; unusual input, code unchanged by this task | security-reviewer hardening | open |
