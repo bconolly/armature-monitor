@@ -119,21 +119,27 @@ enum Above {
 struct Headings {
     section: Section,
     above: Above,
+    /// A list item may still be open, so a deeply indented line may belong to it.
+    list_open: bool,
 }
 
 impl Headings {
-    fn take(&mut self, line: &str) {
-        let body = line.trim_start_matches(' ');
+    /// Takes the next line outside every fence. True when it underlines the paragraph above as
+    /// far as can be told, which is also how a heading line is made out of that paragraph.
+    fn take(&mut self, line: &str) -> bool {
+        let body = line.trim_start_matches([' ', '\t']);
         let indent = line.len() - body.len();
-        let level = atx_level(body).filter(|_| indent <= 3);
-        let underlined = indent <= 3
-            && is_underline(body)
+        let level = atx_level(body).filter(|l| *l <= 2);
+        // Four spaces or a tab make code, unless a list item holds the line.
+        let deep = indent > 3 || line[..indent].contains('\t');
+        let level = level.filter(|_| !deep || self.list_open);
+        let underlined = is_underline(body)
             && match self.above {
                 Above::Closed => false,
                 Above::Item => indent > 0,
                 Above::Text => true,
             };
-        match level.filter(|l| *l <= 2) {
+        match level {
             Some(_) if indent == 0 => {
                 self.section = if line.trim_end() == HEADING {
                     Section::Inside
@@ -142,7 +148,10 @@ impl Headings {
                 };
             }
             heading => {
-                if (heading.is_some() || underlined) && matches!(self.section, Section::Inside) {
+                let hidden = inside_container(body);
+                if (heading.is_some() || underlined || hidden)
+                    && matches!(self.section, Section::Inside)
+                {
                     self.section = Section::Doubtful;
                 }
             }
@@ -150,13 +159,137 @@ impl Headings {
         let item = ["- ", "* ", "+ "]
             .iter()
             .any(|m| line.strip_prefix(m).is_some_and(|t| !t.trim().is_empty()));
-        self.above = if level.is_some() || body.trim_matches([' ', '\t']).is_empty() {
+        let heading_line = atx_level(body).is_some() && indent <= 3;
+        // Only an unindented line that is not an item, and follows a break, ends the list.
+        if list_marker(body).is_some() {
+            self.list_open = true;
+        } else if indent == 0 && matches!(self.above, Above::Closed) && !body.is_empty() {
+            self.list_open = false;
+        }
+        // A rule of three or more dashes that underlines nothing is a break, which ends the
+        // paragraph.
+        let rule = indent == 0 && body.len() >= 3 && body.starts_with('-') && is_underline(body);
+        self.above = if heading_line || rule || body.trim_matches([' ', '\t']).is_empty() {
             Above::Closed
         } else if item {
             Above::Item
         } else {
             Above::Text
         };
+        underlined
+    }
+}
+
+/// The text after a list marker, when the line starts with one.
+fn list_marker(body: &str) -> Option<&str> {
+    if let Some(r) = ["- ", "* ", "+ "].iter().find_map(|m| body.strip_prefix(m)) {
+        return Some(r);
+    }
+    let digits = body.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = body[digits..].strip_prefix(['.', ')'])?;
+    (digits > 0 && rest.starts_with([' ', '\t'])).then_some(rest)
+}
+
+/// True when a line's block quote or list item markers leave a heading or an underline: the
+/// heading of a nested block, which no line here can place.
+fn inside_container(mut body: &str) -> bool {
+    let mut nested = false;
+    loop {
+        let rest = if let Some(r) = body.strip_prefix('>') {
+            r
+        } else if let Some(r) = list_marker(body) {
+            r
+        } else {
+            break;
+        };
+        nested = true;
+        body = rest.trim_start_matches([' ', '\t']);
+    }
+    nested && (atx_level(body).is_some_and(|l| l <= 2) || is_underline(body))
+}
+
+/// HTML that a reader does not see as the lines it is written in: a comment, a raw-text block
+/// such as `<pre>`, or any block that starts with a tag, which runs to the next blank line.
+/// A line that merely looks like one is refused too, so doubt only ever removes a line.
+#[derive(Default)]
+enum Html {
+    #[default]
+    Clear,
+    Comment,
+    /// Runs to a line holding this closing tag, blank lines or not.
+    Raw(&'static str),
+    Block,
+}
+
+const RAW_TAGS: [(&str, &str); 4] = [
+    ("<pre", "</pre"),
+    ("<script", "</script"),
+    ("<style", "</style"),
+    ("<textarea", "</textarea"),
+];
+
+impl Html {
+    /// Takes the next line outside every fence. True when the line starts in, or is, HTML.
+    fn covers(&mut self, line: &str) -> bool {
+        match *self {
+            Html::Comment => {
+                if let Some(at) = line.find("-->") {
+                    *self = Html::Clear;
+                    self.open_comment(&line[at + 3..]);
+                }
+                return true;
+            }
+            Html::Raw(close) => {
+                if line.to_ascii_lowercase().contains(close) {
+                    *self = Html::Clear;
+                }
+                return true;
+            }
+            Html::Block => {
+                if line.trim_matches([' ', '\t']).is_empty() {
+                    *self = Html::Clear;
+                    return false;
+                }
+                return true;
+            }
+            Html::Clear => {}
+        }
+        let body = line.trim_start_matches([' ', '\t']);
+        let tag = body
+            .strip_prefix('<')
+            .and_then(|r| r.chars().next())
+            .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
+        self.open_comment(line);
+        // A comment ends at the line that holds its end, so it never runs on as a block.
+        if tag && matches!(self, Html::Clear) && !body.starts_with("<!--") {
+            let lower = body.to_ascii_lowercase();
+            let raw = RAW_TAGS.iter().find(|(open, _)| {
+                lower
+                    .strip_prefix(open)
+                    .is_some_and(|r| r.is_empty() || r.starts_with([' ', '\t', '>']))
+            });
+            *self = match raw {
+                Some((_, close)) if lower.contains(close) => Html::Clear,
+                Some((_, close)) => Html::Raw(close),
+                None => Html::Block,
+            };
+        }
+        tag
+    }
+
+    /// Opens a comment for the last `<!--` in `rest` that no `-->` after it closes.
+    fn open_comment(&mut self, rest: &str) {
+        let mut from = 0;
+        while let Some(at) = rest[from..].find("<!--") {
+            let start = from + at + 4;
+            match rest[start..].find("-->") {
+                Some(end) => from = start + end + 3,
+                None => {
+                    *self = Html::Comment;
+                    return;
+                }
+            }
+        }
     }
 }
 
@@ -179,6 +312,10 @@ fn find_approval(text: &str) -> Result<Found, TickError> {
         return Err(TickError::Missing);
     }
     let mut headings = Headings::default();
+    let mut html = Html::default();
+    // True from the approval line to the end of its paragraph, which an underline would make
+    // a heading.
+    let mut approval_paragraph = false;
     let mut found: Option<Found> = None;
     let mut offset = 0;
     let mut fence = Fence::default();
@@ -192,12 +329,30 @@ fn find_approval(text: &str) -> Result<Found, TickError> {
         if fenced {
             // Neither a heading nor an approval line, and no paragraph runs past it.
             headings.above = Above::Closed;
+            approval_paragraph = false;
         } else {
-            headings.take(line);
+            let hidden = html.covers(line);
+            let before = headings.section;
+            let underlined = headings.take(line);
+            // A heading in HTML never enters the section, and may be the end of it.
+            if hidden
+                && matches!(headings.section, Section::Inside)
+                && !matches!(before, Section::Inside)
+            {
+                headings.section = before;
+            }
+            if underlined && approval_paragraph {
+                return Err(TickError::Missing);
+            }
+            if matches!(headings.above, Above::Closed) {
+                approval_paragraph = false;
+            }
             match (approval_state(line), headings.section) {
                 (Some(_), Section::Doubtful) => return Err(TickError::Missing),
+                (Some(_), Section::Inside) if hidden => return Err(TickError::Missing),
                 (Some(_), Section::Inside) if found.is_some() => return Err(TickError::Duplicated),
                 (Some(ticked), Section::Inside) => {
+                    approval_paragraph = true;
                     found = Some(Found {
                         mark_at: offset + 3,
                         ticked,
@@ -321,6 +476,124 @@ mod tests {
             assert_eq!(tick_plan_approved(&doc(l)), Err(TickError::Missing), "{l}");
         }
         assert!(tick_plan_approved(&doc("- [ ] Plan approved: pending")).is_ok());
+    }
+
+    /// Nothing about the line is trusted: not ticked, not reported as ticked, not numbered.
+    fn assert_doubtful(body: &str) {
+        for l in [LINE, "- [x] Plan approved"] {
+            let src = doc(&body.replace("{L}", l));
+            assert_eq!(
+                tick_plan_approved(&src),
+                Err(TickError::Missing),
+                "{body:?}"
+            );
+            assert!(!approval_line_ticked(&src), "{body:?}");
+            assert_eq!(approval_line_number(&src), None, "{body:?}");
+        }
+    }
+
+    fn assert_live(body: &str) {
+        let src = doc(&body.replace("{L}", LINE));
+        assert!(
+            tick_plan_approved(&src).is_ok_and(|t| t.changed),
+            "{body:?}"
+        );
+    }
+
+    #[test]
+    fn a_tab_or_deep_indented_heading_or_underline_in_a_list_item_is_doubtful() {
+        for body in [
+            "- item\n\t# Other\n{L}",
+            "- item\n\t## Other\n{L}",
+            "- item\n    # Other\n{L}",
+            "- item\n \t# Other\n{L}",
+            "- item\n\t---\n{L}",
+            "- item\n\t===\n{L}",
+            "- item\n    ---\n{L}",
+            "- item\n\ttext\n\t---\n{L}",
+        ] {
+            assert_doubtful(body);
+        }
+    }
+
+    #[test]
+    fn an_approval_line_in_an_html_comment_or_block_is_not_live() {
+        for body in [
+            "<!--\n{L}\n-->",
+            "<!-- note\n{L}\n-->",
+            "text <!--\n{L}\n-->",
+            "<!-- a --> <!--\n{L}\n-->",
+            "<div>\n{L}\n</div>",
+            "<details>\n{L}",
+            "<pre>\n\n{L}\n</pre>",
+            "<script>\n\n{L}\n</script>",
+            "<?php\n{L}",
+            "<!DOCTYPE x\n{L}",
+        ] {
+            assert_doubtful(body);
+        }
+    }
+
+    #[test]
+    fn a_comment_or_block_that_has_ended_leaves_the_line_live() {
+        for body in [
+            "<!-- note -->\n{L}",
+            "<!--\nnote\n-->\n{L}",
+            "<div>\n\n{L}",
+            "<pre>x</pre>\n{L}",
+            "{L}\n<!-- after -->",
+        ] {
+            assert_live(body);
+        }
+    }
+
+    #[test]
+    fn a_heading_in_html_neither_enters_nor_keeps_the_section() {
+        let src = b"<!--\n## Planning gate checklist\n-->\n- [ ] Plan approved\n";
+        assert_eq!(tick_plan_approved(src), Err(TickError::Missing));
+        // Where it is read as ending the section, the line after is not trusted.
+        let src = doc(&format!("<!--\n## Other\n-->\n{LINE}"));
+        assert_eq!(tick_plan_approved(&src), Err(TickError::Missing));
+    }
+
+    #[test]
+    fn a_heading_in_a_list_item_or_a_blockquote_is_doubtful() {
+        for body in [
+            "> ## Other\n{L}",
+            "> # Other\n{L}",
+            ">## Other\n{L}",
+            "> > # Other\n{L}",
+            "- ## Other\n{L}",
+            "* # Other\n{L}",
+            "1. # Other\n{L}",
+            "1) ## Other\n{L}",
+            "- > # Other\n{L}",
+            "> text\n> ---\n{L}",
+            "> text\n> ===\n{L}",
+        ] {
+            assert_doubtful(body);
+        }
+        // A deeper heading level never ends the section.
+        assert_live("> ### Deeper\n{L}");
+        assert_live("- ### Deeper\n{L}");
+    }
+
+    #[test]
+    fn an_underline_after_the_approval_line_is_not_ticked() {
+        for body in [
+            "{L}\n  ---",
+            "{L}\n  ===",
+            "{L}\n\t---",
+            "{L}\n\t===",
+            "{L}\n  text\n  ---",
+            "{L}\n  text\n\t===",
+        ] {
+            assert_doubtful(body);
+        }
+        // A thematic break after the item, or a paragraph that has ended, is not an underline.
+        assert_live("{L}\n---");
+        assert_live("{L}\n\n  ---");
+        assert_live("{L}\n  text");
     }
 
     #[test]
@@ -843,6 +1116,53 @@ mod tests {
             let lines = [HEADING, above, rule.as_str(), LINE];
             let src = (lines.join("\n").replace('\n', eol) + eol).into_bytes();
             prop_assert!(tick_plan_approved(&src).is_ok_and(|t| t.changed));
+        }
+
+        #[test]
+        fn a_line_in_open_html_is_never_ticked(
+            open in prop::sample::select(vec![
+                "<!--", "<!-- note", "text <!--", "<div>", "<details>", "</div>", "<?x",
+                "<pre>", "<script src=a>", "<style>", "<textarea>",
+            ]),
+            filler in prop::collection::vec("[a-z ]{0,6}", 0..3),
+            eol in prop::sample::select(vec!["\n", "\r\n"]),
+        ) {
+            let raw = ["<pre>", "<script src=a>", "<style>", "<textarea>"].contains(&open);
+            let mut lines = vec![HEADING.to_string(), open.to_string()];
+            // Raw text runs through blank lines; the other blocks end at one.
+            lines.extend(filler.into_iter().filter(|f| raw || !f.trim().is_empty()));
+            lines.push(LINE.to_string());
+            let src = (lines.join(eol) + eol).into_bytes();
+            prop_assert_eq!(tick_plan_approved(&src), Err(TickError::Missing));
+        }
+
+        #[test]
+        fn a_heading_in_a_nested_block_makes_the_line_after_it_doubtful(
+            prefix in prop::sample::select(
+                vec!["> ", ">", "> > ", "- ", "* ", "+ ", "1. ", "12) ", "\t", "  \t", "    ", "  ", " "]),
+            text in prop::sample::select(vec!["# Other", "## Other", "#", "##\tOther"]),
+            eol in prop::sample::select(vec!["\n", "\r\n"]),
+        ) {
+            let lines = [HEADING, "- item", &format!("{prefix}{text}"), LINE];
+            let src = (lines.join(eol) + eol).into_bytes();
+            prop_assert_eq!(tick_plan_approved(&src), Err(TickError::Missing));
+        }
+
+        #[test]
+        fn an_underline_under_the_approval_paragraph_refuses_it(
+            lead in prop::sample::select(vec![" ", "  ", "   ", "\t", "    "]),
+            run in prop::sample::select(vec!["-", "--", "---", "=", "===", "======"]),
+            text in prop::option::of("[a-z]{1,6}"),
+            mark in prop::sample::select(vec![' ', 'x']),
+            eol in prop::sample::select(vec!["\n", "\r\n"]),
+        ) {
+            let approval = format!("- [{mark}] Plan approved");
+            let mut lines = vec![HEADING.to_string(), approval];
+            lines.extend(text.map(|t| format!("{lead}{t}")));
+            lines.push(format!("{lead}{run}"));
+            let src = (lines.join(eol) + eol).into_bytes();
+            prop_assert_eq!(tick_plan_approved(&src), Err(TickError::Missing));
+            prop_assert!(!approval_line_ticked(&src));
         }
 
         #[test]
