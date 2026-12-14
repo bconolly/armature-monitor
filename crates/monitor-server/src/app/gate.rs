@@ -84,6 +84,13 @@ fn plan_changed() -> Reply {
 }
 
 /// Moves the transaction one step; a transition the table forbids is a bug, not a request error.
+fn marker_refusal(e: StoreError) -> Refusal {
+    Refusal {
+        failure: Failure::MarkerWrite,
+        reply: from_store_error(&e),
+    }
+}
+
 fn advance(step: &mut Step, outcome: Outcome) -> Result<(), Refusal> {
     *step = step
         .apply(outcome)
@@ -337,19 +344,20 @@ impl GateService {
         if BlobHash::of_blob(&ticked.bytes) != redeemed.approved_hash {
             return Err(refused(plan_changed()));
         }
+        // An unreadable marker is found before anything is written, so no ticked plan is left
+        // without its marker.
+        self.store.read_marker().map_err(marker_refusal)?;
         let written = self.write_ticked(step, &current, &ticked, &redeemed.approved_hash)?;
         let marker = Marker {
             date,
             hash: written.clone(),
         };
-        // As the dialog does, nothing is written over a marker that cannot be read.
+        // Read again: it may have changed since the check above, and nothing is written over a
+        // marker that cannot be read.
         self.store
             .read_marker()
             .and_then(|_| self.store.write_marker(&marker))
-            .map_err(|e| Refusal {
-                failure: Failure::MarkerWrite,
-                reply: from_store_error(&e),
-            })?;
+            .map_err(marker_refusal)?;
         advance(step, Outcome::MarkerWritten)?;
         Ok(Approved {
             date,
@@ -870,14 +878,16 @@ mod tests {
     }
 
     #[test]
-    fn a_marker_that_cannot_be_read_at_approval_is_not_written_over() {
+    fn a_marker_that_cannot_be_read_at_approval_leaves_the_plan_unticked() {
         let r = rig(PLAN);
         let (n, h) = r.open();
         r.disk.fail_marker_read.store(true, Ordering::SeqCst);
         let (reply, step) = r.approve(&n, &h);
         assert_ne!(reply.status, 200);
         assert_eq!(step, Step::FailedConsumed(Failure::MarkerWrite));
-        assert_eq!((r.disk.writes(), r.disk.marker()), (vec!["plan"], None));
+        // Checked before the tick, so no ticked plan is left without its marker.
+        assert_eq!((r.disk.writes(), r.disk.marker()), (vec![], None));
+        assert_eq!(r.disk.plan(), PLAN.as_bytes());
     }
 
     #[test]
