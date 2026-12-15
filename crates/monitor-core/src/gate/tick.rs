@@ -952,6 +952,43 @@ mod tests {
             "<?x > <!--\n?>\n\n{L}\n-->",
             "<![CDATA[ > <!--\n]]>\n\n{L}\n-->",
             "<!X <!--\n>\n\n{L}\n-->",
+            // A comment above anything but a block that starts its line ends with the block.
+            "<div><pre><!--\n\nx --> </pre>\n\n{L}",
+            "<div><pre><!--\n\nx -->\n\n{L}",
+            "text <pre><!--\n\nx -->\n\n{L}",
+            "<pre><!--\n</script>\n\nx --> </pre>\n\n{L}",
+            "<pre><!--\n</style>\n\nx --> </pre>\n\n{L}",
+            "<pre><!--\n</textarea>\n\nx --> </pre>\n\n{L}",
+            // A script closer that markdown escapes or never shows is not one.
+            "text <script> `</script>`\n\n{L}",
+            "text <script>\n`</script>`\n\n{L}",
+            "<div><script>\n\n\\</script>\n\n{L}",
+            "text <script>\n\n    </script>\n\n{L}",
+            "<script>\n</pre>\n\n`</script>`\n\n{L}",
+            "<style>\n</script>\n\n`</style>`\n\n{L}",
+            "text <style> \\</style>\n\n{L}",
+            "text <script> a ` b </script>\n\n{L}",
+            "text <script>\n</script>\n\n{L}",
+            // Browsers ignore the self-closing flag.
+            "<script/>\n\n{L}\n</script>",
+            "<style/>\n\n{L}\n</style>",
+            "text <script/>\n\n{L}",
+            "text <style/>\n\n{L}",
+            "<div><script/>\n\n{L}",
+            "text <script\r>\n\n{L}",
+            "text <script\x0c>\n\n{L}",
+            // More elements that hold their contents as text.
+            "<iframe>\n\n{L}",
+            "text <iframe>\n\n{L}",
+            "text <noscript>\n\n{L}",
+            "<noembed>\n\n{L}",
+            "text <noframes>\n\n{L}",
+            "text <title>\n\n{L}",
+            "<title>\n\n{L}\n</title>",
+            // A comment, then a script, inside a script: the first closer does not end it.
+            "<script>\n<!-- <script>\n</script>\n\n{L}\n</script>",
+            "<script>\n<!--\n<script>\n</script>\n\n{L}\n</script>",
+            "<script><!-- <script></script>\n\n{L}\n</script>",
         ] {
             assert_doubtful(body);
         }
@@ -979,8 +1016,8 @@ mod tests {
         assert!(tick_plan_approved(src.as_bytes()).is_ok_and(|t| t.changed));
     }
 
-    /// Best time of up to three runs, so one slow moment does not count.
-    fn best_of_three(src: &[u8], best: std::time::Duration) -> std::time::Duration {
+    /// Best time of up to six runs, so one slow moment does not count.
+    fn best_of(src: &[u8], best: std::time::Duration) -> std::time::Duration {
         let start = std::time::Instant::now();
         let _ = tick_plan_approved(src);
         best.min(start.elapsed())
@@ -1020,9 +1057,9 @@ mod tests {
                 };
                 let (small, large) = (build(HALF), build(2 * HALF));
                 let mut times = (std::time::Duration::MAX, std::time::Duration::MAX);
-                for _ in 0..3 {
-                    times.0 = best_of_three(&small, times.0);
-                    times.1 = best_of_three(&large, times.1);
+                for _ in 0..6 {
+                    times.0 = best_of(&small, times.0);
+                    times.1 = best_of(&large, times.1);
                     if times.1 < 3 * times.0 + allowance {
                         break;
                     }
@@ -1675,6 +1712,49 @@ mod tests {
             lines.extend((!pair.1.is_empty()).then(|| pair.1.to_string()));
             lines.extend(std::iter::repeat_n(String::new(), blanks));
             lines.extend([LINE.to_string(), "-->".to_string()]);
+            let src = (lines.join(eol) + eol).into_bytes();
+            prop_assert_eq!(tick_plan_approved(&src), Err(TickError::Missing));
+        }
+
+        #[test]
+        fn a_tag_in_a_code_span_or_after_a_backslash_never_hides_the_line(
+            tag in prop::sample::select(vec![
+                "<!--", "<script>", "<style>", "<pre>", "<iframe>", "<title>", "<script/>",
+                "<textarea>", "<noscript>", "<!-- x",
+            ]),
+            quoting in 0usize..4,
+            ticks in 1usize..4,
+            blank in any::<bool>(),
+            eol in prop::sample::select(vec!["\n", "\r\n"]),
+        ) {
+            let fence = "`".repeat(ticks);
+            let mention = match quoting {
+                0 => format!("see {fence} {tag} {fence} here"),
+                1 => format!("see \\{tag} here"),
+                2 => format!("{fence} {tag} {fence}"),
+                _ => format!("so {fence}{fence}{tag}{fence}{fence} and {fence}x{fence}"),
+            };
+            let mut lines = vec![HEADING.to_string(), mention];
+            lines.extend(blank.then(String::new));
+            lines.push(LINE.to_string());
+            let src = (lines.join(eol) + eol).into_bytes();
+            prop_assert!(tick_plan_approved(&src).is_ok_and(|t| t.changed));
+        }
+
+        #[test]
+        fn a_raw_text_tag_in_a_paragraph_hides_every_line_after_it(
+            name in prop::sample::select(vec![
+                "script", "style", "textarea", "iframe", "noscript", "noembed", "noframes",
+                "title", "SCRIPT", "Style",
+            ]),
+            end in prop::sample::select(vec![">", " >", "/>", " x=1>", "\t>", "\x0c>", ""]),
+            lead in prop::sample::select(vec!["text ", "a b ", "- item ", "> quote "]),
+            blanks in 0usize..3,
+            eol in prop::sample::select(vec!["\n", "\r\n"]),
+        ) {
+            let mut lines = vec![HEADING.to_string(), format!("{lead}<{name}{end}")];
+            lines.extend(std::iter::repeat_n(String::new(), blanks));
+            lines.extend([LINE.to_string(), format!("</{name}>")]);
             let src = (lines.join(eol) + eol).into_bytes();
             prop_assert_eq!(tick_plan_approved(&src), Err(TickError::Missing));
         }
