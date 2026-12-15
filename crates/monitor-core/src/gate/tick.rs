@@ -382,6 +382,11 @@ impl Scan {
     }
 }
 
+/// White space as markdown readers take it: Unicode white space and the byte order mark.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
 /// Where a tag, comment, processing instruction or declaration that starts at `at` ends
 /// (exclusive), if it does on this line. A tag ends at the first `>` outside quotes.
 fn stretch_end(src: &[u8], at: usize) -> Option<usize> {
@@ -444,17 +449,15 @@ fn lowered(line: &str, paragraph: bool) -> (Vec<u8>, bool) {
     while i < src.len() {
         let next = src.get(i + 1);
         match src[i] {
-            b'<' if next
-                .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'/' | b'!' | b'?')) =>
-            {
-                match stretch_end(src, i) {
-                    Some(end) if !src[i..end].contains(&b'`') => {
-                        i = end;
-                        continue;
-                    }
-                    _ => return (plain, true),
+            // Anything after `<` may start an address that is an autolink, so any `<` that is not
+            // followed by white space starts a stretch.
+            b'<' if next.is_some_and(|c| !c.is_ascii_whitespace()) => match stretch_end(src, i) {
+                Some(end) if !src[i..end].contains(&b'`') => {
+                    i = end;
+                    continue;
                 }
-            }
+                _ => return (plain, true),
+            },
             b'\\' if next.is_some_and(u8::is_ascii_punctuation) => {
                 out[i..i + 2].fill(b'_');
                 i += 1;
@@ -583,7 +586,7 @@ fn only_a_tag(rest: &str) -> bool {
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}
             (None, '"' | '\'') => quote = Some(c),
-            (None, '>') => return rest[at + 1..].trim_matches([' ', '\t']).is_empty(),
+            (None, '>') => return rest[at + 1..].trim_matches(is_space).is_empty(),
             (None, _) => {}
         }
     }
@@ -598,7 +601,7 @@ fn starts_block(body: &str) -> bool {
         return false;
     }
     let lower = body.to_ascii_lowercase();
-    let strict_end = |r: &str| r.is_empty() || r.starts_with([' ', '\t', '>']);
+    let strict_end = |r: &str| r.is_empty() || r.starts_with(is_space) || r.starts_with('>');
     let raw = RAW_TAGS[..BLOCK_TAGS]
         .iter()
         .any(|(open, _)| lower.strip_prefix(open).is_some_and(strict_end));
@@ -620,7 +623,9 @@ fn starts_block(body: &str) -> bool {
     let named = BLOCK_NAMES.contains(&name.as_str())
         && (strict_end(after_name) || after_name.starts_with("/>"));
     let alone = name.starts_with(|c: char| c.is_ascii_alphabetic()) && only_a_tag(after_name);
-    raw || declaration || named || alone
+    // A control character in a tag line is no markup a plan has a use for.
+    let control = lower.chars().any(|c| c.is_control() && c != '\t');
+    raw || declaration || named || alone || control
 }
 
 fn contains(hay: &[u8], needle: &str) -> bool {
@@ -747,7 +752,7 @@ impl Html {
         let raw = RAW_TAGS[..BLOCK_TAGS].iter().find(|(open, _)| {
             lower
                 .strip_prefix(open)
-                .is_some_and(|r| r.is_empty() || r.starts_with([' ', '\t', '>']))
+                .is_some_and(|r| r.is_empty() || r.starts_with(is_space) || r.starts_with('>'))
         });
         match raw {
             Some((open, close)) => opener(close, open.len()),
@@ -1168,7 +1173,23 @@ mod tests {
             "x <!-- a\n`--> <script> ` -->\n\n{L}",
             "x <!-- a\n`--> <style> ` -->\n\n{L}",
             "x <?a\n`?> <script> `\n\n{L}",
+            // An autolink's address may start with anything and hold a backtick.
+            "x <`a@b.co> <script> `\n\n{L}",
+            "<`a@b.co> <script> `\n\n{L}",
+            "x <1`@b> <script> `\n\n{L}",
+            "x <.`@b> <!-- `\n\n{L}",
+            "x <_`@b.c> <style> `\n\n{L}",
+            "x <#`@b.c> <iframe> `\n\n{L}",
+            "x <1`@b\n` <script> `\n\n{L}",
         ]);
+        // Prose with a stray `<` stays readable.
+        for body in [
+            "a < b `x`\n{L}",
+            "x <3 `code`\n{L}",
+            "if a<b then `x`\n\n{L}",
+        ] {
+            assert_live(body);
+        }
         assert!(failing.is_empty(), "{failing:#?}");
     }
 
@@ -1203,6 +1224,27 @@ mod tests {
         ] {
             assert_live(body);
         }
+    }
+
+    #[test]
+    fn any_whitespace_or_control_character_after_a_tag_still_makes_it_a_tag() {
+        let failing = tickable(&[
+            "<pre\x0c\n\n{L}",
+            "<pre\u{a0}\n\n{L}",
+            "<pre\u{feff}\n\n{L}",
+            "<script\x0b\n\n{L}\n</script>",
+            "<style\u{a0}>\n\n{L}\n</style>",
+            "<textarea\u{2003}\n\n{L}\n</textarea>",
+            "<div\x0c`<script>`\n\n{L}",
+            "<div\u{a0}`<script>` x\n\n{L}",
+            "<a>\x0c\n`<script>`\n\n{L}",
+            "<a>\u{a0}\n`<script>`\n\n{L}",
+            "<a>\u{feff}\n`<script>`\n\n{L}",
+            "<a>\u{2003}\n`<script>`\n\n{L}",
+            "<x \u{1}> `<script>` x\n\n{L}",
+            "<x \u{7f}> `<script>` x\n\n{L}",
+        ]);
+        assert!(failing.is_empty(), "{failing:#?}");
     }
 
     #[test]
@@ -2155,7 +2197,8 @@ mod tests {
         fn a_backtick_in_a_tag_or_comment_stops_a_paragraph_being_blanked(
             stretch in prop::sample::select(vec![
                 "<a `x>", "<a t='>`'>", "<a t=\"> `\">", "<!-- `-->", "<!-- > `-->", "<? `?>",
-                "<![CDATA[ `]]>", "<!X `>", "<a `", "<!-- `", "<a t='`", "</a `>",
+                "<![CDATA[ `]]>", "<!X `>", "<a `", "<!-- `", "<a t='`", "</a `>", "<1`@b>", "<.`@b>",
+                "<_`@b.c>", "<`a@b.co>", "<#`@b>", "<~`@b",
             ]),
             raw in prop::sample::select(vec!["<script>", "<style>", "<xmp>", "<iframe>"]),
             lead in prop::sample::select(vec!["x ", "- x ", "> x ", "1. x "]),
