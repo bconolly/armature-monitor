@@ -139,6 +139,10 @@ pub(super) fn basic_auth(c: &[char], i: usize, breaks: &[bool]) -> Option<(usize
     }
     let mut j = skip_subscript(c, i + 13, skip_quote(c, i + 13));
     j += run_len(c, j, is_inline_space);
+    // TypeScript's `Authorization?: string` and `Authorization!: string`.
+    if matches!(c.get(j), Some('?' | '!')) && c.get(j + 1) == Some(&':') {
+        j += 1;
+    }
     // `+=`, `-=` and the like: the credentials follow the operator.
     if let Some(len) = compound_op(c, j) {
         return credentials(c, j + len - 1, breaks);
@@ -383,6 +387,31 @@ mod tests {
             "Authorization: string = none",
             "Authorization -= \"x\"",
             "Authorization: a = b",
+        ] {
+            assert_eq!(redact(s), s);
+        }
+    }
+
+    #[test]
+    fn a_marked_authorization_key_still_hides_the_credentials() {
+        let basic = ["Ba", "sic "].concat();
+        for head in [
+            "Authorization?: string =",
+            "authorization!: String =",
+            "Authorization ?: string =",
+            "Authorization?:",
+            "Authorization!:",
+        ] {
+            let s = format!("{head} \"{basic}{RUN}\"");
+            let out = redact(&s);
+            assert!(!out.contains("QQQQ"), "{s} -> {out}");
+            assert!(out.contains("Basic [REDACTED]"), "{s} -> {out}");
+            assert_eq!(redact(&out), out, "{s}");
+        }
+        for s in [
+            "Authorization?",
+            "Authorization!: nothing",
+            "Authorization? Basic",
         ] {
             assert_eq!(redact(s), s);
         }
