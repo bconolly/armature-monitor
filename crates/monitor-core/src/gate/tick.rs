@@ -4,6 +4,8 @@
 //! be placed is refused as having no approval line. So is one with a lone carriage return, or
 //! with an approval line after what may be another heading. Pure, no IO.
 
+use std::collections::HashMap;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ticked {
     pub bytes: Vec<u8>,
@@ -224,6 +226,9 @@ struct Html {
     /// Something was left open where the markdown block around it ended, so what a reader sees
     /// of every later line cannot be told.
     doomed: bool,
+    /// An earlier line of this paragraph left a backtick without a closing one, so which later
+    /// backticks close a code span, and what that span holds, cannot be told.
+    ticks_open: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -252,7 +257,7 @@ const SCRIPT_CLOSE: &str = "</script>";
 
 /// Tags that hold their contents as text, and the exact closing tag that ends them. The first
 /// four start a markdown block that ends at the closing text of any of the four.
-const RAW_TAGS: [(&str, &str); 9] = [
+const RAW_TAGS: [(&str, &str); 11] = [
     ("<pre", PRE_CLOSE),
     ("<script", SCRIPT_CLOSE),
     ("<style", "</style>"),
@@ -262,6 +267,9 @@ const RAW_TAGS: [(&str, &str); 9] = [
     ("<noembed", "</noembed>"),
     ("<noframes", "</noframes>"),
     ("<title", "</title>"),
+    ("<xmp", "</xmp>"),
+    // Never closes: whatever follows is text.
+    ("<plaintext", ""),
 ];
 const BLOCK_TAGS: usize = 4;
 
@@ -375,49 +383,182 @@ impl Scan {
 }
 
 /// The line lower-cased. In a paragraph line, what markdown shows as text and not as HTML
-/// (code spans and backslash escapes) is blanked out, so nothing in it opens or closes.
-fn lowered(line: &str, paragraph: bool) -> Vec<u8> {
+/// (code spans and backslash escapes) is blanked out, so nothing in it opens or closes. Reading
+/// goes left to right as markdown does: a backslash is literal inside a code span, and a
+/// backtick inside a tag is no span opener. Also says whether a backtick run found no closing
+/// run on the line.
+fn lowered(line: &str, paragraph: bool) -> (Vec<u8>, bool) {
     let mut out = line.to_ascii_lowercase().into_bytes();
     if !paragraph {
-        return out;
+        return (out, false);
     }
     let src = line.as_bytes();
-    // Each run of backticks: where it starts and how long it is.
-    let mut runs: Vec<(usize, usize)> = Vec::new();
+    // Where the runs of backticks of each length start, in order.
+    let mut runs: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut i = 0;
     while i < src.len() {
+        if src[i] == b'`' {
+            let n = src[i..].iter().take_while(|b| **b == b'`').count();
+            runs.entry(n).or_default().push(i);
+            i += n;
+        } else {
+            i += 1;
+        }
+    }
+    let (mut in_tag, mut unpaired) = (false, false);
+    i = 0;
+    while i < src.len() {
+        let next = src.get(i + 1);
         match src[i] {
-            b'\\' if src.get(i + 1).is_some_and(u8::is_ascii_punctuation) => {
+            b'>' if in_tag => in_tag = false,
+            _ if in_tag => {}
+            b'<' if next
+                .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'/' | b'!' | b'?')) =>
+            {
+                in_tag = true;
+            }
+            b'\\' if next.is_some_and(u8::is_ascii_punctuation) => {
                 out[i..i + 2].fill(b'_');
-                i += 2;
+                i += 1;
             }
             b'`' => {
                 let n = src[i..].iter().take_while(|b| **b == b'`').count();
-                runs.push((i, n));
-                i += n;
+                let closer = runs.get(&n).and_then(|starts| {
+                    let k = starts.partition_point(|s| *s < i + n);
+                    starts.get(k).copied()
+                });
+                match closer {
+                    Some(j) => {
+                        out[i..j + n].fill(b'_');
+                        i = j + n - 1;
+                    }
+                    None => {
+                        unpaired = true;
+                        i += n - 1;
+                    }
+                }
             }
-            _ => i += 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    (out, unpaired)
+}
+
+/// Block tags whose line starts an HTML block that a blank line ends.
+const BLOCK_NAMES: &[&str] = &[
+    "address",
+    "article",
+    "aside",
+    "base",
+    "basefont",
+    "blockquote",
+    "body",
+    "caption",
+    "center",
+    "col",
+    "colgroup",
+    "dd",
+    "details",
+    "dialog",
+    "dir",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "frame",
+    "frameset",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hr",
+    "html",
+    "iframe",
+    "legend",
+    "li",
+    "link",
+    "main",
+    "menu",
+    "menuitem",
+    "nav",
+    "noframes",
+    "ol",
+    "optgroup",
+    "option",
+    "p",
+    "param",
+    "search",
+    "section",
+    "summary",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "title",
+    "tr",
+    "track",
+];
+
+/// Whether the rest of a tag, after its name, ends in a `>` outside quotes with nothing but
+/// white space after it.
+fn only_a_tag(rest: &str) -> bool {
+    let mut quote = None;
+    for (at, c) in rest.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '>') => return rest[at + 1..].trim_matches([' ', '\t']).is_empty(),
+            (None, _) => {}
         }
     }
-    // A span runs from a run to the next run as long as it.
-    let mut next = vec![None; runs.len()];
-    let mut later: Vec<(usize, usize)> = Vec::new();
-    for (k, (_, n)) in runs.iter().enumerate().rev() {
-        next[k] = later.iter().find(|(len, _)| len == n).map(|(_, j)| *j);
-        later.retain(|(len, _)| len != n);
-        later.push((*n, k));
+    false
+}
+
+/// Whether a line that starts with `<` starts an HTML block rather than a paragraph. A line of
+/// a tag and then text is a paragraph; so is a tag alone on a line when it would have to
+/// interrupt a paragraph. A tag alone on its line is taken whole, however its attributes read.
+fn starts_block(body: &str, after_paragraph: bool) -> bool {
+    if !body.starts_with('<') {
+        return false;
     }
-    let mut k = 0;
-    while k < runs.len() {
-        match next[k] {
-            Some(j) => {
-                out[runs[k].0..runs[j].0 + runs[j].1].fill(b'_');
-                k = j + 1;
-            }
-            None => k += 1,
-        }
-    }
-    out
+    let lower = body.to_ascii_lowercase();
+    let strict_end = |r: &str| r.is_empty() || r.starts_with([' ', '\t', '>']);
+    let raw = RAW_TAGS[..BLOCK_TAGS]
+        .iter()
+        .any(|(open, _)| lower.strip_prefix(open).is_some_and(strict_end));
+    let declaration = lower.starts_with("<?")
+        || lower.starts_with("<!--")
+        || lower.starts_with("<![cdata[")
+        || lower
+            .strip_prefix("<!")
+            .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_alphabetic()));
+    let tag = lower.strip_prefix("</").or_else(|| lower.strip_prefix('<'));
+    let name: String = tag
+        .map(|t| {
+            t.chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect()
+        })
+        .unwrap_or_default();
+    let after_name = tag.map_or("", |t| &t[name.len()..]);
+    let named = BLOCK_NAMES.contains(&name.as_str())
+        && (strict_end(after_name) || after_name.starts_with("/>"));
+    let alone = !after_paragraph
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && only_a_tag(after_name);
+    raw || declaration || named || alone
 }
 
 fn contains(hay: &[u8], needle: &str) -> bool {
@@ -427,7 +568,7 @@ fn contains(hay: &[u8], needle: &str) -> bool {
 
 impl Html {
     /// Takes the next line outside every fence. True when the line starts in, or is, HTML.
-    fn covers(&mut self, line: &str) -> bool {
+    fn covers(&mut self, line: &str, after_paragraph: bool) -> bool {
         if self.doomed {
             return true;
         }
@@ -442,7 +583,7 @@ impl Html {
             .and_then(|r| r.chars().next())
             .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
         let comment_start = !started_open && body.starts_with("<!--");
-        let block_start = !started_open && tag && !comment_start;
+        let block_start = !started_open && !comment_start && starts_block(body, after_paragraph);
         // Lines of an HTML block are read as HTML; any other is a paragraph, where code spans
         // and escapes keep text from being HTML.
         let html_line = match self.stack.first() {
@@ -451,8 +592,15 @@ impl Html {
             Some(Frame::Until { starts, .. }) => *starts,
             Some(Frame::Comment { inline }) => !inline,
         };
+        let (lower, unpaired) = if self.ticks_open && !html_line {
+            // Which backticks close which is unknown: nothing is blanked.
+            (line.to_ascii_lowercase().into_bytes(), true)
+        } else {
+            lowered(line, !html_line)
+        };
+        self.ticks_open |= unpaired && !html_line;
         let mut scan = Scan {
-            lower: lowered(line, !html_line),
+            lower,
             memo: Vec::new(),
         };
         let mut pos = 0;
@@ -472,6 +620,7 @@ impl Html {
     /// A blank line ends a tag block and nothing else. Whatever is open in a block that a blank
     /// line ends stays open for good, as a comment or an element in a paragraph does.
     fn blank(&mut self) -> bool {
+        self.ticks_open = false;
         match self.stack.first() {
             None => return false,
             Some(Frame::Block) if self.stack.len() == 1 => {
@@ -624,7 +773,9 @@ impl Html {
         }
         let from = (*opened)?;
         let between = line.as_bytes().get(from..end)?;
-        (!between.iter().any(|b| matches!(b, b'`' | b'\\'))).then_some(end)
+        // Markdown may read any of these as code, an escape, a link, other markup or a quote.
+        let markup = |b: &u8| matches!(b, b'`' | b'\\' | b'[' | b']' | b'(' | b'<' | b'"' | b'\'');
+        (!between.iter().any(markup)).then_some(end)
     }
 
     /// Whether a script is double escaped after `pos..end`: a comment opened inside it and then
@@ -665,6 +816,10 @@ impl Html {
             Open::Comment(at) => {
                 self.stack.push(Frame::Comment { inline: true });
                 at + 4
+            }
+            Open::Raw { close: "", .. } => {
+                self.doomed = true;
+                self.stack.len()
             }
             Open::Raw { at, close, len } => {
                 self.stack.push(Frame::Until {
@@ -723,7 +878,8 @@ fn find_approval(text: &str) -> Result<Found, TickError> {
             headings.above = Above::Closed;
             approval_paragraph = false;
         } else {
-            let hidden = html.covers(seen);
+            let after_paragraph = matches!(headings.above, Above::Text | Above::Item);
+            let hidden = html.covers(seen, after_paragraph);
             let before = headings.section;
             let underlined = headings.take(seen);
             // A heading in HTML never enters the section, and may be the end of it.
@@ -892,6 +1048,97 @@ mod tests {
         );
     }
 
+    /// The bodies that are not doubtful, so one run names every gap at once.
+    fn tickable(bodies: &[&str]) -> Vec<String> {
+        bodies
+            .iter()
+            .filter(|body| {
+                [LINE, "- [x] Plan approved"].iter().any(|l| {
+                    let src = doc(&body.replace("{L}", l));
+                    tick_plan_approved(&src) != Err(TickError::Missing)
+                        || approval_line_ticked(&src)
+                        || approval_line_number(&src).is_some()
+                })
+            })
+            .map(|b| format!("{b:?}"))
+            .collect()
+    }
+
+    #[test]
+    fn a_backslash_in_a_code_span_is_literal_and_does_not_hide_a_tag() {
+        let failing = tickable(&[
+            "x `\\`<script>`\n\n{L}\n</script>",
+            "x `\\`<style>`\n\n{L}\n</style>",
+            "x `\\` <!-- `\n\n{L}\n-->",
+            "`a\\` <script> `\n\n{L}",
+            "`a\\` <iframe> `\n\n{L}",
+        ]);
+        assert!(failing.is_empty(), "{failing:#?}");
+    }
+
+    #[test]
+    fn a_backtick_that_markdown_does_not_read_as_a_code_span_opener_hides_nothing() {
+        let failing = tickable(&[
+            // Inside a tag's attribute.
+            "see <a href=\"`\"><script> and ` here\n\n{L}",
+            "see <http://a`b><script> and ` here\n\n{L}",
+            // Left open by an earlier line of the paragraph.
+            "text `a\nb` <script> `c`\n\n{L}\n</script>",
+            "text `a\nb` <!-- `c`\n\n{L}\n-->",
+            "text `a\nmore\nb` <style> `c`\n\n{L}",
+        ]);
+        assert!(failing.is_empty(), "{failing:#?}");
+    }
+
+    #[test]
+    fn xmp_holds_text_and_plaintext_never_ends() {
+        let failing = tickable(&[
+            "text <xmp>\n\n{L}",
+            "<xmp>\n\n{L}",
+            "<xmp>\n\n{L}\n</xmp>",
+            "text <plaintext>\n\n{L}",
+            "<plaintext>\n{L}",
+            "<plaintext>\n\n{L}\n</plaintext>",
+            "text <plaintext\n{L}",
+            "<div><plaintext>\n\n{L}",
+        ]);
+        assert!(failing.is_empty(), "{failing:#?}");
+    }
+
+    #[test]
+    fn a_closer_after_markup_that_markdown_may_take_is_not_one() {
+        let failing = tickable(&[
+            "text <script> [x](</script>)\n\n{L}",
+            "text <script> ![x](</script>)\n\n{L}",
+            "text <script> [x](u \"</script>\")\n\n{L}",
+            "text <script> [x](u '</script>')\n\n{L}",
+            "text <script> <a title=\"</script>\">\n\n{L}",
+            "text <script> <a title='</script>'>\n\n{L}",
+            "text <style> [x]: </style>\n\n{L}",
+        ]);
+        assert!(failing.is_empty(), "{failing:#?}");
+    }
+
+    #[test]
+    fn a_line_that_starts_with_a_tag_but_no_html_block_is_a_paragraph() {
+        let failing = tickable(&[
+            "<a>x <script> `</script>`\n\n{L}",
+            "<a>x <script> [y](</script>)\n\n{L}",
+            "text\n<span> <script> `</script>`\n\n{L}",
+            "<span>x <script> \\</script>\n\n{L}",
+            "- item\n<b> <script> `</script>`\n\n{L}",
+        ]);
+        assert!(failing.is_empty(), "{failing:#?}");
+        // Neither is a tag after a paragraph an HTML block, nor a tag with text around it.
+        for body in [
+            "text\n<span>x</span>\n{L}",
+            "- item\n<b>x</b>\n{L}",
+            "<a>x</a> text `y`\n\n{L}",
+        ] {
+            assert_live(body);
+        }
+    }
+
     #[test]
     fn a_tab_or_deep_indented_heading_or_underline_in_a_list_item_is_doubtful() {
         for body in [
@@ -1028,8 +1275,13 @@ mod tests {
     /// above the allowance. Twice the size is also held to a flat limit.
     #[test]
     fn a_very_long_line_of_repeated_openers_is_read_in_linear_time() {
-        const HALF: usize = 1024 * 1024;
+        const HALF: usize = 512 * 1024;
+        // Backtick runs of every length from one to sixty, as a pairing that looks for the
+        // next run of the same length by scanning would find slowest.
+        let runs: String = (1..=60).map(|n| format!("{}x", "`".repeat(n))).collect();
         let units = [
+            runs.as_str(),
+            "a`",
             "<!---->",
             "<!--",
             "<?x>",
@@ -1047,7 +1299,7 @@ mod tests {
             "<title>",
         ];
         let allowance = std::time::Duration::from_millis(50);
-        for lead in ["", "<pre>", "text "] {
+        for lead in ["", "<pre>", "<div>", "text "] {
             for unit in units {
                 let build = |bytes: usize| {
                     doc(&format!(
@@ -1745,14 +1997,16 @@ mod tests {
         fn a_raw_text_tag_in_a_paragraph_hides_every_line_after_it(
             name in prop::sample::select(vec![
                 "script", "style", "textarea", "iframe", "noscript", "noembed", "noframes",
-                "title", "SCRIPT", "Style",
+                "title", "SCRIPT", "Style", "xmp", "plaintext",
             ]),
             end in prop::sample::select(vec![">", " >", "/>", " x=1>", "\t>", "\x0c>", ""]),
-            lead in prop::sample::select(vec!["text ", "a b ", "- item ", "> quote "]),
+            lead in prop::sample::select(
+                vec!["text ", "a b ", "- item ", "> quote ", "x `\\` ", "`a` ", "\\\\ "]),
+            trail in prop::sample::select(vec!["", " `", " `x`", " \\`"]),
             blanks in 0usize..3,
             eol in prop::sample::select(vec!["\n", "\r\n"]),
         ) {
-            let mut lines = vec![HEADING.to_string(), format!("{lead}<{name}{end}")];
+            let mut lines = vec![HEADING.to_string(), format!("{lead}<{name}{end}{trail}")];
             lines.extend(std::iter::repeat_n(String::new(), blanks));
             lines.extend([LINE.to_string(), format!("</{name}>")]);
             let src = (lines.join(eol) + eol).into_bytes();
