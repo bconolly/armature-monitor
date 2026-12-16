@@ -2,20 +2,53 @@
 //! HTTP layer only asks it to redeem).
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use subtle::ConstantTimeEq;
 
-use crate::ports::{Entropy, EntropyError};
+use crate::adapters::clock::SystemClock;
+use crate::ports::{Clock, Entropy, EntropyError};
 
 const SECRET_BYTES: usize = 32;
+/// How long a reissued (managed-mode) launch code stays redeemable.
+#[allow(dead_code)] // called by the control socket's `open` verb
+const REISSUED_CODE_TTL_MS: u64 = 120_000;
+
+/// A launch URL carrying a live code. It has no `Display` and a redacted
+/// `Debug`, so it can only leave through `into_string`, which the browser
+/// opener calls.
+#[allow(dead_code)] // built by `reissue`, consumed by the control socket
+pub struct LaunchUrl(String);
+
+impl LaunchUrl {
+    #[allow(dead_code)] // called by the control socket's `open` verb
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl fmt::Debug for LaunchUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LaunchUrl { .. }")
+    }
+}
+
+/// The one launch code that can currently be redeemed.
+struct Code {
+    value: String,
+    used: bool,
+    /// Monotonic ms after which the code is dead; `None` for the classic code.
+    expires_at: Option<u64>,
+}
 
 /// Holds the browser token and the launch code that hands it out once.
 /// `Debug` is written by hand so neither secret can reach a log.
 pub struct Launch {
     token: String,
-    code: String,
-    used: AtomicBool,
+    /// Replaced wholesale by `reissue`, so there is never more than one live code.
+    code: Mutex<Code>,
+    clock: Arc<dyn Clock>,
 }
 
 impl fmt::Debug for Launch {
@@ -26,41 +59,87 @@ impl fmt::Debug for Launch {
 
 impl Launch {
     pub fn new(entropy: &mut dyn Entropy) -> Result<Self, EntropyError> {
+        Self::with_clock(entropy, Arc::new(SystemClock))
+    }
+
+    pub fn with_clock(
+        entropy: &mut dyn Entropy,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, EntropyError> {
         Ok(Launch {
             token: random_hex(entropy)?,
-            code: random_hex(entropy)?,
-            used: AtomicBool::new(false),
+            code: Mutex::new(Code {
+                value: random_hex(entropy)?,
+                used: false,
+                expires_at: None,
+            }),
+            clock,
         })
+    }
+
+    /// Issues a new single-use code that replaces any other, and expires 120 s
+    /// after `now_ms` (the clock's monotonic reading). The browser token is
+    /// untouched. If entropy fails the current code is left as it was.
+    #[allow(dead_code)] // called by the control socket's `open` verb
+    pub fn reissue(
+        &self,
+        entropy: &mut dyn Entropy,
+        port: u16,
+        now_ms: u64,
+    ) -> Result<LaunchUrl, EntropyError> {
+        let value = random_hex(entropy)?;
+        let url = LaunchUrl(format!("http://127.0.0.1:{port}/?launch={value}"));
+        *self.lock() = Code {
+            value,
+            used: false,
+            expires_at: Some(now_ms.saturating_add(REISSUED_CODE_TTL_MS)),
+        };
+        Ok(url)
     }
 
     pub fn token(&self) -> &str {
         &self.token
     }
 
-    /// The URL to print for the owner; `None` once the code has been used.
+    /// The URL to print for the owner; `None` once the code has been used or has expired.
     pub fn launch_url(&self, port: u16) -> Option<String> {
-        (!self.used()).then(|| format!("http://127.0.0.1:{port}/?launch={}", self.code))
+        let code = self.lock();
+        self.is_live(&code)
+            .then(|| format!("http://127.0.0.1:{port}/?launch={}", code.value))
     }
 
     /// True if `presented` is the launch code and it has already been redeemed.
     pub fn is_spent(&self, presented: &[u8]) -> bool {
-        self.is_code(presented) && self.used()
+        let code = self.lock();
+        Self::is_code(&code, presented) && code.used
     }
 
-    /// Returns the token if `presented` is the launch code, and burns the code.
-    /// A wrong guess does not burn it. The burn is one atomic swap, so
-    /// concurrent callers cannot both succeed.
+    /// Returns the token if `presented` is the live launch code, and burns the code.
+    /// A wrong guess does not burn it. The check and the burn happen under one
+    /// lock, so concurrent callers cannot both succeed.
     pub fn redeem(&self, presented: &[u8]) -> Option<&str> {
-        let first = self.is_code(presented) && !self.used.swap(true, Ordering::SeqCst);
-        first.then_some(self.token.as_str())
+        let mut code = self.lock();
+        let ok = Self::is_code(&code, presented) && self.is_live(&code);
+        if ok {
+            code.used = true;
+        }
+        ok.then_some(self.token.as_str())
     }
 
-    fn is_code(&self, presented: &[u8]) -> bool {
-        bool::from(self.code.as_bytes().ct_eq(presented))
+    fn is_code(code: &Code, presented: &[u8]) -> bool {
+        bool::from(code.value.as_bytes().ct_eq(presented))
     }
 
-    fn used(&self) -> bool {
-        self.used.load(Ordering::SeqCst)
+    fn is_live(&self, code: &Code) -> bool {
+        !code.used
+            && code
+                .expires_at
+                .is_none_or(|at| self.clock.monotonic_ms() < at)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Code> {
+        // The guarded state is always consistent, so a poisoned lock is safe to reuse.
+        self.code.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -199,6 +278,197 @@ mod tests {
             .filter(|w| *w)
             .count();
         assert_eq!(wins, 1);
+    }
+
+    /// Every call yields a fresh, never-repeating block.
+    struct Seq(u64);
+    impl Entropy for Seq {
+        fn fill(&mut self, buf: &mut [u8]) -> Result<(), EntropyError> {
+            self.0 += 1;
+            buf.fill(0);
+            buf[..8].copy_from_slice(&self.0.to_be_bytes());
+            Ok(())
+        }
+    }
+
+    struct FakeClock(std::sync::atomic::AtomicU64);
+    impl Clock for FakeClock {
+        fn now_ms(&self) -> u64 {
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn monotonic_ms(&self) -> u64 {
+            self.now_ms()
+        }
+        fn today_local(&self) -> Option<monitor_core::gate::ApprovalDate> {
+            None
+        }
+    }
+    impl FakeClock {
+        fn advance(&self, ms: u64) {
+            self.0.fetch_add(ms, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn timed() -> (Launch, Arc<FakeClock>, Seq) {
+        let clock = Arc::new(FakeClock(Default::default()));
+        let mut seq = Seq(0);
+        let l = Launch::with_clock(&mut seq, clock.clone()).expect("entropy");
+        (l, clock, seq)
+    }
+
+    fn reissue_code(l: &Launch, seq: &mut Seq, clock: &FakeClock) -> String {
+        let url = l.reissue(seq, 1, clock.monotonic_ms()).expect("entropy");
+        url.into_string()
+            .split("?launch=")
+            .nth(1)
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn superseded_code_never_redeems() {
+        let (l, clock, mut seq) = timed();
+        let old = code_of(&l);
+        let new = reissue_code(&l, &mut seq, &clock);
+        assert_ne!(old, new);
+        assert_eq!(l.redeem(old.as_bytes()), None);
+        assert_eq!(l.redeem(new.as_bytes()), Some(l.token()));
+    }
+
+    #[test]
+    fn reissued_code_redeems_at_most_once() {
+        let (l, clock, mut seq) = timed();
+        let old = code_of(&l);
+        let new = reissue_code(&l, &mut seq, &clock);
+        assert_ne!(old, new);
+        assert!(l.redeem(new.as_bytes()).is_some());
+        assert_eq!(l.redeem(new.as_bytes()), None);
+        assert!(l.is_spent(new.as_bytes()));
+    }
+
+    #[test]
+    fn reissued_code_expires_after_120_seconds() {
+        let (l, clock, mut seq) = timed();
+        clock.advance(5_000);
+        let new = reissue_code(&l, &mut seq, &clock);
+        clock.advance(119_999);
+        assert!(l.launch_url(1).is_some());
+        clock.advance(1);
+        assert_eq!(l.redeem(new.as_bytes()), None);
+        assert_eq!(l.launch_url(1), None);
+    }
+
+    #[test]
+    fn reissued_code_redeems_just_before_expiry() {
+        let (l, clock, mut seq) = timed();
+        let old = code_of(&l);
+        let new = reissue_code(&l, &mut seq, &clock);
+        clock.advance(119_999);
+        assert_eq!(l.redeem(old.as_bytes()), None);
+        assert_eq!(l.redeem(new.as_bytes()), Some(l.token()));
+    }
+
+    #[test]
+    fn reissue_leaves_the_browser_token_unchanged() {
+        let (l, clock, mut seq) = timed();
+        let before = l.token().to_string();
+        let first = code_of(&l);
+        reissue_code(&l, &mut seq, &clock);
+        let last = reissue_code(&l, &mut seq, &clock);
+        assert_ne!(first, last);
+        assert_eq!(l.token(), before);
+        assert_eq!(l.redeem(last.as_bytes()), Some(before.as_str()));
+    }
+
+    #[test]
+    fn reissue_after_redeem_gives_a_fresh_working_code() {
+        let (l, clock, mut seq) = timed();
+        let first = code_of(&l);
+        assert!(l.redeem(first.as_bytes()).is_some());
+        let new = reissue_code(&l, &mut seq, &clock);
+        assert_eq!(l.redeem(first.as_bytes()), None);
+        assert!(l.redeem(new.as_bytes()).is_some());
+    }
+
+    #[test]
+    fn classic_code_never_expires() {
+        let (l, clock, _) = timed();
+        let code = code_of(&l);
+        clock.advance(u64::MAX / 2);
+        assert_eq!(l.redeem(code.as_bytes()), Some(l.token()));
+    }
+
+    #[test]
+    fn failed_reissue_keeps_the_current_code() {
+        let (l, clock, _) = timed();
+        let code = code_of(&l);
+        assert!(l.reissue(&mut Broken, 1, clock.monotonic_ms()).is_err());
+        assert_eq!(l.redeem(code.as_bytes()), Some(l.token()));
+    }
+
+    #[test]
+    fn launch_url_type_does_not_leak_through_debug() {
+        let (l, clock, mut seq) = timed();
+        let url = l.reissue(&mut seq, 1, clock.monotonic_ms()).unwrap();
+        let shown = format!("{url:?}");
+        assert_eq!(shown, "LaunchUrl { .. }");
+    }
+
+    #[derive(Debug, Clone)]
+    enum Op {
+        Reissue,
+        RedeemCurrent,
+        RedeemOld(usize),
+        Advance(u64),
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            Just(Op::Reissue),
+            Just(Op::RedeemCurrent),
+            (0usize..32).prop_map(Op::RedeemOld),
+            prop_oneof![0u64..1_000, 100_000u64..130_000].prop_map(Op::Advance),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn at_most_one_live_code_over_any_sequence(ops in prop::collection::vec(op(), 0..60)) {
+            let (l, clock, mut seq) = timed();
+            let mut codes = vec![code_of(&l)];
+            // Model: expiry of the current code (None = classic, no expiry) and spent flag.
+            let mut expires: Option<u64> = None;
+            let mut spent = false;
+            for o in ops {
+                match o {
+                    Op::Reissue => {
+                        codes.push(reissue_code(&l, &mut seq, &clock));
+                        expires = Some(clock.monotonic_ms() + 120_000);
+                        spent = false;
+                    }
+                    Op::Advance(ms) => clock.advance(ms),
+                    Op::RedeemCurrent | Op::RedeemOld(_) => {
+                        let (idx, current) = match o {
+                            Op::RedeemOld(i) => {
+                                let i = i % codes.len();
+                                (i, i == codes.len() - 1)
+                            }
+                            _ => (codes.len() - 1, true),
+                        };
+                        let live = current && !spent && expires.is_none_or(|e| clock.monotonic_ms() < e);
+                        let got = l.redeem(codes[idx].as_bytes());
+                        prop_assert_eq!(got.is_some(), live);
+                        if live {
+                            prop_assert_eq!(got, Some(l.token()));
+                            spent = true;
+                        }
+                    }
+                }
+                // A live URL is offered only for the current, unspent, unexpired code.
+                let offered = l.launch_url(1).is_some();
+                prop_assert_eq!(offered, !spent && expires.is_none_or(|e| clock.monotonic_ms() < e));
+            }
+        }
     }
 
     proptest! {
