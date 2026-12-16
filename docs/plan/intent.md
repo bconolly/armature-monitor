@@ -25,3 +25,32 @@ Localhost web app: axum server and a WASM/WebGPU client. Binds 127.0.0.1 only. N
 
 ## How success is measured
 The owner watches a real session end to end. No secret or patient data reaches the browser or disk. No agent is shown active when it is not. The write actions cannot touch anything outside the allowed `docs/plan` documents and cannot clobber an agent's concurrent edit.
+
+# Plugin addendum
+
+Added 17/12/2026 after an owner interview. The sections below extend the intent above; nothing above is changed.
+
+## The user and who else is affected
+The owner only. Installed from this GitHub repo as a Claude Code marketplace, from inside a session, with no separate terminal. No other users are planned.
+
+## The problem being solved
+Installing and starting the monitor needs cargo, a build and a command line. The owner wants one in-session install that then just works.
+
+## Must-haves
+- A session-start hook starts the monitor for the current project and opens a browser tab. A second session in the same project reuses the running monitor.
+- A session-end hook stops it, so nothing is left running.
+- A `/armature-monitor:open` command opens a fresh tab if the owner closed it. The one-time launch code never appears in the chat or in logs.
+- On first start the plugin downloads a prebuilt Apple Silicon binary from a GitHub release, checks its SHA-256 against the published checksum and refuses to run it on a mismatch.
+- CI builds and publishes that release. This touches `.github/`, which only the owner can approve.
+
+## Out of scope
+Intel Mac, Linux and Windows. A public or multi-user marketplace. Auto-updates. The optional edit hook. Any change to what the monitor shows.
+
+## Platform
+A Claude Code plugin and marketplace, with a Rust release binary for macOS on Apple Silicon.
+
+## How success is measured
+- On a clean Mac with no Rust installed, the owner installs the plugin in a session, starts a new session, and the monitor page opens by itself.
+- When the session ends, the monitor process is gone.
+- A tampered download is refused.
+- A test shows the one-time launch code never appears in the chat or in logs.
