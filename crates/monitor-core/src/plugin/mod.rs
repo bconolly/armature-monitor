@@ -3,6 +3,7 @@
 
 pub mod control;
 pub mod hook_input;
+pub mod instance;
 pub mod key;
 
 /// Longest session id accepted anywhere in the plugin.
