@@ -73,6 +73,64 @@ pub trait BrowserOpener {
     fn open(&self, url: &str) -> io::Result<()>;
 }
 
+/// The fixed replies on the control socket. A closed set of static lines, so no
+/// reply can carry a launch code, a token or a URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // used by the managed-mode startup task
+pub enum Reply {
+    Ok,
+    Err,
+    /// `open` came again inside the rate-limit window.
+    Rate,
+    /// A further distinct session was refused: the attached set is full.
+    Full,
+}
+
+#[allow(dead_code)]
+impl Reply {
+    pub fn line(self) -> &'static str {
+        match self {
+            Reply::Ok => "ok",
+            Reply::Err => "err",
+            Reply::Rate => "err rate",
+            Reply::Full => "err full",
+        }
+    }
+}
+
+/// What the control socket serves. It only ever sees a parsed request.
+#[allow(dead_code)] // used by the managed-mode startup task
+pub trait ControlHandler: Send + Sync {
+    fn handle(&self, request: monitor_core::plugin::control::Request) -> Reply;
+}
+
+/// Why a claim failed.
+#[derive(Debug, PartialEq, Eq)]
+#[allow(dead_code)] // used by the managed-mode startup task
+pub enum ClaimError {
+    /// The key is already served by a live monitor.
+    Busy,
+    /// The run directory or socket path is not safe to use.
+    Unsafe(&'static str),
+    Io(io::ErrorKind),
+}
+
+/// One monitor per instance key: claim the key, bind its socket, or connect to
+/// the monitor that holds it.
+#[allow(dead_code)] // used by the managed-mode startup task
+pub trait InstanceRegistry {
+    /// Proof of holding the key; releases it on drop.
+    type Claim;
+    type Listener;
+    type Conn;
+    fn claim(
+        &self,
+        key: &monitor_core::plugin::control::InstanceKey,
+    ) -> Result<Self::Claim, ClaimError>;
+    fn bind(&self, claim: &Self::Claim) -> io::Result<Self::Listener>;
+    fn connect(&self, key: &monitor_core::plugin::control::InstanceKey) -> Option<Self::Conn>;
+}
+
 /// The text of the two planning files; `None` when a file is absent or
 /// unreadable (missing, a link, not a regular file, or over the byte cap).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
