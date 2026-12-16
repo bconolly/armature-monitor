@@ -2,6 +2,7 @@
 //! the hook stdin JSON. No IO. Both read hostile input and are bounded.
 
 pub mod control;
+pub mod hook_input;
 
 /// Longest session id accepted anywhere in the plugin.
 pub const MAX_SESSION_ID_BYTES: usize = 64;
