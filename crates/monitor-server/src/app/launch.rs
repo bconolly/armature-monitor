@@ -34,12 +34,21 @@ impl fmt::Debug for LaunchUrl {
     }
 }
 
+/// Both clock readings are kept because each fails alone: the monotonic clock
+/// may stop while the machine sleeps, and the wall clock can be set back.
+#[derive(Clone, Copy)]
+struct Issued {
+    monotonic_ms: u64,
+    wall_ms: u64,
+}
+
 /// The one launch code that can currently be redeemed.
 struct Code {
     value: String,
     used: bool,
-    /// Monotonic ms after which the code is dead; `None` for the classic code.
-    expires_at: Option<u64>,
+    /// Clock readings at issue for a reissued code; `None` for the classic code,
+    /// which never expires.
+    issued: Option<Issued>,
 }
 
 /// Holds the browser token and the launch code that hands it out once.
@@ -71,28 +80,26 @@ impl Launch {
             code: Mutex::new(Code {
                 value: random_hex(entropy)?,
                 used: false,
-                expires_at: None,
+                issued: None,
             }),
             clock,
         })
     }
 
-    /// Issues a new single-use code that replaces any other, and expires 120 s
-    /// after `now_ms` (the clock's monotonic reading). The browser token is
-    /// untouched. If entropy fails the current code is left as it was.
+    /// Issues a new single-use code that replaces any other. It dies once 120 s
+    /// have passed on either the monotonic or the wall clock. The browser token
+    /// is untouched. If entropy fails the current code is left as it was.
     #[allow(dead_code)] // called by the control socket's `open` verb
-    pub fn reissue(
-        &self,
-        entropy: &mut dyn Entropy,
-        port: u16,
-        now_ms: u64,
-    ) -> Result<LaunchUrl, EntropyError> {
+    pub fn reissue(&self, entropy: &mut dyn Entropy, port: u16) -> Result<LaunchUrl, EntropyError> {
         let value = random_hex(entropy)?;
         let url = LaunchUrl(format!("http://127.0.0.1:{port}/?launch={value}"));
         *self.lock() = Code {
             value,
             used: false,
-            expires_at: Some(now_ms.saturating_add(REISSUED_CODE_TTL_MS)),
+            issued: Some(Issued {
+                monotonic_ms: self.clock.monotonic_ms(),
+                wall_ms: self.clock.now_ms(),
+            }),
         };
         Ok(url)
     }
@@ -101,10 +108,12 @@ impl Launch {
         &self.token
     }
 
-    /// The URL to print for the owner; `None` once the code has been used or has expired.
+    /// The URL to print for the owner at startup; `None` once the code has been
+    /// used. Only the classic code can be printed: a reissued code leaves
+    /// through `LaunchUrl` alone, so this never returns it.
     pub fn launch_url(&self, port: u16) -> Option<String> {
         let code = self.lock();
-        self.is_live(&code)
+        (code.issued.is_none() && !code.used)
             .then(|| format!("http://127.0.0.1:{port}/?launch={}", code.value))
     }
 
@@ -132,9 +141,11 @@ impl Launch {
 
     fn is_live(&self, code: &Code) -> bool {
         !code.used
-            && code
-                .expires_at
-                .is_none_or(|at| self.clock.monotonic_ms() < at)
+            && code.issued.is_none_or(|at| {
+                let elapsed = |now: u64, then: u64| now.saturating_sub(then);
+                elapsed(self.clock.monotonic_ms(), at.monotonic_ms) < REISSUED_CODE_TTL_MS
+                    && elapsed(self.clock.now_ms(), at.wall_ms) < REISSUED_CODE_TTL_MS
+            })
     }
 
     fn lock(&self) -> MutexGuard<'_, Code> {
@@ -154,6 +165,7 @@ mod tests {
     use super::*;
     use crate::adapters::entropy::OsEntropy;
     use proptest::prelude::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
 
     /// Counts up, so token and code are distinct and predictable.
@@ -291,13 +303,19 @@ mod tests {
         }
     }
 
-    struct FakeClock(std::sync::atomic::AtomicU64);
+    /// Wall and monotonic time move independently, as when a Mac sleeps
+    /// (monotonic stops) or the wall clock is set back.
+    #[derive(Default)]
+    struct FakeClock {
+        wall: AtomicU64,
+        mono: AtomicU64,
+    }
     impl Clock for FakeClock {
         fn now_ms(&self) -> u64 {
-            self.0.load(std::sync::atomic::Ordering::SeqCst)
+            self.wall.load(Ordering::SeqCst)
         }
         fn monotonic_ms(&self) -> u64 {
-            self.now_ms()
+            self.mono.load(Ordering::SeqCst)
         }
         fn today_local(&self) -> Option<monitor_core::gate::ApprovalDate> {
             None
@@ -305,19 +323,26 @@ mod tests {
     }
     impl FakeClock {
         fn advance(&self, ms: u64) {
-            self.0.fetch_add(ms, std::sync::atomic::Ordering::SeqCst);
+            self.advance_wall(ms);
+            self.advance_mono(ms);
+        }
+        fn advance_wall(&self, ms: u64) {
+            self.wall.fetch_add(ms, Ordering::SeqCst);
+        }
+        fn advance_mono(&self, ms: u64) {
+            self.mono.fetch_add(ms, Ordering::SeqCst);
         }
     }
 
     fn timed() -> (Launch, Arc<FakeClock>, Seq) {
-        let clock = Arc::new(FakeClock(Default::default()));
+        let clock = Arc::new(FakeClock::default());
         let mut seq = Seq(0);
         let l = Launch::with_clock(&mut seq, clock.clone()).expect("entropy");
         (l, clock, seq)
     }
 
-    fn reissue_code(l: &Launch, seq: &mut Seq, clock: &FakeClock) -> String {
-        let url = l.reissue(seq, 1, clock.monotonic_ms()).expect("entropy");
+    fn reissue_code(l: &Launch, seq: &mut Seq) -> String {
+        let url = l.reissue(seq, 1).expect("entropy");
         url.into_string()
             .split("?launch=")
             .nth(1)
@@ -327,9 +352,9 @@ mod tests {
 
     #[test]
     fn superseded_code_never_redeems() {
-        let (l, clock, mut seq) = timed();
+        let (l, _clock, mut seq) = timed();
         let old = code_of(&l);
-        let new = reissue_code(&l, &mut seq, &clock);
+        let new = reissue_code(&l, &mut seq);
         assert_ne!(old, new);
         assert_eq!(l.redeem(old.as_bytes()), None);
         assert_eq!(l.redeem(new.as_bytes()), Some(l.token()));
@@ -337,9 +362,9 @@ mod tests {
 
     #[test]
     fn reissued_code_redeems_at_most_once() {
-        let (l, clock, mut seq) = timed();
+        let (l, _clock, mut seq) = timed();
         let old = code_of(&l);
-        let new = reissue_code(&l, &mut seq, &clock);
+        let new = reissue_code(&l, &mut seq);
         assert_ne!(old, new);
         assert!(l.redeem(new.as_bytes()).is_some());
         assert_eq!(l.redeem(new.as_bytes()), None);
@@ -350,19 +375,20 @@ mod tests {
     fn reissued_code_expires_after_120_seconds() {
         let (l, clock, mut seq) = timed();
         clock.advance(5_000);
-        let new = reissue_code(&l, &mut seq, &clock);
+        let new = reissue_code(&l, &mut seq);
         clock.advance(119_999);
-        assert!(l.launch_url(1).is_some());
-        clock.advance(1);
+        assert!(l.redeem(new.as_bytes()).is_some());
+        let (l, clock, mut seq) = timed();
+        let new = reissue_code(&l, &mut seq);
+        clock.advance(120_000);
         assert_eq!(l.redeem(new.as_bytes()), None);
-        assert_eq!(l.launch_url(1), None);
     }
 
     #[test]
     fn reissued_code_redeems_just_before_expiry() {
         let (l, clock, mut seq) = timed();
         let old = code_of(&l);
-        let new = reissue_code(&l, &mut seq, &clock);
+        let new = reissue_code(&l, &mut seq);
         clock.advance(119_999);
         assert_eq!(l.redeem(old.as_bytes()), None);
         assert_eq!(l.redeem(new.as_bytes()), Some(l.token()));
@@ -370,11 +396,11 @@ mod tests {
 
     #[test]
     fn reissue_leaves_the_browser_token_unchanged() {
-        let (l, clock, mut seq) = timed();
+        let (l, _clock, mut seq) = timed();
         let before = l.token().to_string();
         let first = code_of(&l);
-        reissue_code(&l, &mut seq, &clock);
-        let last = reissue_code(&l, &mut seq, &clock);
+        reissue_code(&l, &mut seq);
+        let last = reissue_code(&l, &mut seq);
         assert_ne!(first, last);
         assert_eq!(l.token(), before);
         assert_eq!(l.redeem(last.as_bytes()), Some(before.as_str()));
@@ -382,10 +408,10 @@ mod tests {
 
     #[test]
     fn reissue_after_redeem_gives_a_fresh_working_code() {
-        let (l, clock, mut seq) = timed();
+        let (l, _clock, mut seq) = timed();
         let first = code_of(&l);
         assert!(l.redeem(first.as_bytes()).is_some());
-        let new = reissue_code(&l, &mut seq, &clock);
+        let new = reissue_code(&l, &mut seq);
         assert_eq!(l.redeem(first.as_bytes()), None);
         assert!(l.redeem(new.as_bytes()).is_some());
     }
@@ -400,18 +426,87 @@ mod tests {
 
     #[test]
     fn failed_reissue_keeps_the_current_code() {
-        let (l, clock, _) = timed();
+        let (l, _clock, _) = timed();
         let code = code_of(&l);
-        assert!(l.reissue(&mut Broken, 1, clock.monotonic_ms()).is_err());
+        assert!(l.reissue(&mut Broken, 1).is_err());
         assert_eq!(l.redeem(code.as_bytes()), Some(l.token()));
     }
 
     #[test]
     fn launch_url_type_does_not_leak_through_debug() {
-        let (l, clock, mut seq) = timed();
-        let url = l.reissue(&mut seq, 1, clock.monotonic_ms()).unwrap();
+        let (l, _clock, mut seq) = timed();
+        let url = l.reissue(&mut seq, 1).unwrap();
         let shown = format!("{url:?}");
         assert_eq!(shown, "LaunchUrl { .. }");
+    }
+
+    #[test]
+    fn code_dies_when_only_the_wall_clock_passes_120_seconds() {
+        let (l, clock, mut seq) = timed();
+        let ok = reissue_code(&l, &mut seq);
+        clock.advance_wall(119_999);
+        assert!(l.redeem(ok.as_bytes()).is_some());
+        let dead = reissue_code(&l, &mut seq);
+        clock.advance_wall(120_000);
+        assert_eq!(l.redeem(dead.as_bytes()), None);
+    }
+
+    #[test]
+    fn code_dies_when_only_the_monotonic_clock_passes_120_seconds() {
+        let (l, clock, mut seq) = timed();
+        let ok = reissue_code(&l, &mut seq);
+        clock.advance_mono(119_999);
+        assert!(l.redeem(ok.as_bytes()).is_some());
+        let dead = reissue_code(&l, &mut seq);
+        clock.advance_mono(120_000);
+        assert_eq!(l.redeem(dead.as_bytes()), None);
+    }
+
+    #[test]
+    fn a_wall_clock_set_back_does_not_extend_or_kill_the_code() {
+        let (l, clock, mut seq) = timed();
+        clock.advance_wall(1_000_000);
+        let new = reissue_code(&l, &mut seq);
+        clock.wall.store(0, Ordering::SeqCst);
+        clock.advance_mono(119_999);
+        assert!(l.redeem(new.as_bytes()).is_some());
+        let dead = reissue_code(&l, &mut seq);
+        clock.wall.store(0, Ordering::SeqCst);
+        clock.advance_mono(120_000);
+        assert_eq!(l.redeem(dead.as_bytes()), None);
+    }
+
+    #[test]
+    fn a_reissued_code_is_never_offered_as_a_printable_url() {
+        let (l, _clock, mut seq) = timed();
+        reissue_code(&l, &mut seq);
+        assert_eq!(l.launch_url(1), None);
+    }
+
+    #[test]
+    fn reissue_racing_a_redeem_of_the_old_code_never_lets_both_work() {
+        for _ in 0..200 {
+            let (l, _clock, mut seq) = timed();
+            let l = Arc::new(l);
+            let old = code_of(&l);
+            let redeemer = {
+                let (l, old) = (Arc::clone(&l), old.clone());
+                std::thread::spawn(move || l.redeem(old.as_bytes()).is_some())
+            };
+            let new = l
+                .reissue(&mut seq, 1)
+                .unwrap()
+                .into_string()
+                .split("?launch=")
+                .nth(1)
+                .unwrap()
+                .to_string();
+            redeemer.join().unwrap();
+            // Whatever the interleaving, the old code is dead and the new one works once.
+            assert_eq!(l.redeem(old.as_bytes()), None);
+            assert!(l.redeem(new.as_bytes()).is_some());
+            assert_eq!(l.redeem(new.as_bytes()), None);
+        }
     }
 
     #[derive(Debug, Clone)]
@@ -442,7 +537,7 @@ mod tests {
             for o in ops {
                 match o {
                     Op::Reissue => {
-                        codes.push(reissue_code(&l, &mut seq, &clock));
+                        codes.push(reissue_code(&l, &mut seq));
                         expires = Some(clock.monotonic_ms() + 120_000);
                         spent = false;
                     }
@@ -464,9 +559,8 @@ mod tests {
                         }
                     }
                 }
-                // A live URL is offered only for the current, unspent, unexpired code.
-                let offered = l.launch_url(1).is_some();
-                prop_assert_eq!(offered, !spent && expires.is_none_or(|e| clock.monotonic_ms() < e));
+                // The printable URL exists only for the unspent classic code.
+                prop_assert_eq!(l.launch_url(1).is_some(), expires.is_none() && !spent);
             }
         }
     }
