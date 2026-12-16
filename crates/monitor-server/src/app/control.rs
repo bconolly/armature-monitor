@@ -132,6 +132,7 @@ mod tests {
     use crate::ports::EntropyError;
     use monitor_core::plugin::instance::{GRACE_MS, MAX_ATTACHED};
     use monitor_core::plugin::key::instance_key;
+    use proptest::prelude::*;
     use std::io;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -364,5 +365,87 @@ mod tests {
     fn a_failing_opener_is_an_error_reply() {
         let r = rig_with(true);
         assert_eq!(r.open(), Reply::Err);
+    }
+
+    fn line() -> impl Strategy<Value = (u8, u8, u16)> {
+        (0u8..4, 0u8..3, 0u16..2500)
+    }
+
+    proptest! {
+        #[test]
+        fn no_reply_carries_code_or_token(ops in proptest::collection::vec(line(), 1..40)) {
+            let r = rig();
+            let mut replies = Vec::new();
+            for (verb, key_ix, advance) in ops {
+                r.clock.advance(u64::from(advance));
+                let key = match key_ix {
+                    0 => r.key.clone(),
+                    1 => instance_key("/p/other"),
+                    _ => InstanceKey::parse(&format!("{}{}", &r.key.as_str()[..24], "f".repeat(16))).unwrap(),
+                };
+                let req = match verb {
+                    0 => Request::Ping { key },
+                    1 => Request::Open { key },
+                    2 => Request::Attach { key, session: sid(usize::from(advance % 70)) },
+                    _ => Request::Detach { key, session: sid(usize::from(advance % 70)) },
+                };
+                let is_own_ping = matches!(&req, Request::Ping { key } if *key == r.key);
+                let reply = r.svc.handle(req);
+                // The handler really ran: an own-key ping is always answered.
+                prop_assert!(!is_own_ping || reply == Reply::Ok);
+                replies.push(reply.line().to_owned());
+            }
+            let token = r.launch.token().to_owned();
+            let codes: Vec<String> = r.urls().iter().map(|u| u.rsplit('=').next().unwrap().to_owned()).collect();
+            for reply in &replies {
+                prop_assert!(!reply.contains(&token));
+                prop_assert!(!reply.contains("127.0.0.1") && !reply.contains("launch"));
+                for c in &codes {
+                    prop_assert!(!reply.contains(c.as_str()));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn open_over_the_real_socket_replies_with_a_fixed_line_only() {
+        use crate::adapters::instance::UnixRegistry;
+        use crate::ports::InstanceRegistry;
+        use std::io::{Read, Write};
+        let base = tempfile::Builder::new()
+            .prefix("t")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let reg = UnixRegistry::new(base.path()).unwrap();
+        let r = rig();
+        let claim = reg.claim(&r.key).unwrap();
+        let listener = reg.bind(&claim).unwrap();
+        let Rig {
+            svc,
+            opener,
+            launch,
+            key,
+            ..
+        } = r;
+        tokio::spawn(listener.serve(Arc::new(svc)));
+        let ask = |line: String| {
+            let mut conn = reg.connect(&key).unwrap();
+            tokio::task::spawn_blocking(move || {
+                conn.write_all(line.as_bytes()).unwrap();
+                let mut out = String::new();
+                conn.read_to_string(&mut out).unwrap();
+                out
+            })
+        };
+        let line = format!("open {}\n", key.as_str());
+        assert_eq!(ask(line.clone()).await.unwrap(), "ok\n");
+        assert_eq!(ask(line).await.unwrap(), "err rate\n");
+        let urls = opener.urls.lock().unwrap().clone();
+        assert_eq!(urls.len(), 1);
+        let code = urls[0].rsplit('=').next().unwrap();
+        assert!(
+            launch.redeem(code.as_bytes()).is_some(),
+            "the opener got a live code"
+        );
     }
 }
