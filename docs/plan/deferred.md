@@ -408,3 +408,4 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | T72-sec-2 | T72 | docs/plan/security.md rows 67 and 71 cite test names that do not match the code (the_65th_distinct_attach_is_refused, stopped_ignores_everything); rename the tests or update the rows | security-reviewer hardening | open |
 | T72-sec-3 | T72 | crates/monitor-core/src/plugin/key.rs the T74 server must compare the full 40-hex key in each request, not the 24-hex short form used in file names | security-reviewer hardening | open |
 | T72-sec-4 | T72 | crates/monitor-core/src/plugin/key.rs T76 must canonicalise the project path and decide how a non-UTF-8 path is handled so one project maps to one key | security-reviewer hardening | open |
+| T73-flaky-1 | T73 | crates/monitor-core/src/redact/visible.rs::tests::many_removals_stay_fast failed in 1 of 2 loaded full runs, passed alone | developer | open |
