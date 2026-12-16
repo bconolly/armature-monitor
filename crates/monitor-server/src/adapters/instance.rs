@@ -1,6 +1,9 @@
 //! Unix adapter for the instance registry: run directory, per-key lock and the
 //! control socket.
 //!
+//! The socket is the one door into a running monitor, so every limit sits
+//! here: owner-only directory, one lock per key, same-uid peers, four
+//! connections, a 2 s read and 257 bytes read before anything is parsed.
 //! Nothing here prints or logs.
 #![allow(dead_code)] // wired into startup by the managed-mode task
 
@@ -9,15 +12,23 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
-use monitor_core::plugin::control::InstanceKey;
+use monitor_core::plugin::control::{self, InstanceKey, MAX_REQUEST_BYTES};
 use monitor_core::plugin::key::short_key;
+use tokio::net::UnixStream;
+use tokio::sync::Semaphore;
 
-use crate::ports::{ClaimError, InstanceRegistry};
+use crate::ports::{ClaimError, ControlHandler, InstanceRegistry, Reply};
 
 const RUN_DIR_NAME: &str = "armature-monitor";
 /// `sockaddr_un.sun_path` is 104 bytes on macOS, including the terminator.
 const MAX_SOCKET_PATH: usize = 103;
+const MAX_CONNECTIONS: usize = 4;
+const READ_TIMEOUT: Duration = Duration::from_secs(2);
+/// One byte over the cap, so an oversize line is seen as oversize by `parse`.
+const READ_CAP: usize = MAX_REQUEST_BYTES + 1;
 
 pub struct UnixRegistry {
     base: PathBuf,
@@ -191,14 +202,122 @@ impl InstanceRegistry for UnixRegistry {
     }
 }
 
+/// Where request bytes come from; a seam so a test can count what is read.
+trait Source {
+    async fn read_some(&mut self, buf: &mut [u8]) -> io::Result<usize>;
+}
+
+impl Source for UnixStream {
+    async fn read_some(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            self.readable().await?;
+            match self.try_read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                other => return other,
+            }
+        }
+    }
+}
+
+/// One request line: reads into a buffer of [`READ_CAP`] bytes, so no more than
+/// that is ever taken from the peer, and stops at the first newline.
+async fn read_request(src: &mut impl Source) -> io::Result<Vec<u8>> {
+    let mut buf = [0u8; READ_CAP];
+    let mut len = 0;
+    while len < READ_CAP {
+        let n = src.read_some(&mut buf[len..]).await?;
+        if n == 0 {
+            break;
+        }
+        let start = len;
+        len += n;
+        if let Some(i) = buf[start..len].iter().position(|b| *b == b'\n') {
+            len = start + i + 1;
+            break;
+        }
+    }
+    Ok(buf[..len].to_vec())
+}
+
+async fn write_reply(stream: &UnixStream, reply: Reply) {
+    let line = format!("{}\n", reply.line());
+    let mut rest = line.as_bytes();
+    while !rest.is_empty() {
+        if stream.writable().await.is_err() {
+            return;
+        }
+        match stream.try_write(rest) {
+            Ok(n) => rest = &rest[n..],
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            Err(_) => return,
+        }
+    }
+}
+
+async fn handle_conn(mut stream: UnixStream, uid: u32, handler: Arc<dyn ControlHandler>) {
+    match stream.peer_cred() {
+        Ok(c) if peer_allowed(c.uid(), uid) => {}
+        _ => return,
+    }
+    let Ok(Ok(bytes)) = tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream)).await else {
+        return;
+    };
+    let reply = match control::parse(&bytes) {
+        Ok(request) => handler.handle(request),
+        Err(_) => Reply::Err,
+    };
+    write_reply(&stream, reply).await;
+}
+
+impl UnixListener {
+    /// Accepts until the future is dropped. A fifth simultaneous connection is
+    /// closed unanswered; each connection serves one request.
+    pub async fn serve(self, handler: Arc<dyn ControlHandler>) {
+        let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        loop {
+            let Ok((stream, _)) = self.inner.accept().await else {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            };
+            let Ok(permit) = slots.clone().try_acquire_owned() else {
+                continue;
+            };
+            let (handler, uid) = (handler.clone(), self.uid);
+            tokio::spawn(async move {
+                handle_conn(stream, uid, handler).await;
+                drop(permit);
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ports::Reply;
+    use monitor_core::plugin::control::Request;
     use monitor_core::plugin::key::instance_key;
+    use std::io::{Read, Write};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::sync::Mutex;
+    use std::time::Duration;
 
     fn key(n: u32) -> InstanceKey {
         instance_key(&format!("/p/{n}"))
+    }
+
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<Request>>);
+    impl ControlHandler for Recorder {
+        fn handle(&self, r: Request) -> Reply {
+            self.0.lock().unwrap().push(r);
+            Reply::Ok
+        }
+    }
+    impl Recorder {
+        fn count(&self) -> usize {
+            self.0.lock().unwrap().len()
+        }
     }
 
     /// Short, because macOS's own temp paths leave little of the 103 bytes.
@@ -211,6 +330,48 @@ mod tests {
 
     fn run_dir(b: &Path) -> PathBuf {
         b.join("armature-monitor")
+    }
+
+    /// A claimed, bound and serving monitor for key 1.
+    struct Served {
+        _base: tempfile::TempDir,
+        _claim: UnixClaim,
+        reg: UnixRegistry,
+        rec: Arc<Recorder>,
+    }
+
+    async fn serve_with(uid_shift: u32) -> Served {
+        let b = base();
+        let reg = UnixRegistry::new(b.path()).unwrap();
+        let claim = reg.claim(&key(1)).unwrap();
+        let mut l = reg.bind(&claim).unwrap();
+        l.uid += uid_shift;
+        let rec = Arc::new(Recorder::default());
+        tokio::spawn(l.serve(rec.clone()));
+        Served {
+            _base: b,
+            _claim: claim,
+            reg,
+            rec,
+        }
+    }
+
+    /// One connection: send `bytes`, return what comes back until the server closes.
+    async fn ask(reg: &UnixRegistry, bytes: Vec<u8>) -> String {
+        let mut conn = reg.connect(&key(1)).expect("connect");
+        tokio::task::spawn_blocking(move || {
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let _ = conn.write_all(&bytes);
+            let mut out = String::new();
+            let _ = conn.read_to_string(&mut out);
+            out
+        })
+        .await
+        .unwrap()
+    }
+
+    fn ping() -> Vec<u8> {
+        format!("ping {}\n", key(1).as_str()).into_bytes()
     }
 
     #[test]
@@ -310,10 +471,122 @@ mod tests {
         assert!(reg.connect(&key(1)).is_none(), "claimed but not bound");
     }
 
+    #[tokio::test]
+    async fn a_valid_request_gets_one_fixed_reply() {
+        let s = serve_with(0).await;
+        assert_eq!(ask(&s.reg, ping()).await, "ok\n");
+        assert_eq!(s.rec.count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_foreign_peer_uid_is_refused() {
+        let s = serve_with(1).await;
+        assert_eq!(ask(&s.reg, ping()).await, "");
+        assert_eq!(s.rec.count(), 0);
+    }
+
     #[test]
     fn the_peer_uid_check_is_exact() {
         assert!(peer_allowed(501, 501));
         assert!(!peer_allowed(502, 501));
         assert!(!peer_allowed(0, 501), "root is not special-cased");
+    }
+
+    #[tokio::test]
+    async fn an_oversize_request_is_refused() {
+        let s = serve_with(0).await;
+        assert_eq!(ask(&s.reg, vec![b'a'; 5000]).await, "err\n");
+        let mut long = ping();
+        long.splice(0..0, vec![b'x'; 300]);
+        assert_eq!(ask(&s.reg, long).await, "err\n");
+        assert_eq!(s.rec.count(), 0);
+    }
+
+    struct Counting {
+        offered: usize,
+        total: usize,
+    }
+    impl Source for Counting {
+        async fn read_some(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.offered = self.offered.max(buf.len());
+            buf.fill(b'a');
+            self.total += buf.len();
+            Ok(buf.len())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_request_read_never_goes_past_the_cap() {
+        let mut src = Counting {
+            offered: 0,
+            total: 0,
+        };
+        let got = read_request(&mut src).await.unwrap();
+        assert_eq!(got.len(), 257);
+        assert_eq!(src.total, 257, "no byte read beyond the cap");
+        assert!(src.offered <= 257);
+    }
+
+    #[tokio::test]
+    async fn only_the_four_verbs_reach_the_service() {
+        let s = serve_with(0).await;
+        let k = key(1);
+        for bad in [
+            format!("quit {}\n", k.as_str()),
+            format!("PING {}\n", k.as_str()),
+            "ping\n".to_owned(),
+            format!("ping {} extra\n", k.as_str()),
+            format!("attach {}\n", k.as_str()),
+            format!("open {} \n", k.as_str()),
+            "shutdown\n".to_owned(),
+            "\n".to_owned(),
+        ] {
+            assert_eq!(
+                ask(&s.reg, bad.clone().into_bytes()).await,
+                "err\n",
+                "{bad:?}"
+            );
+        }
+        assert_eq!(s.rec.count(), 0);
+        for good in [
+            format!("ping {}\n", k.as_str()),
+            format!("attach {} s-1\n", k.as_str()),
+            format!("detach {} s-1\n", k.as_str()),
+            format!("open {}\n", k.as_str()),
+        ] {
+            assert_eq!(ask(&s.reg, good.into_bytes()).await, "ok\n");
+        }
+        assert_eq!(s.rec.count(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_slow_client_is_dropped_after_the_timeout() {
+        let s = serve_with(0).await;
+        let mut conn = s.reg.connect(&key(1)).unwrap();
+        // Half a request and then nothing; the client's own timeout is longer
+        // than the server's, so an EOF here is the server hanging up.
+        let (res, took) = tokio::task::spawn_blocking(move || {
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            conn.write_all(b"ping 0123").unwrap();
+            let t = std::time::Instant::now();
+            let mut out = String::new();
+            (conn.read_to_string(&mut out).map(|_| out), t.elapsed())
+        })
+        .await
+        .unwrap();
+        assert_eq!(res.unwrap(), "");
+        assert!(took >= Duration::from_millis(1900), "{took:?}");
+        assert!(took < Duration::from_secs(4), "{took:?}");
+        assert_eq!(s.rec.count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_fifth_concurrent_connection_is_dropped() {
+        let s = serve_with(0).await;
+        let idle: Vec<_> = (0..4).map(|_| s.reg.connect(&key(1)).unwrap()).collect();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(ask(&s.reg, ping()).await, "");
+        drop(idle);
+        assert_eq!(s.rec.count(), 0);
     }
 }
