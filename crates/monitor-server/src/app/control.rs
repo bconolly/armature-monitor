@@ -1,0 +1,368 @@
+//! The control service: what the four socket verbs do. State changes come from
+//! `instance::step`; time is the monotonic clock only, so a wall-clock jump can
+//! neither stop the monitor nor open the rate limit. Replies are [`Reply`]
+//! values, which cannot hold a URL, a launch code or a token.
+#![allow(dead_code)] // wired into startup by the managed-mode task
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use monitor_core::plugin::control::{InstanceKey, Request};
+use monitor_core::plugin::instance::{self, Effect, Input, State};
+use monitor_core::plugin::SessionId;
+
+use crate::app::launch::Launch;
+use crate::ports::{BrowserOpener, Clock, ControlHandler, Entropy, Reply};
+
+/// Shortest gap between two `open` requests that reach the browser.
+const OPEN_INTERVAL_MS: u64 = 1_000;
+
+pub struct ControlService {
+    key: InstanceKey,
+    state: Mutex<State>,
+    launch: Arc<Launch>,
+    entropy: Mutex<Box<dyn Entropy + Send>>,
+    opener: Arc<dyn BrowserOpener + Send + Sync>,
+    clock: Arc<dyn Clock>,
+    port: u16,
+    last_open: Mutex<Option<u64>>,
+}
+
+impl ControlService {
+    pub fn new(
+        key: InstanceKey,
+        first: SessionId,
+        launch: Arc<Launch>,
+        entropy: Box<dyn Entropy + Send>,
+        opener: Arc<dyn BrowserOpener + Send + Sync>,
+        clock: Arc<dyn Clock>,
+        port: u16,
+    ) -> Self {
+        let now = clock.monotonic_ms();
+        ControlService {
+            key,
+            state: Mutex::new(instance::start(first, now)),
+            launch,
+            entropy: Mutex::new(entropy),
+            opener,
+            clock,
+            port,
+            last_open: Mutex::new(None),
+        }
+    }
+
+    /// Advances the lifetime state; true once the monitor should stop.
+    pub fn tick(&self) -> bool {
+        let now = self.clock.monotonic_ms();
+        self.apply(Input::Tick(now)).contains(&Effect::Stop)
+    }
+
+    fn apply(&self, input: Input) -> Vec<Effect> {
+        let mut guard = lock(&self.state);
+        let (next, effects) = instance::step(guard.clone(), input);
+        *guard = next;
+        effects
+    }
+
+    fn open(&self) -> Reply {
+        let now = self.clock.monotonic_ms();
+        {
+            let mut last = lock(&self.last_open);
+            if last.is_some_and(|t| now.saturating_sub(t) < OPEN_INTERVAL_MS) {
+                return Reply::Rate;
+            }
+            *last = Some(now);
+        }
+        let url = match self.launch.reissue(&mut **lock(&self.entropy), self.port) {
+            Ok(url) => url,
+            Err(_) => return Reply::Err,
+        };
+        match self.opener.open(&url.into_string()) {
+            Ok(()) => Reply::Ok,
+            Err(_) => Reply::Err,
+        }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Every guarded value is consistent between statements, so a poisoned lock is safe to reuse.
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn request_key(r: &Request) -> &InstanceKey {
+    match r {
+        Request::Ping { key }
+        | Request::Open { key }
+        | Request::Attach { key, .. }
+        | Request::Detach { key, .. } => key,
+    }
+}
+
+impl ControlHandler for ControlService {
+    fn handle(&self, request: Request) -> Reply {
+        // Compare the whole key: the 24-hex short form names files, it does not authenticate.
+        let (own, key) = (&self.key, request_key(&request));
+        if key != own {
+            return Reply::Err;
+        }
+        let now = self.clock.monotonic_ms();
+        match request {
+            Request::Ping { .. } => Reply::Ok,
+            Request::Open { .. } => self.open(),
+            Request::Attach { session, .. } => {
+                let effects = self.apply(Input::Attach(session, now));
+                if effects.contains(&Effect::AttachRefused) {
+                    Reply::Full
+                } else if matches!(*lock(&self.state), State::Stopped) {
+                    Reply::Err
+                } else {
+                    Reply::Ok
+                }
+            }
+            Request::Detach { session, .. } => {
+                self.apply(Input::Detach(session, now));
+                Reply::Ok
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::EntropyError;
+    use monitor_core::plugin::instance::{GRACE_MS, MAX_ATTACHED};
+    use monitor_core::plugin::key::instance_key;
+    use std::io;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[derive(Default)]
+    struct FakeClock {
+        wall: AtomicU64,
+        mono: AtomicU64,
+    }
+    impl Clock for FakeClock {
+        fn now_ms(&self) -> u64 {
+            self.wall.load(Ordering::SeqCst)
+        }
+        fn monotonic_ms(&self) -> u64 {
+            self.mono.load(Ordering::SeqCst)
+        }
+        fn today_local(&self) -> Option<monitor_core::gate::ApprovalDate> {
+            None
+        }
+    }
+    impl FakeClock {
+        fn advance(&self, ms: u64) {
+            self.mono.fetch_add(ms, Ordering::SeqCst);
+            self.wall.fetch_add(ms, Ordering::SeqCst);
+        }
+    }
+
+    struct Seq(u64);
+    impl Entropy for Seq {
+        fn fill(&mut self, buf: &mut [u8]) -> Result<(), EntropyError> {
+            self.0 += 1;
+            buf.fill(0);
+            buf[..8].copy_from_slice(&self.0.to_be_bytes());
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct Recording {
+        urls: Mutex<Vec<String>>,
+        fail: bool,
+    }
+    impl BrowserOpener for Recording {
+        fn open(&self, url: &str) -> io::Result<()> {
+            self.urls.lock().unwrap().push(url.to_owned());
+            if self.fail {
+                Err(io::Error::other("no browser"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    struct Rig {
+        svc: ControlService,
+        clock: Arc<FakeClock>,
+        opener: Arc<Recording>,
+        launch: Arc<Launch>,
+        key: InstanceKey,
+    }
+
+    fn sid(n: usize) -> SessionId {
+        SessionId::parse(&format!("s-{n}")).unwrap()
+    }
+
+    fn rig_with(fail: bool) -> Rig {
+        let clock = Arc::new(FakeClock::default());
+        let launch = Arc::new(Launch::with_clock(&mut Seq(1000), clock.clone()).unwrap());
+        let opener = Arc::new(Recording {
+            fail,
+            ..Default::default()
+        });
+        let key = instance_key("/p/a");
+        let svc = ControlService::new(
+            key.clone(),
+            sid(0),
+            launch.clone(),
+            Box::new(Seq(0)),
+            opener.clone(),
+            clock.clone(),
+            4321,
+        );
+        Rig {
+            svc,
+            clock,
+            opener,
+            launch,
+            key,
+        }
+    }
+
+    fn rig() -> Rig {
+        rig_with(false)
+    }
+
+    impl Rig {
+        fn attach(&self, n: usize) -> Reply {
+            self.svc.handle(Request::Attach {
+                key: self.key.clone(),
+                session: sid(n),
+            })
+        }
+        fn detach(&self, n: usize) -> Reply {
+            self.svc.handle(Request::Detach {
+                key: self.key.clone(),
+                session: sid(n),
+            })
+        }
+        fn open(&self) -> Reply {
+            self.svc.handle(Request::Open {
+                key: self.key.clone(),
+            })
+        }
+        fn urls(&self) -> Vec<String> {
+            self.opener.urls.lock().unwrap().clone()
+        }
+    }
+
+    #[test]
+    fn ping_is_ok_for_this_key_and_an_error_for_another() {
+        let r = rig();
+        assert_eq!(
+            r.svc.handle(Request::Ping { key: r.key.clone() }),
+            Reply::Ok
+        );
+        let other = instance_key("/p/b");
+        assert_eq!(r.svc.handle(Request::Ping { key: other }), Reply::Err);
+    }
+
+    #[test]
+    fn a_key_sharing_only_the_short_prefix_is_refused() {
+        let r = rig();
+        let mut forged = r.key.as_str()[..24].to_owned();
+        forged.push_str(&"0".repeat(16));
+        assert_ne!(forged, r.key.as_str());
+        let key = InstanceKey::parse(&forged).unwrap();
+        assert_eq!(r.svc.handle(Request::Open { key }), Reply::Err);
+        assert!(r.urls().is_empty());
+    }
+
+    #[test]
+    fn the_last_detach_stops_the_monitor_after_the_grace_and_not_before() {
+        let r = rig();
+        assert_eq!(r.attach(1), Reply::Ok);
+        assert_eq!(r.detach(0), Reply::Ok);
+        assert_eq!(r.detach(1), Reply::Ok);
+        r.clock.advance(GRACE_MS - 1);
+        assert!(!r.svc.tick());
+        r.clock.advance(1);
+        assert!(r.svc.tick());
+    }
+
+    #[test]
+    fn a_start_inside_the_grace_keeps_the_monitor_running() {
+        let r = rig();
+        r.detach(0);
+        r.clock.advance(GRACE_MS - 1);
+        assert_eq!(r.attach(1), Reply::Ok);
+        r.clock.advance(GRACE_MS * 2);
+        assert!(!r.svc.tick());
+    }
+
+    #[test]
+    fn a_wall_clock_jump_does_not_move_the_lifetime() {
+        let r = rig();
+        assert_eq!(r.detach(0), Reply::Ok);
+        r.clock.wall.fetch_add(10 * GRACE_MS, Ordering::SeqCst);
+        assert!(!r.svc.tick());
+        r.clock.mono.fetch_add(GRACE_MS, Ordering::SeqCst);
+        assert!(r.svc.tick());
+    }
+
+    #[test]
+    fn the_65th_session_is_refused_with_an_error_line() {
+        let r = rig();
+        for n in 1..MAX_ATTACHED {
+            assert_eq!(r.attach(n), Reply::Ok, "{n}");
+        }
+        assert_eq!(r.attach(MAX_ATTACHED), Reply::Full);
+        assert!(Reply::Full.line().starts_with("err"));
+        assert_eq!(r.attach(1), Reply::Ok, "a known session is not refused");
+    }
+
+    #[test]
+    fn open_hands_a_fresh_code_to_the_opener_only() {
+        let r = rig();
+        assert_eq!(r.open(), Reply::Ok);
+        let urls = r.urls();
+        assert_eq!(urls.len(), 1);
+        let code = urls[0]
+            .strip_prefix("http://127.0.0.1:4321/?launch=")
+            .unwrap();
+        assert!(r.launch.redeem(code.as_bytes()).is_some());
+        assert!(r.launch.redeem(code.as_bytes()).is_none(), "single use");
+    }
+
+    #[test]
+    fn a_second_open_replaces_the_first_code() {
+        let r = rig();
+        r.open();
+        r.clock.advance(OPEN_INTERVAL_MS);
+        r.open();
+        let urls = r.urls();
+        let code = |u: &String| u.rsplit('=').next().unwrap().to_owned();
+        assert!(r.launch.redeem(code(&urls[0]).as_bytes()).is_none());
+        assert!(r.launch.redeem(code(&urls[1]).as_bytes()).is_some());
+    }
+
+    #[test]
+    fn open_is_limited_to_one_a_second() {
+        let r = rig();
+        assert_eq!(r.open(), Reply::Ok);
+        assert_eq!(r.open(), Reply::Rate);
+        r.clock.advance(OPEN_INTERVAL_MS - 1);
+        assert_eq!(r.open(), Reply::Rate);
+        assert_eq!(r.urls().len(), 1);
+        r.clock.advance(1);
+        assert_eq!(r.open(), Reply::Ok);
+        assert_eq!(r.urls().len(), 2);
+    }
+
+    #[test]
+    fn a_wall_clock_jump_does_not_open_the_rate_limit() {
+        let r = rig();
+        r.open();
+        r.clock.wall.fetch_add(3_600_000, Ordering::SeqCst);
+        assert_eq!(r.open(), Reply::Rate);
+    }
+
+    #[test]
+    fn a_failing_opener_is_an_error_reply() {
+        let r = rig_with(true);
+        assert_eq!(r.open(), Reply::Err);
+    }
+}

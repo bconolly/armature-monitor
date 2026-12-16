@@ -12,17 +12,14 @@ use crate::ports::{Clock, Entropy, EntropyError};
 
 const SECRET_BYTES: usize = 32;
 /// How long a reissued (managed-mode) launch code stays redeemable.
-#[allow(dead_code)] // called by the control socket's `open` verb
 const REISSUED_CODE_TTL_MS: u64 = 120_000;
 
 /// A launch URL carrying a live code. It has no `Display` and a redacted
 /// `Debug`, so it can only leave through `into_string`, which the browser
 /// opener calls.
-#[allow(dead_code)] // built by `reissue`, consumed by the control socket
 pub struct LaunchUrl(String);
 
 impl LaunchUrl {
-    #[allow(dead_code)] // called by the control socket's `open` verb
     pub fn into_string(self) -> String {
         self.0
     }
@@ -89,7 +86,6 @@ impl Launch {
     /// Issues a new single-use code that replaces any other. It dies once 120 s
     /// have passed on either the monotonic or the wall clock. The browser token
     /// is untouched. If entropy fails the current code is left as it was.
-    #[allow(dead_code)] // called by the control socket's `open` verb
     pub fn reissue(&self, entropy: &mut dyn Entropy, port: u16) -> Result<LaunchUrl, EntropyError> {
         let value = random_hex(entropy)?;
         let url = LaunchUrl(format!("http://127.0.0.1:{port}/?launch={value}"));

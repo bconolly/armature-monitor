@@ -360,7 +360,8 @@ mod tests {
     async fn ask(reg: &UnixRegistry, bytes: Vec<u8>) -> String {
         let mut conn = reg.connect(&key(1)).expect("connect");
         tokio::task::spawn_blocking(move || {
-            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            // macOS refuses the option once the server has already hung up; the read then ends at once.
+            let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
             let _ = conn.write_all(&bytes);
             let mut out = String::new();
             let _ = conn.read_to_string(&mut out);
@@ -584,7 +585,8 @@ mod tests {
     async fn a_fifth_concurrent_connection_is_dropped() {
         let s = serve_with(0).await;
         let idle: Vec<_> = (0..4).map(|_| s.reg.connect(&key(1)).unwrap()).collect();
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Long enough for a loaded machine to accept all four, short of the 2 s read timeout.
+        tokio::time::sleep(Duration::from_millis(1000)).await;
         assert_eq!(ask(&s.reg, ping()).await, "");
         drop(idle);
         assert_eq!(s.rec.count(), 0);
