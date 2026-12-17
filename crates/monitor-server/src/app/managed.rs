@@ -200,7 +200,6 @@ pub fn open_tab<R: InstanceRegistry<Conn = UnixStream>>(
     }
 }
 
-
 /// What `run` needs from the machine, so tests can supply their own.
 pub struct Runtime {
     pub registry: UnixRegistry,
@@ -357,6 +356,51 @@ fn absolute(p: &Path) -> PathBuf {
     }
 }
 
+/// The hook subcommands and `open` against the real machine: the environment, stdin,
+/// `$TMPDIR` and this binary. They print nothing themselves; `main` prints `open`'s line.
+pub mod real {
+    use super::*;
+    use crate::adapters::spawn::DetachedSpawner;
+
+    fn project_env() -> Option<OsString> {
+        std::env::var_os("CLAUDE_PROJECT_DIR")
+    }
+
+    /// SessionStart: attach to the monitor or start one. Always quiet.
+    pub fn hook_session_start() {
+        let _ = within(START_BUDGET, || {
+            let (session, project, key) =
+                hook_target(&read_bounded(std::io::stdin()), project_env())?;
+            let home = Path::new(&std::env::var_os("HOME")?).join(".claude");
+            let reg = UnixRegistry::from_env().ok()?;
+            let spawner = DetachedSpawner::current_exe().ok()?;
+            Some(session_start(
+                &reg, &spawner, &key, &project, &home, &session,
+            ))
+        });
+    }
+
+    /// SessionEnd: one short detach. Always quiet.
+    pub fn hook_session_end() {
+        let _ = within(END_BUDGET, || {
+            let (session, _, key) = hook_target(&read_bounded(std::io::stdin()), project_env())?;
+            session_end(&UnixRegistry::from_env().ok()?, &key, &session);
+            Some(())
+        });
+    }
+
+    /// The `open` command's one status line.
+    pub fn open_command() -> &'static str {
+        let line = within(END_BUDGET * 2, || {
+            let dir = project_env()
+                .map(PathBuf::from)
+                .or_else(|| std::env::current_dir().ok())?;
+            let (_, key) = project_key(&dir)?;
+            Some(open_tab(&UnixRegistry::from_env().ok()?, &key))
+        });
+        line.flatten().unwrap_or("no monitor running")
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -369,6 +413,34 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct FakeClock(AtomicU64);
+    impl Clock for FakeClock {
+        fn now_ms(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+        fn monotonic_ms(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+        fn today_local(&self) -> Option<monitor_core::gate::ApprovalDate> {
+            None
+        }
+    }
+    impl FakeClock {
+        fn advance(&self, ms: u64) {
+            self.0.fetch_add(ms, Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Default)]
+    struct Opened(Mutex<Vec<String>>);
+    impl BrowserOpener for Opened {
+        fn open(&self, url: &str) -> io::Result<()> {
+            self.0.lock().unwrap().push(url.to_owned());
+            Ok(())
+        }
+    }
 
     #[derive(Default)]
     struct Counting(Mutex<Vec<Vec<OsString>>>);
@@ -680,4 +752,208 @@ mod tests {
         }
     }
 
+    // --- the monitor's life ---
+
+    struct Run {
+        s: Site,
+        rt: Arc<Runtime>,
+        clock: Arc<FakeClock>,
+        opened: Arc<Opened>,
+    }
+
+    fn run_rig() -> Run {
+        let s = site();
+        let clock = Arc::new(FakeClock::default());
+        let opened = Arc::new(Opened::default());
+        let mut rt = Runtime::new(s.reg.clone(), opened.clone(), clock.clone());
+        rt.tick = Duration::from_millis(5);
+        rt.join_wait = Duration::from_secs(5);
+        Run {
+            s,
+            rt: Arc::new(rt),
+            clock,
+            opened,
+        }
+    }
+
+    impl Run {
+        fn launch(&self, session: &str) -> tokio::task::JoinHandle<Result<Ended, String>> {
+            let (rt, session) = (self.rt.clone(), sid(session));
+            let cli = Cli {
+                project: self.s.project.clone(),
+                port: 0,
+                open: true,
+                claude_home: self.s.home.clone(),
+                active_window_secs: 30,
+            };
+            let diag: Diag = Arc::new(Mutex::new(Vec::new()));
+            tokio::spawn(async move { run(&rt, &cli, session, diag).await })
+        }
+
+        async fn send(&self, request: Request) -> Answer {
+            let (reg, key) = (self.s.reg.clone(), self.s.key.clone());
+            tokio::task::spawn_blocking(move || ask(&reg, &key, &request))
+                .await
+                .unwrap()
+        }
+
+        async fn detach(&self, id: &str) {
+            let key = self.s.key.clone();
+            self.send(Request::Detach {
+                key,
+                session: sid(id),
+            })
+            .await;
+        }
+
+        /// Waits until the monitor answers a ping.
+        async fn up(&self) {
+            let key = self.s.key.clone();
+            for _ in 0..400 {
+                if self.send(Request::Ping { key: key.clone() }).await == Answer::Line("ok".into())
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("the monitor never came up");
+        }
+
+        fn sock(&self) -> PathBuf {
+            let short = monitor_core::plugin::key::short_key(&self.s.key);
+            self.s
+                ._base
+                .path()
+                .join("armature-monitor")
+                .join(format!("{short}.sock"))
+        }
+    }
+
+    async fn finished<T>(h: tokio::task::JoinHandle<T>) -> T {
+        tokio::time::timeout(Duration::from_secs(10), h)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn on_stopped_the_socket_is_removed_and_the_lock_released() {
+        let r = run_rig();
+        let h = r.launch("one");
+        r.up().await;
+        assert!(r.sock().exists());
+        assert!(matches!(r.s.reg.claim(&r.s.key), Err(ClaimError::Busy)));
+
+        r.detach("one").await;
+        r.clock.advance(GRACE_MS + 1);
+        assert_eq!(finished(h).await, Ok(Ended::Stopped));
+        assert!(!r.sock().exists(), "the socket file is gone");
+        assert!(r.s.reg.claim(&r.s.key).is_ok(), "and the key is free");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_page_opens_exactly_once_and_through_the_opener_only() {
+        let r = run_rig();
+        let h = r.launch("one");
+        r.up().await;
+        let urls = r.opened.0.lock().unwrap().clone();
+        assert_eq!(urls.len(), 1);
+        assert!(urls[0].starts_with("http://127.0.0.1:") && urls[0].contains("?launch="));
+        // A second session joins quietly: no second tab.
+        let key = r.s.key.clone();
+        let reply = r
+            .send(Request::Attach {
+                key,
+                session: sid("two"),
+            })
+            .await;
+        assert_eq!(reply, Answer::Line("ok".into()));
+        assert_eq!(r.opened.0.lock().unwrap().len(), 1);
+        r.detach("one").await;
+        r.detach("two").await;
+        r.clock.advance(GRACE_MS + 1);
+        assert_eq!(finished(h).await, Ok(Ended::Stopped));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_starts_at_once_leave_one_monitor_holding_both_sessions() {
+        let r = run_rig();
+        let (a, b) = (r.launch("sess-a"), r.launch("sess-b"));
+        // One of them lost the race and joined the other.
+        let (loser, winner) = loop {
+            if a.is_finished() {
+                break (a, b);
+            }
+            if b.is_finished() {
+                break (b, a);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(finished(loser).await, Ok(Ended::Joined));
+        r.detach("sess-a").await;
+        r.clock.advance(GRACE_MS + 1);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !winner.is_finished(),
+            "the other session still holds it open"
+        );
+        assert_eq!(
+            r.opened.0.lock().unwrap().len(),
+            1,
+            "one tab for two starts"
+        );
+        r.detach("sess-b").await;
+        r.clock.advance(GRACE_MS + 1);
+        assert_eq!(finished(winner).await, Ok(Ended::Stopped));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn transcript_growth_keeps_an_idle_monitor_alive() {
+        let r = run_rig();
+        let h = r.launch("one");
+        r.up().await;
+        // A feed of the same kind the transcript follower makes.
+        let state = spawn_state(30_000);
+        let clock = r.clock.clone();
+        let launch = Arc::new(Launch::with_clock(&mut OsEntropy, clock.clone()).unwrap());
+        let svc = Arc::new(ControlService::new(
+            instance_key("/x"),
+            sid("one"),
+            launch,
+            Box::new(OsEntropy),
+            Arc::new(Opened::default()),
+            clock.clone(),
+            1,
+        ));
+        tokio::spawn(feed_activity(state.clone(), svc.clone()));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        clock.advance(IDLE_MS - 1_000);
+        state
+            .observed(vec![Event::Activity {
+                agent: "main".into(),
+                ts_ms: 1,
+            }])
+            .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        clock.advance(2_000);
+        assert!(!svc.tick(), "growth reset the idle clock");
+        clock.advance(IDLE_MS);
+        assert!(svc.tick(), "and silence still ends it");
+        h.abort();
+    }
+
+    #[test]
+    fn only_transcript_events_count_as_growth() {
+        assert!(is_transcript_growth(&Event::Activity {
+            agent: "a".into(),
+            ts_ms: 1
+        }));
+        assert!(is_transcript_growth(&Event::Tool {
+            agent: "a".into(),
+            name: "Edit".into()
+        }));
+        assert!(!is_transcript_growth(&Event::Tick { now_ms: 1 }));
+        assert!(!is_transcript_growth(&Event::Tasks(Vec::new())));
+        assert!(!is_transcript_growth(&Event::Lane(Vec::new())));
+    }
 }
