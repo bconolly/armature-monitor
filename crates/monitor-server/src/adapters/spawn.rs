@@ -38,7 +38,7 @@ impl Spawner for DetachedSpawner {
     /// unsafe `pre_exec` or a new dependency, and neither is used here.
     fn spawn_detached(&self, args: &[OsString]) -> io::Result<()> {
         let mut cmd = Command::new(&self.program);
-        cmd.args(args).env_clear();
+        cmd.args(args).env_clear().current_dir("/");
         for name in KEPT_ENV {
             if let Some(v) = std::env::var_os(name) {
                 cmd.env(name, v);
@@ -67,6 +67,7 @@ mod tests {
         let script = format!(
             "#!/bin/sh\nFDS=$(lsof -a -p $$ -d 0,1,2 -Fn | paste -sd' ' -)\n{{\nenv\n\
              echo \"ARGS=$*\"\necho \"PID=$$\"\n\
+             echo \"CWD=$(pwd)\"\n\
              echo \"PGID=$(ps -o pgid= -p $$ | tr -d ' ')\"\n\
              echo \"FDS=$FDS\"\n\
              }} > '{0}.tmp'\nmv '{0}.tmp' '{0}'\n",
@@ -113,7 +114,7 @@ mod tests {
             .filter(|k| k.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
             .collect();
         // The shell adds PWD, SHLVL and `_` itself; the report's own keys are ours.
-        let own = ["ARGS", "PID", "PGID", "FDS"];
+        let own = ["ARGS", "PID", "PGID", "FDS", "CWD"];
         let env: Vec<&&str> = names
             .iter()
             .filter(|k| !own.contains(k) && !["PWD", "SHLVL", "_", "OLDPWD"].contains(*k))
@@ -125,6 +126,8 @@ mod tests {
         assert!(!report.contains("must-not-reach-the-child"));
 
         assert_eq!(field(&report, "ARGS"), "serve --managed");
+        // Not the hook's directory, which may be the project and could be unmounted.
+        assert_eq!(field(&report, "CWD"), "/");
         assert_eq!(field(&report, "PGID"), field(&report, "PID"));
         let own_group = field(&report, "PGID") != std::process::id().to_string();
         assert!(own_group);

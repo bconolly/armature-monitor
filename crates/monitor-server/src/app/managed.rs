@@ -38,6 +38,11 @@ pub const END_BUDGET: Duration = Duration::from_secs(1);
 const JOIN_WAIT: Duration = Duration::from_secs(5);
 const JOIN_STEP: Duration = Duration::from_millis(50);
 
+/// Hooks print nothing, so a panic must not reach stderr either.
+pub fn quiet_panics() {
+    std::panic::set_hook(Box::new(|_| {}));
+}
+
 /// Runs `f` on a thread and gives up after `budget`. The thread is left behind,
 /// and ends with the process, so a socket that never answers cannot hold a hook.
 pub fn within<T: Send + 'static>(
@@ -70,6 +75,9 @@ pub fn project_key(candidate: &Path) -> Option<(PathBuf, InstanceKey)> {
         return None;
     }
     let canonical = std::fs::canonicalize(candidate).ok()?;
+    if !canonical.is_dir() {
+        return None;
+    }
     let key = instance_key(canonical.to_str()?);
     Some((canonical, key))
 }
@@ -368,6 +376,7 @@ pub mod real {
 
     /// SessionStart: attach to the monitor or start one. Always quiet.
     pub fn hook_session_start() {
+        quiet_panics();
         let _ = within(START_BUDGET, || {
             let (session, project, key) =
                 hook_target(&read_bounded(std::io::stdin()), project_env())?;
@@ -382,6 +391,7 @@ pub mod real {
 
     /// SessionEnd: one short detach. Always quiet.
     pub fn hook_session_end() {
+        quiet_panics();
         let _ = within(END_BUDGET, || {
             let (session, _, key) = hook_target(&read_bounded(std::io::stdin()), project_env())?;
             session_end(&UnixRegistry::from_env().ok()?, &key, &session);
@@ -391,6 +401,7 @@ pub mod real {
 
     /// The `open` command's one status line.
     pub fn open_command() -> &'static str {
+        quiet_panics();
         let line = within(END_BUDGET * 2, || {
             let dir = project_env()
                 .map(PathBuf::from)
@@ -542,6 +553,40 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         assert_eq!(project_key(&link), project_key(&real));
         assert_eq!(project_key(&real).unwrap().0, real);
+    }
+
+    #[test]
+    fn a_file_is_not_a_project() {
+        let b = base();
+        let file = std::fs::canonicalize(b.path()).unwrap().join("f");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(project_key(&file), None);
+    }
+
+    /// Runs in a child process so the global panic hook and stderr can be inspected.
+    #[test]
+    fn a_panic_in_a_hook_worker_prints_nothing() {
+        if std::env::var_os("ARMATURE_PANIC_CHILD").is_some() {
+            quiet_panics();
+            let r = within(Duration::from_secs(1), || -> u8 { panic!("boom-marker") });
+            assert_eq!(r, None);
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "app::managed::tests::a_panic_in_a_hook_worker_prints_nothing",
+            ])
+            .args(["--nocapture", "--test-threads=1"])
+            .env("ARMATURE_PANIC_CHILD", "1")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !err.contains("boom-marker") && !err.contains("panicked"),
+            "{err}"
+        );
+        assert!(out.status.success(), "{err}");
     }
 
     #[test]
