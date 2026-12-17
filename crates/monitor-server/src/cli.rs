@@ -3,10 +3,16 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use monitor_core::plugin::SessionId;
+
 pub const USAGE: &str = "usage: armature-monitor [--project DIR] [--port N] [--open] \
-[--claude-home DIR] [--active-window SECONDS]";
+[--claude-home DIR] [--active-window SECONDS]\n       \
+armature-monitor serve --managed --session ID [--project DIR] [--port N] \
+[--claude-home DIR] [--active-window SECONDS]\n       \
+armature-monitor hook session-start|session-end\n       armature-monitor open";
 
 const MAX_ACTIVE_WINDOW_SECS: u64 = 3600;
+pub const DEFAULT_ACTIVE_WINDOW_SECS: u64 = 30;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Cli {
@@ -25,6 +31,123 @@ pub enum CliError {
     Bad(&'static str),
 }
 
+/// What one invocation asks for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Command {
+    /// The classic foreground monitor.
+    Serve(Cli),
+    /// The monitor the plugin starts detached. `cli.open` is always true: the
+    /// page opens by itself.
+    Managed {
+        cli: Cli,
+        session: SessionId,
+    },
+    HookSessionStart,
+    HookSessionEnd,
+    Open,
+}
+
+/// Picks the subcommand from the first argument, or falls back to the classic
+/// flags. Every argument is checked and none is echoed in an error.
+pub fn parse_command(
+    args: impl IntoIterator<Item = OsString>,
+    cwd: PathBuf,
+    home: Option<PathBuf>,
+) -> Result<Command, CliError> {
+    let args: Vec<OsString> = args.into_iter().collect();
+    let rest = |n: usize| args.get(n..).unwrap_or_default();
+    match args.first().and_then(|a| a.to_str()) {
+        Some("hook") => match (rest(1), rest(1).first().and_then(|a| a.to_str())) {
+            ([_], Some("session-start")) => Ok(Command::HookSessionStart),
+            ([_], Some("session-end")) => Ok(Command::HookSessionEnd),
+            ([_], Some("--help" | "-h")) => Err(CliError::Help),
+            _ => Err(CliError::Bad("hook takes session-start or session-end")),
+        },
+        Some("open") => match rest(1) {
+            [] => Ok(Command::Open),
+            [a] if matches!(a.to_str(), Some("--help" | "-h")) => Err(CliError::Help),
+            _ => Err(CliError::Bad("open takes no arguments")),
+        },
+        Some("serve") => parse_managed(rest(1), cwd, home),
+        _ => parse(args, cwd, home).map(Command::Serve),
+    }
+}
+
+fn parse_managed(
+    args: &[OsString],
+    cwd: PathBuf,
+    home: Option<PathBuf>,
+) -> Result<Command, CliError> {
+    let (mut managed, mut session, mut other) = (false, None, Vec::new());
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.to_str() {
+            Some("--managed") if !managed => managed = true,
+            Some("--session") if session.is_none() => {
+                let id = it
+                    .next()
+                    .and_then(|v| v.to_str())
+                    .and_then(SessionId::parse);
+                session = Some(id.ok_or(CliError::Bad(
+                    "--session needs 1 to 64 letters, digits or hyphens",
+                ))?);
+            }
+            Some("--managed" | "--session") => {
+                return Err(CliError::Bad("a flag was given twice"));
+            }
+            // A value is never mistaken for one of ours, whatever it spells.
+            Some("--project" | "--claude-home" | "--port" | "--active-window") => {
+                other.push(arg.clone());
+                other.extend(it.next().cloned());
+            }
+            _ => other.push(arg.clone()),
+        }
+    }
+    let mut cli = parse(other, cwd, home)?;
+    match (managed, session) {
+        (true, Some(session)) => {
+            cli.open = true;
+            Ok(Command::Managed { cli, session })
+        }
+        _ => Err(CliError::Bad("serve needs --managed and --session")),
+    }
+}
+
+impl Command {
+    /// The argument list that parses back to this command.
+    pub fn to_args(&self) -> Vec<OsString> {
+        let own = |s: &str| OsString::from(s);
+        match self {
+            Command::HookSessionStart => vec![own("hook"), own("session-start")],
+            Command::HookSessionEnd => vec![own("hook"), own("session-end")],
+            Command::Open => vec![own("open")],
+            Command::Serve(cli) => cli.to_args(cli.open),
+            Command::Managed { cli, session } => {
+                let mut v = vec![own("serve"), own("--managed"), own("--session")];
+                v.push(own(session.as_str()));
+                v.extend(cli.to_args(false));
+                v
+            }
+        }
+    }
+}
+
+impl Cli {
+    fn to_args(&self, open: bool) -> Vec<OsString> {
+        let mut v: Vec<OsString> = vec!["--project".into(), self.project.clone().into()];
+        v.extend(["--port".into(), self.port.to_string().into()]);
+        v.extend(["--claude-home".into(), self.claude_home.clone().into()]);
+        v.extend([
+            "--active-window".into(),
+            self.active_window_secs.to_string().into(),
+        ]);
+        if open {
+            v.push("--open".into());
+        }
+        v
+    }
+}
+
 /// `cwd` and `home` are passed in so the parse needs no environment.
 pub fn parse<I>(args: I, cwd: PathBuf, home: Option<PathBuf>) -> Result<Cli, CliError>
 where
@@ -34,7 +157,7 @@ where
     let mut port = 0u16;
     let mut open = false;
     let mut claude_home = home.map(|h| h.join(".claude"));
-    let mut window = 30u64;
+    let mut window = DEFAULT_ACTIVE_WINDOW_SECS;
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         let mut value = |what: &'static str| it.next().ok_or(CliError::Bad(what));
@@ -155,10 +278,136 @@ mod tests {
         assert!(matches!(r, Err(CliError::Bad(_))));
     }
 
+    fn command(args: &[&str]) -> Result<Command, CliError> {
+        parse_command(
+            args.iter().map(OsString::from),
+            PathBuf::from("/cwd"),
+            Some(PathBuf::from("/home/u")),
+        )
+    }
+
+    #[test]
+    fn the_subcommands_are_read() {
+        assert_eq!(
+            command(&["hook", "session-start"]),
+            Ok(Command::HookSessionStart)
+        );
+        assert_eq!(
+            command(&["hook", "session-end"]),
+            Ok(Command::HookSessionEnd)
+        );
+        assert_eq!(command(&["open"]), Ok(Command::Open));
+        assert!(matches!(
+            command(&["--project", "/p"]),
+            Ok(Command::Serve(_))
+        ));
+    }
+
+    #[test]
+    fn managed_mode_implies_open_and_keeps_the_session() {
+        let c = command(&[
+            "serve",
+            "--managed",
+            "--session",
+            "abc-1",
+            "--project",
+            "/p",
+        ]);
+        let Ok(Command::Managed { cli, session }) = c else {
+            panic!("{c:?}")
+        };
+        assert!(cli.open);
+        assert_eq!((cli.project, session.as_str()), ("/p".into(), "abc-1"));
+    }
+
+    #[test]
+    fn a_flag_value_that_spells_one_of_ours_stays_a_value() {
+        let c = command(&[
+            "serve",
+            "--managed",
+            "--session",
+            "s",
+            "--project",
+            "--managed",
+        ]);
+        let Ok(Command::Managed { cli, .. }) = c else {
+            panic!("{c:?}")
+        };
+        assert_eq!(cli.project, PathBuf::from("--managed"));
+    }
+
+    #[test]
+    fn subcommands_refuse_stray_and_missing_pieces() {
+        for args in [
+            &["hook"][..],
+            &["hook", "session-start", "x"],
+            &["hook", "nope"],
+            &["open", "x"],
+            &["serve"],
+            &["serve", "--managed"],
+            &["serve", "--session", "s"],
+            &["serve", "--managed", "--session"],
+            &["serve", "--managed", "--session", "bad id"],
+            &["serve", "--managed", "--session", &"a".repeat(65)],
+            &["serve", "--managed", "--managed", "--session", "s"],
+            &["serve", "--managed", "--session", "s", "--session", "t"],
+            &["serve", "--managed", "--session", "s", "--nope"],
+        ] {
+            assert!(matches!(command(args), Err(CliError::Bad(_))), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn classic_flags_still_parse_unchanged_through_the_dispatcher() {
+        let c = command(&["--project", "/p", "--open"]);
+        assert_eq!(
+            c,
+            Ok(Command::Serve(Cli {
+                project: "/p".into(),
+                port: 0,
+                open: true,
+                claude_home: "/home/u/.claude".into(),
+                active_window_secs: 30
+            }))
+        );
+    }
+
     proptest! {
         #[test]
         fn arbitrary_arguments_never_panic(args in proptest::collection::vec(any::<String>(), 0..6)) {
             let _ = parse(args.iter().map(OsString::from), "/c".into(), None);
+        }
+
+        #[test]
+        fn commands_never_panic_on_any_arguments(args in proptest::collection::vec(
+            prop_oneof![
+                Just("hook".to_string()), Just("open".to_string()), Just("serve".to_string()),
+                Just("session-start".to_string()), Just("--managed".to_string()),
+                Just("--session".to_string()), Just("--project".to_string()), any::<String>(),
+            ], 0..8)) {
+            let _ = parse_command(args.iter().map(OsString::from), "/c".into(), None);
+        }
+
+        #[test]
+        fn every_subcommand_round_trips(
+            project in "[ -~]{1,40}",
+            home in "[ -~]{1,40}",
+            port in any::<u16>(),
+            window in 1u64..=3600,
+            open in any::<bool>(),
+            sid in "[A-Za-z0-9-]{1,64}",
+        ) {
+            let cli = Cli { project: project.into(), port, open, claude_home: home.into(),
+                active_window_secs: window };
+            let session = SessionId::parse(&sid).unwrap();
+            let managed_cli = Cli { open: true, ..Cli { project: cli.project.clone(),
+                claude_home: cli.claude_home.clone(), ..cli } };
+            let again = |c: &Command| parse_command(c.to_args(), "/other".into(), None);
+            for c in [Command::HookSessionStart, Command::HookSessionEnd, Command::Open,
+                Command::Serve(cli),
+                Command::Managed { cli: managed_cli, session }] {
+                prop_assert_eq!(again(&c), Ok(c));
+            }
         }
 
         #[test]
