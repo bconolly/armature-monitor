@@ -16,9 +16,10 @@ on:
     tags:
       - "v*"
 permissions: {}
-# Never cancel a release half way. A second tag waits for the first.
+# One group per tag, and never cancelled, so a release is not stopped half way.
+# Two different tags may run side by side.
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 env:
   ASSET: armature-monitor-aarch64-apple-darwin
@@ -35,6 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # full history, so the main-branch check below can walk it
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch (no release tags; SHA verified)
         with:
@@ -46,6 +48,13 @@ jobs:
       # The tag comes from the event, so it is checked against a strict shape
       # before use. plugin/release.lock is not compared here: it holds the
       # previous pin until the pin commit that follows this release.
+      # A tag on a commit that is not on main (a fork-style or unreviewed
+      # branch) is refused. The repo is public, so the fetch needs no credentials.
+      - name: Check the tagged commit is on main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main || { echo "tagged commit is not on main"; exit 1; }
       - name: Check the tag against the package version
         run: |
           set -euo pipefail
@@ -56,10 +65,12 @@ jobs:
       - run: bash scripts/dist-hash.sh check
       - run: cargo nextest run --locked --workspace
       # Paths of the runner are stripped from the binary, so the same sources
-      # built elsewhere do not embed this machine's directories.
+      # built elsewhere do not embed this machine's directories. rustc applies
+      # the last matching mapping, so the catch-all comes first and the more
+      # specific workspace and cargo mappings after it.
       - name: Build
         env:
-          RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=/src --remap-path-prefix=${{ runner.temp }}/cargo=/cargo --remap-path-prefix=/Users/runner=/home
+          RUSTFLAGS: --remap-path-prefix=/Users/runner=/home --remap-path-prefix=${{ runner.temp }}/cargo=/cargo --remap-path-prefix=${{ github.workspace }}=/src
           CARGO_HOME: ${{ runner.temp }}/cargo
         run: cargo build --locked --release -p monitor-server --target aarch64-apple-darwin
       - name: Stage the two release files
@@ -85,7 +96,6 @@ jobs:
       contents: write
     env:
       TAG: ${{ github.ref_name }}
-      GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
@@ -93,11 +103,16 @@ jobs:
           name: release-files
           path: release
       - name: Check the hash again and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "tag is not vMAJOR.MINOR.PATCH"; exit 1; }
           cd release
-          [ "$(ls | sort | tr '\n' ' ')" = "$ASSET $ASSET.sha256 " ] || { echo "unexpected files in the artifact"; ls; exit 1; }
+          [ "$(ls -A | sort | tr '\n' ' ')" = "$ASSET $ASSET.sha256 " ] || { echo "unexpected files in the artifact"; ls -A; exit 1; }
           # The recorded line must name the bare file, as the plugin expects.
           sha256sum -c "$ASSET.sha256"
+          # The tag must still point at the commit this run built.
+          tagged=$(gh api "repos/$REPO/commits/$TAG" --jq .sha)
+          [ "$tagged" = "$GITHUB_SHA" ] || { echo "tag no longer points at the built commit"; exit 1; }
           gh release create "$TAG" --repo "$REPO" --verify-tag --title "$TAG" --generate-notes "$ASSET" "$ASSET.sha256"
