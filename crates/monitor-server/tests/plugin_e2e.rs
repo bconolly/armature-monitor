@@ -122,7 +122,6 @@ impl Site {
         r
     }
 
-    #[allow(dead_code)]
     fn end(&mut self, p: &Project, session: &str) -> Ran {
         let r = self.script("session-end.sh", p, &Site::event(p, session));
         assert_eq!((r.code, r.out.as_str(), r.err.as_str()), (0, "", ""));
@@ -248,4 +247,106 @@ fn ac53_first_start_opens_one_tab_following_the_session_the_hook_named() {
         s.seen.iter().all(String::is_empty),
         "scripts printed something"
     );
+}
+
+#[test]
+fn ac54_second_start_attaches_without_a_process_or_a_tab_and_projects_stay_apart() {
+    let Some(mut s) = Site::new() else { return };
+    let (a, b) = (s.project("proj-a"), s.project("proj-b"));
+    s.start(&a, "sess-1");
+    s.up(&a, 1);
+    let first = s.monitors_of(&a);
+    assert_eq!(first.len(), 1);
+
+    // The binary is cached now, so this start takes the quick path and attaches.
+    s.start(&a, "sess-2");
+    assert_eq!(
+        s.ask(&a, &format!("attach {} sess-2", a.key)).as_deref(),
+        Some("ok"),
+        "an attach for a known session"
+    );
+    assert!(s.ping(&a));
+    assert_eq!(s.monitors_of(&a), first, "same single process");
+    assert_eq!(s.opened().len(), 1, "no second tab");
+    assert_eq!(s.rig.fx.requests(), 1, "no second download");
+
+    // Another project gets a monitor and a tab of its own.
+    s.start(&b, "sess-3");
+    s.up(&b, 2);
+    assert_eq!(s.monitors_of(&b).len(), 1);
+    assert_ne!(s.monitors_of(&b)[0].0, first[0].0);
+    assert_eq!(s.monitors_of(&a), first, "the first project is untouched");
+    assert_eq!(s.opened().len(), 2);
+    let ports: std::collections::HashSet<_> = s
+        .opened()
+        .iter()
+        .map(|u| u.split("?launch=").next().unwrap().to_owned())
+        .collect();
+    assert_eq!(ports.len(), 2, "two monitors, two ports");
+}
+
+/// True once no monitor of `p` is left and its socket is gone.
+fn stopped(s: &Site, p: &Project) -> bool {
+    s.monitors_of(p).is_empty() && !s.sock(p).exists()
+}
+
+#[test]
+fn ac55_the_last_session_ending_stops_the_monitor_and_leaves_nothing_behind() {
+    let Some(mut s) = Site::new() else { return };
+    let p = s.project("proj");
+    s.start(&p, "sess-1");
+    s.up(&p, 1);
+    s.start(&p, "sess-2");
+    assert!(s.ping(&p));
+
+    // One session ending is not the last one.
+    s.end(&p, "sess-1");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(s.ping(&p) && s.monitors_of(&p).len() == 1);
+
+    let t = Instant::now();
+    s.end(&p, "sess-2");
+    wait_for("the monitor to stop", 15, || stopped(&s, &p));
+    assert!(t.elapsed() <= Duration::from_secs(15), "{:?}", t.elapsed());
+    // The per-key lock file stays on disk by design (unlinking it would race a new claim);
+    // what must not be left is a socket or a held lock, so take the lock here.
+    let left: Vec<String> = std::fs::read_dir(s.run_dir())
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        left.iter().all(|n| n.ends_with(".lock")),
+        "left behind: {left:?}"
+    );
+    for name in &left {
+        let f = std::fs::File::open(s.run_dir().join(name)).unwrap();
+        f.try_lock().expect("the lock was released");
+    }
+}
+
+#[test]
+fn ac55_an_end_then_a_start_inside_the_grace_keeps_the_monitor_running() {
+    let Some(mut s) = Site::new() else { return };
+    let p = s.project("proj");
+    s.start(&p, "before");
+    s.up(&p, 1);
+    let pid = s.monitors_of(&p);
+
+    // The /clear shape: the session ends and a new one starts straight away.
+    s.end(&p, "before");
+    s.start(&p, "after");
+    // Past the 10 s grace the monitor is still the same process, with no new tab.
+    let past = Instant::now() + Duration::from_millis(11_500);
+    while Instant::now() < past {
+        assert!(s.sock(&p).exists(), "the monitor left during the grace");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(s.ping(&p));
+    assert_eq!(s.monitors_of(&p), pid);
+    assert_eq!(s.opened().len(), 1);
+    // The 30 minute idle exit is not waited for here: the instance state machine tests in
+    // monitor-core (plugin::instance) and the fake-clock tests in app::managed cover it.
 }
