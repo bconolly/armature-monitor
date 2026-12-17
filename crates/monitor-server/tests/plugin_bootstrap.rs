@@ -528,3 +528,140 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn without_test_mode_the_test_base_is_ignored() {
+    need_darwin!();
+    let rig = Rig::good();
+    rig.install();
+    let before = rig.fx.requests();
+    // Installed already, so nothing is fetched. With the gate working the bogus base is never
+    // looked at; if TEST_MODE stopped gating it, "8080" would be refused.
+    for mode in ["0", "", "true"] {
+        let env = [
+            ("ARMATURE_MONITOR_TEST_MODE", mode),
+            ("ARMATURE_MONITOR_TEST_RELEASE_BASE", "8080"),
+        ];
+        let r = rig.run("bootstrap.sh", &["fetch"], "", &env);
+        assert_eq!((r.code, r.err.as_str()), (0, ""), "mode {mode:?}");
+        assert_eq!(r.out, format!("{}\n", rig.bin().display()), "mode {mode:?}");
+    }
+    assert_eq!(rig.fx.requests(), before);
+}
+
+/// The production download line cannot run without the network, so its hardening is checked
+/// as text: the flags must sit on the same curl command as the pinned `$url`.
+#[test]
+fn the_production_download_is_https_only_capped_and_the_only_other_curl_is_gated() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/scripts/bootstrap.sh");
+    let text = std::fs::read_to_string(path).unwrap();
+    let joined = text.replace("\\\n", " ");
+    let norm = |l: &str| l.split_whitespace().collect::<Vec<_>>().join(" ");
+    let curls: Vec<String> = joined
+        .lines()
+        .map(norm)
+        .filter(|l| l.contains(" curl "))
+        .collect();
+    assert_eq!(curls.len(), 2, "{curls:?}");
+    let secure = curls
+        .iter()
+        .find(|l| l.contains("--proto '=https'"))
+        .expect("secure curl");
+    let secure_flags = [
+        "env -i PATH=\"$PATH\" HOME=\"$HOME\" curl -q --fail ",
+        " --proto '=https' ",
+        " --proto-redir '=https' ",
+        " --tlsv1.2 ",
+        " --max-filesize \"$MAX_BYTES\" ",
+        " --max-time \"$MAX_TIME\" ",
+        " -- \"$url\" ",
+    ];
+    for flag in secure_flags {
+        assert!(secure.contains(flag), "{flag:?} missing from {secure}");
+    }
+    // The caps those flags use.
+    let lines: Vec<String> = text.lines().map(norm).collect();
+    assert_eq!(
+        lines.iter().filter(|l| *l == "MAX_BYTES=67108864").count(),
+        1
+    );
+    assert_eq!(lines.iter().filter(|l| *l == "MAX_TIME=90").count(), 1);
+    // The other curl is plain http, loopback-only, and only reached when secure=0.
+    let other = curls.iter().find(|l| *l != secure).unwrap();
+    assert!(
+        other.contains("--proto '=http' ") && !other.contains("https"),
+        "{other}"
+    );
+    assert_eq!(text.matches("secure=0").count(), 1);
+    let gate = "if [ \"${ARMATURE_MONITOR_TEST_MODE:-}\" = 1 ] && [ -n \"${ARMATURE_MONITOR_TEST_RELEASE_BASE:-}\" ]; then";
+    let block = text.split(gate).nth(1).expect("the TEST_MODE gate");
+    let block = &block[..block.find("\nfi\n").unwrap()];
+    assert!(block.contains("secure=0") && block.contains("http://127.0.0.1:"));
+    assert!(text.contains("if [ \"$secure\" = 1 ]; then"));
+}
+
+#[test]
+fn a_symlinked_last_refusal_is_replaced_not_followed() {
+    need_darwin!();
+    let rig = Rig::good();
+    let target = rig.tmp.path().join("precious");
+    std::fs::write(&target, "armature-monitor: planted\n").unwrap();
+    std::fs::create_dir_all(rig.home.join("Library/Caches")).unwrap();
+    private_dir(&rig.cache());
+    std::os::unix::fs::symlink(&target, rig.cache().join("last-refusal")).unwrap();
+    let generic =
+        "No armature-monitor is running for this project. Start a new session to start one.\n";
+    assert_eq!(
+        rig.run("open.sh", &[], "", &[]).out,
+        generic,
+        "a symlink is not trusted"
+    );
+    let mut bad = rig.good.clone();
+    bad.push(b'#');
+    rig.fx.set(Serve::Body(bad));
+    assert_eq!(rig.fetch().refusal_line(), REFUSED_HASH);
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "armature-monitor: planted\n"
+    );
+    // mv replaced the link itself with a regular file holding the line.
+    let link = rig.cache().join("last-refusal");
+    assert!(!std::fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(
+        rig.run("open.sh", &[], "", &[]).out,
+        format!("{REFUSED_HASH}\n")
+    );
+}
+
+#[test]
+fn a_symlinked_binary_is_refused_and_replaced_without_touching_its_target() {
+    need_darwin!();
+    let rig = Rig::good();
+    rig.install();
+    // The target hashes to the pin, so only the symlink check can refuse it.
+    let target = rig.tmp.path().join("other-binary");
+    std::fs::copy(rig.bin(), &target).unwrap();
+    let before = std::fs::metadata(&target).unwrap().modified().unwrap();
+    std::fs::remove_file(rig.bin()).unwrap();
+    std::os::unix::fs::symlink(&target, rig.bin()).unwrap();
+    let c = rig.cached();
+    assert_eq!((c.code, c.out.as_str()), (1, ""));
+    let before_requests = rig.fx.requests();
+    let r = rig.fetch();
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(rig.fx.requests(), before_requests + 1);
+    assert!(!std::fs::symlink_metadata(rig.bin())
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(std::fs::read(rig.bin()).unwrap(), rig.good);
+    assert_eq!(std::fs::read(&target).unwrap(), rig.good);
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().modified().unwrap(),
+        before
+    );
+}
