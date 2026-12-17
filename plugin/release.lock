@@ -1,0 +1,12 @@
+# Pin for the armature-monitor binary the plugin runs. Read by plugin/scripts/bootstrap.sh.
+# Strict format: three lines of key=value, no spaces, no quotes. Other lines must be blank or start with #.
+#   version=<major.minor.patch>
+#   sha256=<64 lowercase hex: SHA-256 of the release asset>
+#   url=https://github.com/<owner>/armature-monitor/releases/download/v<version>/armature-monitor-aarch64-apple-darwin
+#
+# PLACEHOLDER: version 0.0.0 and an all-zero hash. No release has been published yet.
+# An all-zero hash can never match a real file, and bootstrap.sh refuses it
+# before any download. The first release replaces these values.
+version=0.0.0
+sha256=0000000000000000000000000000000000000000000000000000000000000000
+url=https://github.com/bconolly/armature-monitor/releases/download/v0.0.0/armature-monitor-aarch64-apple-darwin
