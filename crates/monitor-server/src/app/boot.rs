@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use monitor_core::plugin::SessionId;
 use monitor_core::TaskRow;
 
 use crate::adapters::audit::StreamAudit;
@@ -21,7 +22,7 @@ use crate::app::gate::{gate_from_disk, GateService};
 use crate::app::gate_feed::{spawn_gate_feed, GATE_POLL};
 use crate::app::launch::Launch;
 use crate::app::plan::spawn_plan_feed;
-use crate::app::state::{spawn_state, spawn_ticker};
+use crate::app::state::{spawn_state, spawn_ticker, StateHandle};
 use crate::cli::Cli;
 use crate::http::static_files::Diag;
 use crate::ports::{AuditLog, BrowserOpener, PlanStore, ReadOnlyGate, StoreError};
@@ -32,6 +33,10 @@ const IDLE: Duration = Duration::from_millis(200);
 
 /// Looks again for session files and for a changed task table, at most once a second.
 struct Rescan {
+    /// The session a managed monitor was started for. Discovery still follows the newest
+    /// transcript; making it follow only `<slug>/<pin>.jsonl` reads this field.
+    #[allow(dead_code)]
+    pin: Option<SessionId>,
     projects: Vec<PathBuf>,
     home: PathBuf,
     diag: Diag,
@@ -99,6 +104,13 @@ fn plan_store(project: PathBuf, audit: Arc<dyn AuditLog>, diag: Diag) -> Arc<dyn
     Arc::new(store)
 }
 
+/// A started server: where it listens and the handles managed mode drives.
+pub struct Running {
+    pub addr: SocketAddr,
+    pub launch: Arc<Launch>,
+    pub state: StateHandle,
+}
+
 /// Binds the loopback port, starts every task and prints the launch URL.
 ///
 /// `hook_token` is the token `/hook` accepts, taken from the environment by `main`. It is kept out
@@ -110,6 +122,23 @@ pub async fn start(
     out: &mut dyn Write,
     diag: Diag,
 ) -> Result<SocketAddr, String> {
+    let running = serve(cli, hook_token, diag.clone(), None).await?;
+    let url = running
+        .launch
+        .launch_url(running.addr.port())
+        .ok_or_else(|| "launch code unavailable".to_string())?;
+    announce(&url, cli.open, opener, out, &diag);
+    Ok(running.addr)
+}
+
+/// Starts every task and the HTTP server, and prints nothing. `pin` is the session a managed
+/// monitor was started for.
+pub async fn serve(
+    cli: &Cli,
+    hook_token: Option<String>,
+    diag: Diag,
+    pin: Option<SessionId>,
+) -> Result<Running, String> {
     // Claude Code names the session directory after the directory it was started in, which is
     // usually the resolved path; `project_paths` also tries the path as given.
     let project = std::fs::canonicalize(&cli.project)
@@ -144,6 +173,7 @@ pub async fn start(
         PLAN_POLL,
     );
     let mut rescan = Rescan {
+        pin,
         discovery: Discovery::default(),
         progress: ProgressWatch::new(&project),
         projects: project_paths(&cli.project, &project),
@@ -155,19 +185,16 @@ pub async fn start(
         rescan.run(f)
     }));
 
-    let url = launch
-        .launch_url(addr.port())
-        .ok_or_else(|| "launch code unavailable".to_string())?;
     let hook_token = hook_token.filter(|t| t.len() >= crate::http::hook::MIN_TOKEN_BYTES);
     let hook = crate::http::HookConfig {
         token: hook_token,
         clock: Arc::new(SystemClock),
     };
     let app = crate::http::app(
-        launch,
+        launch.clone(),
         addr.port(),
-        state,
-        diag.clone(),
+        state.clone(),
+        diag,
         Some(plan),
         Some(gate),
         hook,
@@ -175,8 +202,11 @@ pub async fn start(
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    announce(&url, cli.open, opener, out, &diag);
-    Ok(addr)
+    Ok(Running {
+        addr,
+        launch,
+        state,
+    })
 }
 
 #[cfg(test)]

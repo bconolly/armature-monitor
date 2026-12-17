@@ -2,7 +2,6 @@
 //! `instance::step`; time is the monotonic clock only, so a wall-clock jump can
 //! neither stop the monitor nor open the rate limit. Replies are [`Reply`]
 //! values, which cannot hold a URL, a launch code or a token.
-#![allow(dead_code)] // wired into startup by the managed-mode task
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -54,6 +53,12 @@ impl ControlService {
     pub fn tick(&self) -> bool {
         let now = self.clock.monotonic_ms();
         self.apply(Input::Tick(now)).contains(&Effect::Stop)
+    }
+
+    /// Transcript growth or an open page: pushes the 30 minute idle stop back.
+    pub fn activity(&self) {
+        let now = self.clock.monotonic_ms();
+        self.apply(Input::Activity(now));
     }
 
     fn apply(&self, input: Input) -> Vec<Effect> {

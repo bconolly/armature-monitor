@@ -81,7 +81,6 @@ pub trait Spawner {
 /// The fixed replies on the control socket. A closed set of static lines, so no
 /// reply can carry a launch code, a token or a URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // used by the managed-mode startup task
 pub enum Reply {
     Ok,
     Err,
@@ -91,7 +90,6 @@ pub enum Reply {
     Full,
 }
 
-#[allow(dead_code)]
 impl Reply {
     pub fn line(self) -> &'static str {
         match self {
@@ -104,14 +102,12 @@ impl Reply {
 }
 
 /// What the control socket serves. It only ever sees a parsed request.
-#[allow(dead_code)] // used by the managed-mode startup task
 pub trait ControlHandler: Send + Sync {
     fn handle(&self, request: monitor_core::plugin::control::Request) -> Reply;
 }
 
 /// Why a claim failed.
 #[derive(Debug, PartialEq, Eq)]
-#[allow(dead_code)] // used by the managed-mode startup task
 pub enum ClaimError {
     /// The key is already served by a live monitor.
     Busy,
@@ -122,7 +118,6 @@ pub enum ClaimError {
 
 /// One monitor per instance key: claim the key, bind its socket, or connect to
 /// the monitor that holds it.
-#[allow(dead_code)] // used by the managed-mode startup task
 pub trait InstanceRegistry {
     /// Proof of holding the key; releases it on drop.
     type Claim;

@@ -5,7 +5,6 @@
 //! here: owner-only directory, one lock per key, same-uid peers, four
 //! connections, a 2 s read and 257 bytes read before anything is parsed.
 //! Nothing here prints or logs.
-#![allow(dead_code)] // wired into startup by the managed-mode task
 
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io;
@@ -30,6 +29,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// One byte over the cap, so an oversize line is seen as oversize by `parse`.
 const READ_CAP: usize = MAX_REQUEST_BYTES + 1;
 
+#[derive(Clone)]
 pub struct UnixRegistry {
     base: PathBuf,
     pub(crate) uid: u32,
@@ -46,6 +46,10 @@ pub struct UnixListener {
     inner: tokio::net::UnixListener,
     path: PathBuf,
     pub(crate) uid: u32,
+    /// A duplicate of the claim's lock descriptor. Both share one `flock`, which
+    /// is held until the last copy closes, so the unlink in `drop` always runs
+    /// while the key is still ours, whichever of the two is dropped first.
+    _lock: File,
 }
 
 impl Drop for UnixListener {
@@ -186,12 +190,14 @@ impl InstanceRegistry for UnixRegistry {
             }
             std::fs::remove_file(&claim.sock)?;
         }
+        let lock = claim._lock.try_clone()?;
         let inner = tokio::net::UnixListener::bind(&claim.sock)?;
         std::fs::set_permissions(&claim.sock, std::fs::Permissions::from_mode(0o600))?;
         Ok(UnixListener {
             inner,
             path: claim.sock.clone(),
             uid: self.uid,
+            _lock: lock,
         })
     }
 
@@ -430,6 +436,22 @@ mod tests {
         assert!(reg.claim(&key(2)).is_ok(), "another key is independent");
         drop(first);
         assert!(reg.claim(&key(1)).is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_listener_keeps_the_lock_so_its_unlink_never_runs_unclaimed() {
+        let b = base();
+        let reg = UnixRegistry::new(b.path()).unwrap();
+        let short = monitor_core::plugin::key::short_key(&key(1)).to_owned();
+        let sock = run_dir(b.path()).join(format!("{short}.sock"));
+        let claim = reg.claim(&key(1)).unwrap();
+        let listener = reg.bind(&claim).unwrap();
+        drop(claim);
+        assert!(matches!(reg.claim(&key(1)), Err(ClaimError::Busy)));
+        assert!(sock.exists());
+        drop(listener);
+        assert!(!sock.exists(), "the socket goes with the listener");
+        assert!(reg.claim(&key(1)).is_ok(), "and then the key is free");
     }
 
     #[tokio::test]
