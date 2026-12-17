@@ -36,7 +36,7 @@ impl Site {
         let bin = dir.join("bin");
         std::fs::create_dir(&bin).unwrap();
         let fake = bin.join("open");
-        std::fs::write(&fake, "#!/bin/sh\necho x >> \"$TMPDIR/open.log\"\n").unwrap();
+        std::fs::write(&fake, "#!/bin/sh\necho \"$1\" >> \"$TMPDIR/open.log\"\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
         let key = instance_key(project.to_str().unwrap()).as_str().to_owned();
         Site {
@@ -172,6 +172,79 @@ fn hooks_start_one_monitor_reuse_it_and_stop_it_with_nothing_printed() {
         String::from_utf8(gone.stdout).unwrap().trim(),
         "No armature-monitor is running for this project. Start a new session to start one."
     );
+}
+
+/// Every regular file under `dir`, read as lossy text.
+fn files_under(dir: &std::path::Path) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            out.extend(files_under(&path));
+        } else if meta.is_file() {
+            let text =
+                String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default()).into_owned();
+            out.push((path, text));
+        }
+    }
+    out
+}
+
+#[test]
+fn the_launch_code_reaches_only_the_opener() {
+    let mut site = Site::new();
+    site.sessions = vec!["sess-a".into()];
+    let mut seen = String::new(); // everything a hook or the open command printed
+    fn take(seen: &mut String, out: &Output) {
+        seen.push_str(&String::from_utf8_lossy(&out.stdout));
+        seen.push_str(&String::from_utf8_lossy(&out.stderr));
+    }
+
+    let (out, _) = site.hook("session-start", &Site::event("sess-a"));
+    take(&mut seen, &out);
+    wait_until("the first tab", 20, || site.opens() == 1);
+    let ping = format!("ping {}", site.key);
+    wait_until("a ping", 20, || site.ask(&ping).as_deref() == Some("ok"));
+    // Over the socket, a request must never be answered with the code either.
+    let reply = site.ask(&format!("open {}", site.key));
+    seen.push_str(&reply.unwrap_or_default());
+    std::thread::sleep(Duration::from_millis(1100));
+    let open = site.command(&["open"]).output().unwrap();
+    take(&mut seen, &open);
+    wait_until("the later tabs", 20, || site.opens() >= 2);
+    let (out, _) = site.hook("session-end", &Site::event("sess-a"));
+    take(&mut seen, &out);
+
+    let log = std::fs::read_to_string(site.dir.join("open.log")).unwrap();
+    let codes: Vec<&str> = log
+        .lines()
+        .filter_map(|l| l.split("launch=").nth(1))
+        .collect();
+    assert!(!codes.is_empty(), "the fake opener received no URL");
+    let run_dir = site.dir.join("armature-monitor");
+    let files = files_under(&run_dir);
+    for code in codes {
+        assert_eq!(code.len(), 64, "the opener got a real code");
+        assert!(
+            !seen.contains(code),
+            "the code reached a hook or the open command"
+        );
+        for (path, text) in &files {
+            assert!(!text.contains(code), "the code is in {path:?}");
+        }
+    }
+    wait_until("the monitor to stop", 30, || !site.sock().exists());
+    for (path, text) in files_under(&run_dir) {
+        assert!(
+            !log.lines()
+                .filter_map(|l| l.split("launch=").nth(1))
+                .any(|c| text.contains(c)),
+            "{path:?}"
+        );
+    }
 }
 
 #[test]

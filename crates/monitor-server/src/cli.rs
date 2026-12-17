@@ -337,6 +337,14 @@ mod tests {
     }
 
     #[test]
+    fn help_is_asked_of_each_subcommand() {
+        assert_eq!(command(&["hook", "--help"]), Err(CliError::Help));
+        assert_eq!(command(&["hook", "-h"]), Err(CliError::Help));
+        assert_eq!(command(&["open", "-h"]), Err(CliError::Help));
+        assert_eq!(command(&["open", "--help"]), Err(CliError::Help));
+    }
+
+    #[test]
     fn subcommands_refuse_stray_and_missing_pieces() {
         for args in [
             &["hook"][..],
