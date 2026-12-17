@@ -278,9 +278,11 @@ fn session_start_returns_at_once_then_the_hook_runs_with_the_json() {
     silent(&r);
     assert!(r.took.as_millis() < 1000, "{:?}", r.took);
     assert!(!rig.bin().exists(), "the download is still in flight");
-    wait_for("the hook", 15, || rig.calls() == "hook session-start\n");
-    let stdin = std::fs::read_to_string(rig.home.join("stdin.log")).unwrap();
-    assert_eq!(stdin, json);
+    // The fake binary logs its call before it copies stdin, so wait for both.
+    let read_stdin = || std::fs::read_to_string(rig.home.join("stdin.log")).unwrap_or_default();
+    wait_for("the hook", 15, || {
+        rig.calls() == "hook session-start\n" && read_stdin() == json
+    });
     assert_eq!(rig.fx.requests(), 1);
     // Cached from now on: the next start runs the hook before it returns.
     silent(&rig.run("session-start.sh", &[], json, &[]));
