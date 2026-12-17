@@ -73,6 +73,11 @@ pub trait BrowserOpener {
     fn open(&self, url: &str) -> io::Result<()>;
 }
 
+/// Starts the managed monitor in a process that outlives the caller.
+pub trait Spawner {
+    fn spawn_detached(&self, args: &[std::ffi::OsString]) -> io::Result<()>;
+}
+
 /// The fixed replies on the control socket. A closed set of static lines, so no
 /// reply can carry a launch code, a token or a URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

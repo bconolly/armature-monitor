@@ -7,5 +7,6 @@ pub mod opener;
 pub mod plan_store;
 pub mod progress;
 pub mod session;
+pub mod spawn;
 pub mod tail;
 pub mod watch;
