@@ -1,0 +1,230 @@
+//! The real binary, started the way the plugin starts it: hooks that print
+//! nothing, a detached monitor that stops after its last session, and a fake
+//! `open` in place of the browser. Everything lives in a temp directory, never
+//! in the owner's run directory.
+
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use monitor_core::plugin::key::{instance_key, short_key};
+
+const BIN: &str = env!("CARGO_BIN_EXE_armature-monitor");
+
+struct Site {
+    dir: PathBuf,
+    project: PathBuf,
+    key: String,
+    sessions: Vec<String>,
+}
+
+impl Site {
+    fn new() -> Site {
+        // Short: a Unix socket path may not pass 103 bytes.
+        let dir = tempfile::Builder::new()
+            .prefix("p")
+            .tempdir_in("/tmp")
+            .unwrap()
+            .keep();
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let project = dir.join("proj");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(dir.join("home")).unwrap();
+        let bin = dir.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let fake = bin.join("open");
+        std::fs::write(&fake, "#!/bin/sh\necho x >> \"$TMPDIR/open.log\"\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let key = instance_key(project.to_str().unwrap()).as_str().to_owned();
+        Site {
+            dir,
+            project,
+            key,
+            sessions: Vec::new(),
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(BIN);
+        c.args(args)
+            .env_clear()
+            .env("HOME", self.dir.join("home"))
+            .env("TMPDIR", &self.dir)
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.dir.join("bin").display()),
+            )
+            .env("CLAUDE_PROJECT_DIR", &self.project);
+        c
+    }
+
+    fn hook(&mut self, which: &str, input: &str) -> (Output, Duration) {
+        let t = Instant::now();
+        let mut child = self
+            .command(&["hook", which])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (out, t.elapsed())
+    }
+
+    fn event(session: &str) -> String {
+        format!(r#"{{"session_id":"{session}","cwd":"/nowhere","source":"startup"}}"#)
+    }
+
+    fn sock(&self) -> PathBuf {
+        self.dir.join("armature-monitor").join(format!(
+            "{}.sock",
+            short_key(&monitor_core::plugin::control::InstanceKey::parse(&self.key).unwrap())
+        ))
+    }
+
+    fn opens(&self) -> usize {
+        std::fs::read_to_string(self.dir.join("open.log")).map_or(0, |s| s.lines().count())
+    }
+
+    fn ask(&self, line: &str) -> Option<String> {
+        let mut c = UnixStream::connect(self.sock()).ok()?;
+        c.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+        c.write_all(format!("{line}\n").as_bytes()).ok()?;
+        let mut out = String::new();
+        c.read_to_string(&mut out).ok()?;
+        Some(out.trim().to_owned())
+    }
+}
+
+impl Drop for Site {
+    /// A failed test must not leave a monitor running.
+    fn drop(&mut self) {
+        for s in &self.sessions {
+            self.ask(&format!("detach {} {s}", self.key));
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < end {
+        if f() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn quiet(out: &Output) {
+    assert!(out.status.success(), "{:?}", out.status);
+    assert!(out.stdout.is_empty(), "a hook wrote to stdout");
+    assert!(out.stderr.is_empty(), "a hook wrote to stderr");
+}
+
+#[test]
+fn hooks_start_one_monitor_reuse_it_and_stop_it_with_nothing_printed() {
+    let mut site = Site::new();
+    site.sessions = vec!["sess-a".into(), "sess-b".into()];
+
+    let (out, took) = site.hook("session-start", &Site::event("sess-a"));
+    quiet(&out);
+    assert!(took < Duration::from_secs(3), "the hook waited {took:?}");
+    wait_until("the monitor's socket", 20, || site.sock().exists());
+    wait_until("the one tab", 20, || site.opens() == 1);
+    let ping = format!("ping {}", site.key);
+    wait_until("a ping", 20, || site.ask(&ping).as_deref() == Some("ok"));
+
+    // A second session attaches, starts no process and opens no tab.
+    let (out, took) = site.hook("session-start", &Site::event("sess-b"));
+    quiet(&out);
+    assert!(took < Duration::from_secs(3));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(site.opens(), 1, "a second session opened a tab");
+
+    // `open` gives one status line, never the URL, and a new tab.
+    std::thread::sleep(Duration::from_millis(1100));
+    let open = site.command(&["open"]).output().unwrap();
+    let line = String::from_utf8(open.stdout).unwrap();
+    assert_eq!(line.trim(), "armature-monitor: opened a new tab");
+    assert!(!line.contains("http") && !line.contains("launch"));
+    wait_until("the second tab", 10, || site.opens() == 2);
+
+    // Both sessions end: the monitor stops after the grace and leaves no socket.
+    for s in ["sess-a", "sess-b"] {
+        let (out, took) = site.hook("session-end", &Site::event(s));
+        quiet(&out);
+        assert!(took < Duration::from_secs(1));
+    }
+    wait_until("the monitor to stop", 30, || !site.sock().exists());
+    let gone = site.command(&["open"]).output().unwrap();
+    assert_eq!(
+        String::from_utf8(gone.stdout).unwrap().trim(),
+        "armature-monitor: no monitor running"
+    );
+}
+
+#[test]
+fn a_hook_with_bad_input_or_no_monitor_still_exits_zero_and_prints_nothing() {
+    let mut site = Site::new();
+    for input in [
+        "",
+        "not json",
+        "{}",
+        r#"{"session_id":"../x"}"#,
+        &"x".repeat(100_000),
+    ] {
+        for which in ["session-start", "session-end"] {
+            let (out, _) = site.hook(which, input);
+            quiet(&out);
+        }
+    }
+    let (out, _) = site.hook("session-end", &Site::event("never-attached"));
+    quiet(&out);
+    assert!(!site.sock().exists(), "bad input started a monitor");
+}
+
+#[test]
+fn managed_mode_writes_nothing_to_stdout() {
+    let mut site = Site::new();
+    site.sessions = vec!["only".into()];
+    let project = site.project.to_str().unwrap().to_owned();
+    let mut child = site
+        .command(&[
+            "serve",
+            "--managed",
+            "--session",
+            "only",
+            "--project",
+            &project,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("the socket", 20, || site.sock().exists());
+    wait_until("the tab", 20, || site.opens() == 1);
+    site.ask(&format!("detach {} only", site.key));
+    wait_until("the exit", 30, || child.try_wait().unwrap().is_some());
+    let mut out = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert_eq!(out, "", "managed mode wrote to stdout");
+    assert!(child.wait().unwrap().success());
+    assert!(!site.sock().exists());
+}
