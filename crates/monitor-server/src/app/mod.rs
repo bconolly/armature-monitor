@@ -4,5 +4,6 @@ pub mod docs;
 pub mod gate;
 pub mod gate_feed;
 pub mod launch;
+pub mod managed;
 pub mod plan;
 pub mod state;
