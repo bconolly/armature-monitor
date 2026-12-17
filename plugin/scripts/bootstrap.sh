@@ -24,13 +24,23 @@ set -u
 umask 077
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
+mode=""
 
 MAX_BYTES=67108864
 MAX_TIME=90
 LOCK_WAIT=100
 
+# Set once the cache directory has passed its checks; only then is a refusal recorded.
+cache_ok=0
 refuse() {
 	printf 'armature-monitor: %s\n' "$1" >&2
+	# A background first-start download has no terminal, so the line is also kept for open.sh.
+	# mv replaces a symlink at the name instead of following it.
+	if [ "$cache_ok" = 1 ] && [ "$mode" = fetch ]; then
+		rl="$cache/.last-refusal.$$"
+		printf 'armature-monitor: %s\n' "$1" >"$rl" 2>/dev/null && mv -f "$rl" "$cache/last-refusal" 2>/dev/null
+		rm -f "$rl" 2>/dev/null
+	fi
 	exit 1
 }
 
@@ -42,22 +52,24 @@ esac
 
 [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || refuse "only macOS on Apple Silicon is supported"
 
-here=$(cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P) || refuse "cannot find the plugin directory"
+here=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P) || refuse "cannot find the plugin directory"
 lockfile="$here/../release.lock"
 [ -f "$lockfile" ] || refuse "release.lock is missing"
 
 version=""
 want=""
 url=""
+seen=""
 while IFS= read -r line || [ -n "$line" ]; do
 	case "$line" in
 	'' | '#'*) ;;
-	version=*) version=${line#version=} ;;
-	sha256=*) want=${line#sha256=} ;;
-	url=*) url=${line#url=} ;;
+	version=*) case "$seen" in *v*) refuse "release.lock repeats a key" ;; esac; seen="${seen}v"; version=${line#version=} ;;
+	sha256=*) case "$seen" in *s*) refuse "release.lock repeats a key" ;; esac; seen="${seen}s"; want=${line#sha256=} ;;
+	url=*) case "$seen" in *u*) refuse "release.lock repeats a key" ;; esac; seen="${seen}u"; url=${line#url=} ;;
 	*) refuse "release.lock has an unexpected line" ;;
 	esac
 done <"$lockfile"
+[ "${#seen}" -eq 3 ] || refuse "release.lock needs version, sha256 and url"
 
 is_digits() { case "$1" in '' | *[!0-9]*) return 1 ;; *) return 0 ;; esac }
 is_semver() {
@@ -111,18 +123,21 @@ private_dir() {
 	# A directory we own, not a symlink, created 0700 by the umask.
 	[ -L "$1" ] && return 1
 	[ -d "$1" ] || mkdir -- "$1" 2>/dev/null || return 1
-	[ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -f %u -- "$1")" = "$uid" ]
+	[ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -f %u -- "$1")" = "$uid" ] || return 1
+	# No group or world write bit.
+	m=$(stat -f %Lp -- "$1") && [ $((0$m & 022)) -eq 0 ]
 }
 cache="$HOME/Library/Caches/armature-monitor"
 for d in "$HOME/Library" "$HOME/Library/Caches"; do
 	[ -d "$d" ] || mkdir -- "$d" 2>/dev/null || refuse "cannot use the cache directory"
 done
 private_dir "$cache" && private_dir "$cache/$version" || refuse "cache directory is a symlink, not owned by you, or cannot be created"
+cache_ok=1
 dir="$cache/$version"
 bin="$dir/armature-monitor"
 
 hash_of() {
-	h=$(shasum -a 256 -- "$1" 2>/dev/null) || return 1
+	h=$(env -i PATH="$PATH" HOME="$HOME" shasum -a 256 -- "$1" 2>/dev/null) || return 1
 	printf '%s' "${h%% *}"
 }
 # A regular file (not a symlink) whose hash equals the pin.
@@ -131,12 +146,11 @@ verified() {
 }
 
 if verified; then
+	[ "$mode" = fetch ] && rm -f -- "$cache/last-refusal"
 	printf '%s\n' "$bin"
 	exit 0
 fi
 [ "$mode" = fetch ] || exit 1
-# A cached file that fails the check is removed so it can never be run.
-[ -e "$bin" ] || [ -L "$bin" ] && rm -f -- "$bin"
 
 # One download at a time. mkdir is atomic; a lock older than the longest download is stale.
 lock="$dir/.download.lock"
@@ -165,18 +179,21 @@ trap 'exit 1' HUP INT TERM
 
 # The lock holder may have lost a race with a finished download.
 if verified; then
+	rm -f -- "$cache/last-refusal"
 	printf '%s\n' "$bin"
 	exit 0
 fi
+# A cached file that fails the check is removed so it can never be run. Only the lock holder does this.
+if [ -e "$bin" ] || [ -L "$bin" ]; then rm -f -- "$bin"; fi
 
 tmpd=$(mktemp -d "$dir/.tmp.XXXXXX") || refuse "cannot create a temporary directory"
 tmp="$tmpd/download"
 
 if [ "$secure" = 1 ]; then
-	curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
+	env -i PATH="$PATH" HOME="$HOME" curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
 		--max-filesize "$MAX_BYTES" --max-time "$MAX_TIME" --output "$tmp" -- "$url" </dev/null 2>/dev/null
 else
-	curl --fail --silent --show-error --max-filesize "$MAX_BYTES" --max-time "$MAX_TIME" \
+	env -i PATH="$PATH" HOME="$HOME" curl -q --fail --silent --show-error --max-filesize "$MAX_BYTES" --max-time "$MAX_TIME" \
 		--proto '=http' --output "$tmp" -- "$url" </dev/null 2>/dev/null
 fi || refuse "download failed"
 
@@ -184,4 +201,5 @@ fi || refuse "download failed"
 [ "$(hash_of "$tmp")" = "$want" ] || refuse "download refused: SHA-256 does not match release.lock"
 chmod 0755 "$tmp" || refuse "cannot make the download executable"
 mv -f -- "$tmp" "$bin" || refuse "cannot install the download"
+rm -f -- "$cache/last-refusal"
 printf '%s\n' "$bin"

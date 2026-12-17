@@ -3,7 +3,9 @@
 # Hook JSON arrives on stdin and is passed to `armature-monitor hook session-start`.
 exec >/dev/null 2>&1
 set -u
-here=$(cd -- "$(dirname -- "$0")" && pwd -P) || exit 0
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 0
 input=$(cat)
 
 if bin=$("$here/bootstrap.sh" cached); then
