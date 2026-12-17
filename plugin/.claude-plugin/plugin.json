@@ -1,0 +1,6 @@
+{
+  "name": "armature-monitor",
+  "version": "0.0.0",
+  "description": "Shows a live Claude Code session under the Armature harness in a localhost page.",
+  "author": { "name": "bconolly" }
+}
