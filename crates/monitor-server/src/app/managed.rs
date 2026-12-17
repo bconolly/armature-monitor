@@ -350,7 +350,8 @@ pub async fn run(rt: &Runtime, cli: &Cli, session: SessionId, diag: Diag) -> Res
         running.addr.port(),
     ));
     let serving = tokio::spawn(listener.serve(svc.clone()));
-    let feeding = tokio::spawn(feed_activity(running.state, svc.clone()));
+    let state = running.state;
+    let feeding = tokio::spawn(feed_activity(state.clone(), svc.clone()));
     // The one tab at start: a fresh code straight to the opener, never printed.
     if svc.handle(Request::Open { key }) != Reply::Ok {
         if let Ok(mut d) = diag.lock() {
@@ -358,7 +359,15 @@ pub async fn run(rt: &Runtime, cli: &Cli, session: SessionId, diag: Diag) -> Res
         }
     }
     let mut every = tokio::time::interval(rt.tick);
-    while !svc.tick() {
+    loop {
+        // An open page counts as activity. The activity feed holds one subscription itself,
+        // so a second one is a page's socket.
+        if state.subscribers().await > 1 {
+            svc.activity();
+        }
+        if svc.tick() {
+            break;
+        }
         every.tick().await;
     }
     feeding.abort();
@@ -1049,6 +1058,106 @@ mod tests {
         clock.advance(IDLE_MS);
         assert!(svc.tick(), "and silence still ends it");
         h.abort();
+    }
+
+    /// What a page does: redeem the launch URL the opener got, then hold the socket.
+    async fn open_page(
+        url: &str,
+    ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>
+    {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let rest = url.strip_prefix("http://127.0.0.1:").unwrap();
+        let (port, code) = rest.split_once("/?launch=").unwrap();
+        let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let host = addr.to_string();
+        let page = crate::http::testing::get_raw(addr, &host, &format!("/?launch={code}")).await;
+        let token = page
+            .body
+            .split("name=\"monitor-token\" content=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .to_owned();
+        let mut req = format!("ws://{host}/ws").into_client_request().unwrap();
+        req.headers_mut()
+            .insert("Origin", format!("http://{host}").parse().unwrap());
+        req.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            format!("monitor, monitor.{token}").parse().unwrap(),
+        );
+        tokio_tungstenite::connect_async(req).await.unwrap().0
+    }
+
+    /// Moves the fake clock by `total` in steps shorter than the idle limit, so a step
+    /// that lands between the loop's two clock reads cannot by itself end the monitor.
+    async fn pass_time(clock: &FakeClock, total: u64) {
+        let step = IDLE_MS / 4;
+        for _ in 0..=(total / step) {
+            clock.advance(step);
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_open_page_keeps_an_idle_monitor_alive_until_it_closes() {
+        let r = run_rig();
+        let h = r.launch("one");
+        r.up().await;
+        let url = r.opened.0.lock().unwrap()[0].clone();
+        let page = open_page(&url).await;
+
+        pass_time(&r.clock, IDLE_MS + 1).await;
+        assert!(!h.is_finished(), "an open page is activity");
+
+        drop(page);
+        let end = Instant::now() + Duration::from_secs(10);
+        while !h.is_finished() && Instant::now() < end {
+            pass_time(&r.clock, IDLE_MS + 1).await;
+        }
+        assert_eq!(finished(h).await, Ok(Ended::Stopped));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn silence_with_no_page_ends_an_idle_monitor() {
+        let r = run_rig();
+        let h = r.launch("one");
+        r.up().await;
+        pass_time(&r.clock, IDLE_MS + 1).await;
+        assert_eq!(finished(h).await, Ok(Ended::Stopped));
+    }
+
+    /// One session line that edits a file, as the transcript follower reads it.
+    fn edit_line() -> String {
+        let input = serde_json::json!({"file_path": "a.rs", "old_string": "a", "new_string": "b"});
+        let tool =
+            serde_json::json!({"type": "tool_use", "id": "t1", "name": "Edit", "input": input});
+        let line = serde_json::json!({"type": "assistant",
+            "timestamp": "2026-01-01T10:00:00.000Z", "message": {"content": [tool]}});
+        format!("{line}\n")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn transcript_growth_read_by_the_monitor_resets_its_idle_clock() {
+        let r = run_rig();
+        let sessions =
+            r.s.home
+                .join("projects")
+                .join(crate::adapters::session::slug(&r.s.project));
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join("one.jsonl"), "").unwrap();
+        let h = r.launch("one");
+        r.up().await;
+        // Late in the idle window, the session writes a line; the monitor's own follower reads it.
+        r.clock.advance(IDLE_MS - 1_000);
+        std::fs::write(sessions.join("one.jsonl"), edit_line()).unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        r.clock.advance(2_000);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!h.is_finished(), "growth did not reset the idle clock");
+        r.clock.advance(IDLE_MS);
+        assert_eq!(finished(h).await, Ok(Ended::Stopped));
     }
 
     #[test]

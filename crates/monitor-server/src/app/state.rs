@@ -138,6 +138,7 @@ enum Msg {
     Lane(Vec<LaneSlice>),
     Gate(GateState),
     Subscribe(oneshot::Sender<Subscription>),
+    Subscribers(oneshot::Sender<usize>),
 }
 
 #[derive(Clone)]
@@ -166,6 +167,16 @@ impl StateHandle {
         let _ = self.tx.send(Msg::Tick(now_ms)).await;
     }
 
+    /// How many subscriptions are live now, a page's socket holding one for as long as it
+    /// is open. 0 when the actor has stopped.
+    pub async fn subscribers(&self) -> usize {
+        let (tx, rx) = oneshot::channel();
+        if self.tx.send(Msg::Subscribers(tx)).await.is_err() {
+            return 0;
+        }
+        rx.await.unwrap_or(0)
+    }
+
     /// `None` when the actor has stopped.
     pub async fn subscribe(&self) -> Option<Subscription> {
         let (tx, rx) = oneshot::channel();
@@ -191,6 +202,9 @@ pub fn spawn_state_with(active_window_ms: u64, backlog: usize) -> StateHandle {
                 Msg::Gate(gate) => st.set_gate(gate),
                 Msg::Subscribe(reply) => {
                     let _ = reply.send(st.subscribe());
+                }
+                Msg::Subscribers(reply) => {
+                    let _ = reply.send(st.tx.receiver_count());
                 }
             }
         }
@@ -232,6 +246,19 @@ mod tests {
             new: "x".into(),
             ts_ms: 1,
         })
+    }
+
+    #[tokio::test]
+    async fn subscribers_counts_live_subscriptions_and_drops_with_them() {
+        let h = spawn_state(30_000);
+        assert_eq!(h.subscribers().await, 0);
+        let a = h.subscribe().await.unwrap();
+        let b = h.subscribe().await.unwrap();
+        assert_eq!(h.subscribers().await, 2);
+        drop(a);
+        assert_eq!(h.subscribers().await, 1);
+        drop(b);
+        assert_eq!(h.subscribers().await, 0);
     }
 
     #[test]
