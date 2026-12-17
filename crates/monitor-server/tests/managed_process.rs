@@ -156,7 +156,7 @@ fn hooks_start_one_monitor_reuse_it_and_stop_it_with_nothing_printed() {
     std::thread::sleep(Duration::from_millis(1100));
     let open = site.command(&["open"]).output().unwrap();
     let line = String::from_utf8(open.stdout).unwrap();
-    assert_eq!(line.trim(), "armature-monitor: opened a new tab");
+    assert_eq!(line.trim(), "Opened a new armature-monitor tab.");
     assert!(!line.contains("http") && !line.contains("launch"));
     wait_until("the second tab", 10, || site.opens() == 2);
 
@@ -170,7 +170,7 @@ fn hooks_start_one_monitor_reuse_it_and_stop_it_with_nothing_printed() {
     let gone = site.command(&["open"]).output().unwrap();
     assert_eq!(
         String::from_utf8(gone.stdout).unwrap().trim(),
-        "armature-monitor: no monitor running"
+        "No armature-monitor is running for this project. Start a new session to start one."
     );
 }
 

@@ -38,7 +38,7 @@ async fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::Open => {
-            println!("armature-monitor: {}", app::managed::real::open_command());
+            println!("{}", app::managed::real::open_command());
             ExitCode::SUCCESS
         }
     }

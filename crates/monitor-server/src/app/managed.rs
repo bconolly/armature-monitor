@@ -135,6 +135,22 @@ pub fn ask<R: InstanceRegistry<Conn = UnixStream>>(
     }
 }
 
+/// True once a monitor has taken the attach (`ok`) or refused it as full. An empty
+/// answer is tried once more after a moment, and then counts as no, so a monitor that
+/// is hung is never mistaken for one that has the session.
+fn attached<R: InstanceRegistry<Conn = UnixStream>>(
+    reg: &R,
+    key: &InstanceKey,
+    attach: &Request,
+) -> bool {
+    let mut answer = ask(reg, key, attach);
+    if answer == Answer::Silent {
+        std::thread::sleep(Duration::from_millis(100));
+        answer = ask(reg, key, attach);
+    }
+    matches!(answer, Answer::Line(l) if l == "ok" || l == "err full")
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Started {
     /// A monitor was running and has the session.
@@ -159,11 +175,8 @@ pub fn session_start<R: InstanceRegistry<Conn = UnixStream>>(
         key: key.clone(),
         session: session.clone(),
     };
-    match ask(reg, key, &attach) {
-        Answer::Line(l) if l == "err" => {}
-        Answer::NoMonitor => {}
-        // `ok`, `err full`, or a monitor too busy to answer: leave it be.
-        _ => return Started::Joined,
+    if attached(reg, key, &attach) {
+        return Started::Joined;
     }
     let cli = Cli {
         project: project.to_owned(),
@@ -195,16 +208,19 @@ pub fn session_end<R: InstanceRegistry<Conn = UnixStream>>(
     ask(reg, key, &detach);
 }
 
+pub const NO_MONITOR_LINE: &str =
+    "No armature-monitor is running for this project. Start a new session to start one.";
+
 /// The status line of the `open` command. Never the code or the URL.
 pub fn open_tab<R: InstanceRegistry<Conn = UnixStream>>(
     reg: &R,
     key: &InstanceKey,
 ) -> &'static str {
     match ask(reg, key, &Request::Open { key: key.clone() }) {
-        Answer::Line(l) if l == "ok" => "opened a new tab",
-        Answer::Line(l) if l == "err rate" => "wait a second and try again",
-        Answer::NoMonitor => "no monitor running",
-        _ => "the monitor did not open a tab",
+        Answer::Line(l) if l == "ok" => "Opened a new armature-monitor tab.",
+        Answer::Line(l) if l == "err rate" => "Try again in a second.",
+        Answer::NoMonitor => NO_MONITOR_LINE,
+        _ => "armature-monitor could not open a tab.",
     }
 }
 
@@ -264,10 +280,8 @@ where
                     session: session.clone(),
                 };
                 // A blocking call of at most a second, before anything else is running.
-                match ask(reg, key, &attach) {
-                    Answer::Line(l) if l == "err" => {}
-                    Answer::NoMonitor => {}
-                    _ => return Ok(None),
+                if attached(reg, key, &attach) {
+                    return Ok(None);
                 }
             }
             Err(ClaimError::Unsafe(why)) => return Err(format!("run directory refused: {why}")),
@@ -409,7 +423,7 @@ pub mod real {
             let (_, key) = project_key(&dir)?;
             Some(open_tab(&UnixRegistry::from_env().ok()?, &key))
         });
-        line.flatten().unwrap_or("no monitor running")
+        line.flatten().unwrap_or(NO_MONITOR_LINE)
     }
 }
 
@@ -761,6 +775,52 @@ mod tests {
         assert_eq!(got, Started::Failed);
     }
 
+    /// A monitor that answers each connection from `script`: `None` hangs up without a reply.
+    fn scripted(s: &Site, script: Vec<Option<&'static str>>) -> std::thread::JoinHandle<usize> {
+        let claim = s.reg.claim(&s.key).unwrap();
+        drop(claim);
+        let short = monitor_core::plugin::key::short_key(&s.key);
+        let sock = s
+            ._base
+            .path()
+            .join("armature-monitor")
+            .join(format!("{short}.sock"));
+        let listener = std::os::unix::net::UnixListener::bind(sock).unwrap();
+        std::thread::spawn(move || {
+            let mut asked = 0;
+            for reply in script {
+                let Ok((mut c, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 300];
+                let _ = c.read(&mut buf);
+                asked += 1;
+                if let Some(r) = reply {
+                    let _ = c.write_all(format!("{r}\n").as_bytes());
+                }
+            }
+            asked
+        })
+    }
+
+    #[test]
+    fn one_silent_answer_is_retried_and_then_joined() {
+        let s = site();
+        let server = scripted(&s, vec![None, Some("ok")]);
+        let sp = Counting::default();
+        assert_eq!(s.start(&sp, "x"), Started::Joined);
+        assert_eq!((sp.count(), server.join().unwrap()), (0, 2));
+    }
+
+    #[test]
+    fn a_monitor_that_stays_silent_is_not_taken_for_joined() {
+        let s = site();
+        let server = scripted(&s, vec![None, None]);
+        let sp = Counting::default();
+        assert_eq!(s.start(&sp, "x"), Started::Spawned);
+        assert_eq!((sp.count(), server.join().unwrap()), (1, 2));
+    }
+
     #[tokio::test]
     async fn session_end_sends_one_detach() {
         let s = site();
@@ -780,11 +840,15 @@ mod tests {
     #[tokio::test]
     async fn the_open_command_prints_one_fixed_line_and_never_the_url() {
         let none = site();
-        assert_eq!(open_tab(&none.reg, &none.key), "no monitor running");
+        assert_eq!(open_tab(&none.reg, &none.key), NO_MONITOR_LINE);
+        assert_eq!(
+            NO_MONITOR_LINE,
+            "No armature-monitor is running for this project. Start a new session to start one."
+        );
         for (reply, line) in [
-            (Reply::Ok, "opened a new tab"),
-            (Reply::Rate, "wait a second and try again"),
-            (Reply::Err, "the monitor did not open a tab"),
+            (Reply::Ok, "Opened a new armature-monitor tab."),
+            (Reply::Rate, "Try again in a second."),
+            (Reply::Err, "armature-monitor could not open a tab."),
         ] {
             let s = site();
             let (_claim, _m) = s.serve(reply);
