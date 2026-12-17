@@ -33,10 +33,6 @@ const IDLE: Duration = Duration::from_millis(200);
 
 /// Looks again for session files and for a changed task table, at most once a second.
 struct Rescan {
-    /// The session a managed monitor was started for. Discovery still follows the newest
-    /// transcript; making it follow only `<slug>/<pin>.jsonl` reads this field.
-    #[allow(dead_code)]
-    pin: Option<SessionId>,
     projects: Vec<PathBuf>,
     home: PathBuf,
     diag: Diag,
@@ -173,8 +169,7 @@ pub async fn serve(
         PLAN_POLL,
     );
     let mut rescan = Rescan {
-        pin,
-        discovery: Discovery::default(),
+        discovery: pin.map_or_else(Discovery::default, Discovery::pinned),
         progress: ProgressWatch::new(&project),
         projects: project_paths(&cli.project, &project),
         home: cli.claude_home.clone(),

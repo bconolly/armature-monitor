@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use monitor_core::ingest::{FileKey, MAX_FILES};
+use monitor_core::plugin::SessionId;
 
 use crate::adapters::fs_open::read_capped;
 use crate::adapters::tail::{FileTail, Follower};
@@ -94,6 +95,23 @@ fn newest_in(claude_home: &Path, project: &Path) -> Option<(SystemTime, String, 
     Some((time, stem, dir))
 }
 
+/// The pinned transcript's (mtime, directory) when it is a regular file filed under `project`.
+/// The path is built from the slug and the validated id only, never from a listing or from the
+/// hook's `transcript_path`, so it cannot leave the slug directory.
+fn pinned_in(claude_home: &Path, project: &Path, pin: &SessionId) -> Option<(SystemTime, PathBuf)> {
+    let name = slug(project);
+    if name.is_empty() {
+        return None;
+    }
+    let dir = claude_home.join("projects").join(name);
+    if !is_real_dir(&dir) {
+        return None;
+    }
+    let meta = fs::symlink_metadata(dir.join(format!("{}.jsonl", pin.as_str()))).ok()?;
+    meta.is_file()
+        .then(|| (meta.modified().unwrap_or(std::time::UNIX_EPOCH), dir))
+}
+
 fn session_files(dir: &Path, stem: &str) -> SessionFiles {
     let sub = dir.join(stem).join("subagents");
     let mut subagents: Vec<SubagentFiles> = if is_real_dir(&dir.join(stem)) && is_real_dir(&sub) {
@@ -128,6 +146,19 @@ impl SessionLocator for FsLocator {
             .filter_map(|p| newest_in(claude_home, p))
             .max()?;
         Some(session_files(&dir, &stem))
+    }
+
+    fn pinned(
+        &self,
+        projects: &[PathBuf],
+        claude_home: &Path,
+        pin: &SessionId,
+    ) -> Option<SessionFiles> {
+        projects
+            .iter()
+            .filter_map(|p| pinned_in(claude_home, p, pin))
+            .max()
+            .map(|(_, dir)| session_files(&dir, pin.as_str()))
     }
 
     fn files(&self, main: &Path) -> Option<SessionFiles> {
@@ -165,6 +196,8 @@ pub fn read_agent_type(meta: &Path) -> Option<String> {
 /// meta files as those appear.
 #[derive(Default)]
 pub struct Discovery {
+    /// The session a managed monitor was started for; `None` follows the newest.
+    pin: Option<SessionId>,
     /// Main transcript of the first session seen; no other session is ever added.
     followed: Option<PathBuf>,
     hinted: bool,
@@ -174,6 +207,14 @@ pub struct Discovery {
 }
 
 impl Discovery {
+    /// Discovery that follows only the session `pin`, waiting while its file is absent.
+    pub fn pinned(pin: SessionId) -> Self {
+        Self {
+            pin: Some(pin),
+            ..Self::default()
+        }
+    }
+
     /// Looks for the followed session's files, or for a session to follow. Returns a hint,
     /// once, when another session has become the newest.
     pub fn scan(
@@ -183,7 +224,10 @@ impl Discovery {
         claude_home: &Path,
         follower: &mut Follower,
     ) -> Option<&'static str> {
-        let newest = locator.newest(projects, claude_home);
+        let newest = match &self.pin {
+            Some(pin) => locator.pinned(projects, claude_home, pin),
+            None => locator.newest(projects, claude_home),
+        };
         let Some(main) = self.followed.clone() else {
             if let Some(files) = newest {
                 self.sync(&files, follower);
@@ -575,6 +619,152 @@ mod tests {
                     == Some(std::ffi::OsStr::new(&slug(p)))));
             }
             let _ = FsLocator.files(Path::new(&given));
+        }
+    }
+
+    fn pin(s: &str) -> SessionId {
+        SessionId::parse(s).unwrap()
+    }
+
+    fn pinned(t: &tempfile::TempDir, id: &str) -> Option<SessionFiles> {
+        FsLocator.pinned(&[PathBuf::from("/work/app")], t.path(), &pin(id))
+    }
+
+    #[test]
+    fn a_pinned_lookup_returns_the_pinned_file_even_when_an_unpinned_one_is_newer() {
+        let (t, d) = home();
+        write(&d.join("mine.jsonl"), "");
+        write(&d.join("other.jsonl"), "");
+        write(&d.join("mine/subagents/agent-a1.jsonl"), "");
+        touch(&d.join("mine.jsonl"), 1);
+        touch(&d.join("other.jsonl"), 900);
+        let got = pinned(&t, "mine").unwrap();
+        assert_eq!(got.main, d.join("mine.jsonl"));
+        assert_eq!(got.subagents.len(), 1);
+        assert_eq!(newest(&t).unwrap().main, d.join("other.jsonl"));
+    }
+
+    #[test]
+    fn a_pinned_lookup_waits_while_the_file_is_absent_and_then_finds_it() {
+        let (t, d) = home();
+        write(&d.join("older.jsonl"), "");
+        assert_eq!(pinned(&t, "fresh"), None);
+        write(&d.join("fresh.jsonl"), "");
+        assert_eq!(pinned(&t, "fresh").unwrap().main, d.join("fresh.jsonl"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pinned_file_that_is_a_link_or_a_directory_is_not_a_session() {
+        let (t, d) = home();
+        write(&t.path().join("outside.jsonl"), "");
+        std::os::unix::fs::symlink(t.path().join("outside.jsonl"), d.join("lnk.jsonl")).unwrap();
+        fs::create_dir_all(d.join("dir.jsonl")).unwrap();
+        assert_eq!(pinned(&t, "lnk"), None);
+        assert_eq!(pinned(&t, "dir"), None);
+    }
+
+    #[test]
+    fn a_pinned_scan_follows_only_the_pinned_session_and_never_hints() {
+        let (t, d) = home();
+        write(&d.join("old.jsonl"), "");
+        write(&d.join("old/subagents/agent-o1.jsonl"), "");
+        let projects = [PathBuf::from("/work/app")];
+        let (mut disc, mut f) = (Discovery::pinned(pin("new")), Follower::new());
+        let mut scan = |f: &mut Follower| disc.scan(&FsLocator, &projects, t.path(), f);
+        assert_eq!(scan(&mut f), None);
+        assert_eq!(
+            f.len(),
+            0,
+            "the older session is not followed while waiting"
+        );
+        write(&d.join("new.jsonl"), "");
+        assert_eq!(scan(&mut f), None);
+        assert_eq!(f.len(), 1);
+        write(&d.join("newer.jsonl"), "");
+        assert_eq!(scan(&mut f), None, "no restart hint under a pin");
+        assert_eq!(f.len(), 1);
+    }
+
+    proptest! {
+        #[test]
+        fn pinned_discovery_returns_only_the_pinned_file_in_the_slug_directory(
+            id in "[A-Za-z0-9-]{1,64}",
+            present in any::<bool>(),
+            pinned_secs in 0u64..2000,
+            others in prop::collection::vec(("[A-Za-z0-9._ -]{1,70}", 0u64..2000, any::<bool>()), 0..10),
+            lookalikes in prop::collection::vec(0usize..5, 0..6),
+        ) {
+            let (t, d) = home();
+            let tails = [".jsonl.bak", ".json", "x.jsonl", ".jsonl ", ".jsonl.tmp"];
+            for (name, secs, as_link) in &others {
+                let path = d.join(format!("{name}.jsonl"));
+                // A case-insensitive volume would make this file the pinned one.
+                if name.eq_ignore_ascii_case(&id) { continue; }
+                if *as_link {
+                    #[cfg(unix)]
+                    {
+                        let _ = std::os::unix::fs::symlink(t.path().join("outside.jsonl"), &path);
+                    }
+                } else if fs::write(&path, "").is_ok() {
+                    touch(&path, *secs);
+                }
+            }
+            for i in &lookalikes {
+                let _ = fs::write(d.join(format!("{id}{}", tails[*i])), "");
+            }
+            // A pinned id the other files are named after, to tell "prefix" from "equal".
+            let _ = fs::write(d.join(format!("x{id}.jsonl")), "");
+            if present {
+                write(&d.join(format!("{id}.jsonl")), "");
+                touch(&d.join(format!("{id}.jsonl")), pinned_secs);
+            }
+            let got = FsLocator.pinned(&[PathBuf::from("/work/app")], t.path(), &pin(&id));
+            match got {
+                Some(files) => {
+                    prop_assert!(present);
+                    prop_assert_eq!(files.main, d.join(format!("{id}.jsonl")));
+                    for s in &files.subagents {
+                        prop_assert!(s.transcript.starts_with(d.join(&id).join("subagents")));
+                    }
+                }
+                None => prop_assert!(!present, "a present pinned file is found"),
+            }
+        }
+
+        #[test]
+        fn pinned_and_unpinned_lookup_by_any_paths_stay_in_their_slug_directory(
+            given in any::<String>(),
+            canonical in any::<String>(),
+            id in "[A-Za-z0-9-]{1,64}",
+        ) {
+            let t = tempfile::tempdir().unwrap();
+            let projects = project_paths(Path::new(&given), Path::new(&canonical));
+            let root = t.path().join("projects");
+            let mut planted = false;
+            for p in &projects {
+                let name = slug(p);
+                if name.is_empty() { continue; }
+                write(&root.join(&name).join("s1.jsonl"), "");
+                write(&root.join(&name).join(format!("{id}.jsonl")), "");
+                planted = true;
+            }
+            let found = [
+                FsLocator.newest(&projects, t.path()),
+                FsLocator.pinned(&projects, t.path(), &pin(&id)),
+            ];
+            for (i, got) in found.into_iter().enumerate() {
+                prop_assert_eq!(got.is_some(), planted);
+                if let Some(files) = got {
+                    let dir = files.main.parent().unwrap();
+                    prop_assert_eq!(dir.parent(), Some(root.as_path()));
+                    prop_assert!(projects.iter().any(|p| dir.file_name()
+                        == Some(std::ffi::OsStr::new(&slug(p)))));
+                    if i == 1 {
+                        prop_assert_eq!(files.main.file_name().unwrap().to_str().unwrap(), format!("{id}.jsonl"));
+                    }
+                }
+            }
         }
     }
 

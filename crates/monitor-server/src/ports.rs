@@ -1,6 +1,7 @@
 //! Traits between the application and the outside world. Each has a real
 //! adapter in `adapters/` and a fake in the tests.
 
+use monitor_core::plugin::SessionId;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -64,6 +65,13 @@ pub struct SessionFiles {
 pub trait SessionLocator {
     /// The newest session filed under any of `projects`, the paths naming one project.
     fn newest(&self, projects: &[PathBuf], claude_home: &Path) -> Option<SessionFiles>;
+    /// The session named `pin` filed under any of `projects`, and no other, however new.
+    fn pinned(
+        &self,
+        projects: &[PathBuf],
+        claude_home: &Path,
+        pin: &SessionId,
+    ) -> Option<SessionFiles>;
     /// The files now of the session whose main transcript is `main`, as `newest` gave it.
     fn files(&self, main: &Path) -> Option<SessionFiles>;
 }
