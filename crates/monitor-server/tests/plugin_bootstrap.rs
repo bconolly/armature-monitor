@@ -165,3 +165,363 @@ fn the_test_override_accepts_only_a_loopback_base() {
     }
     assert_eq!(rig.fx.requests(), 0);
 }
+
+const MAX_BYTES: (&str, &str) = ("ARMATURE_MONITOR_TEST_MAX_BYTES", "100000");
+const MAX_TIME: (&str, &str) = ("ARMATURE_MONITOR_TEST_MAX_TIME", "2");
+
+fn silent(r: &Ran) {
+    assert_eq!((r.code, r.out.as_str(), r.err.as_str()), (0, "", ""));
+}
+
+/// Waits until the fixture was asked and the background download has let go of its lock.
+fn wait_download_over(rig: &Rig) {
+    wait_for("the request", 10, || rig.fx.requests() >= 1);
+    wait_for("the download to end", 20, || {
+        rig.leftovers().iter().all(|n| n == "armature-monitor")
+    });
+}
+
+#[test]
+fn an_oversize_or_slow_download_is_abandoned_and_the_session_continues() {
+    need_darwin!();
+    // The stalled body announces 1 MB, so only the time cap may stop it.
+    let cases = [
+        (
+            Serve::Oversize {
+                content_length: true,
+            },
+            MAX_BYTES,
+        ),
+        (
+            Serve::Oversize {
+                content_length: false,
+            },
+            MAX_BYTES,
+        ),
+        (Serve::Stall, MAX_TIME),
+    ];
+    for (mode, cap) in cases {
+        let caps = [cap];
+        let rig = Rig::good();
+        rig.fx.set(mode);
+        let direct = rig.run("bootstrap.sh", &["fetch"], "", &caps);
+        assert_eq!(direct.refusal_line(), "armature-monitor: download failed");
+        assert!(direct.took.as_secs() < 6, "the cap did not stop it");
+        let stalled = matches!(cap, MAX_TIME);
+        assert!(!stalled || direct.took.as_secs() >= 2, "{:?}", direct.took);
+        assert_eq!(rig.leftovers(), Vec::<String>::new());
+
+        let before = rig.fx.requests();
+        let s = rig.run("session-start.sh", &[], "{}", &caps);
+        silent(&s);
+        assert!(s.took.as_millis() < 1000, "{:?}", s.took);
+        wait_for("the request", 10, || rig.fx.requests() > before);
+        wait_download_over(&rig);
+        assert!(!rig.bin().exists());
+        assert_eq!(rig.leftovers(), Vec::<String>::new());
+        assert_eq!(rig.calls(), "", "no binary, no hook");
+    }
+}
+
+#[test]
+fn session_hooks_stay_silent_and_exit_zero_when_the_binary_is_missing() {
+    need_darwin!();
+    let rig = Rig::good();
+    // Nothing cached: session-end is silent and makes no request.
+    silent(&rig.run("session-end.sh", &[], "{}", &[]));
+    assert_eq!(rig.fx.requests(), 0);
+    // The download fails (a closed port): session-start still returns 0 and silent.
+    let dead = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port().to_string()
+    };
+    let base = format!("http://127.0.0.1:{dead}");
+    let s = rig.run(
+        "session-start.sh",
+        &[],
+        "{}",
+        &[("ARMATURE_MONITOR_TEST_RELEASE_BASE", &base)],
+    );
+    silent(&s);
+    // A missing release.lock is not an error for a hook either.
+    std::fs::remove_file(rig.plugin.join("release.lock")).unwrap();
+    silent(&rig.run("session-start.sh", &[], "{}", &[]));
+    silent(&rig.run("session-end.sh", &[], "{}", &[]));
+}
+
+#[test]
+fn session_end_is_fast_silent_and_never_downloads() {
+    need_darwin!();
+    let rig = Rig::good();
+    rig.install();
+    let before = rig.fx.requests();
+    let r = rig.run("session-end.sh", &[], r#"{"session_id":"s-end"}"#, &[]);
+    silent(&r);
+    assert!(r.took.as_millis() < 1500, "{:?}", r.took);
+    assert_eq!(rig.fx.requests(), before);
+    assert_eq!(rig.calls(), "hook session-end\n");
+    let stdin = std::fs::read_to_string(rig.home.join("stdin.log")).unwrap();
+    assert_eq!(stdin, r#"{"session_id":"s-end"}"#);
+}
+
+#[test]
+fn session_start_returns_at_once_then_the_hook_runs_with_the_json() {
+    need_darwin!();
+    let rig = Rig::good();
+    rig.fx.set(Serve::Delay(1500, rig.good.clone()));
+    let json = r#"{"session_id":"s-start","cwd":"/x y"}"#;
+    let r = rig.run("session-start.sh", &[], json, &[]);
+    silent(&r);
+    assert!(r.took.as_millis() < 1000, "{:?}", r.took);
+    assert!(!rig.bin().exists(), "the download is still in flight");
+    wait_for("the hook", 15, || rig.calls() == "hook session-start\n");
+    let stdin = std::fs::read_to_string(rig.home.join("stdin.log")).unwrap();
+    assert_eq!(stdin, json);
+    assert_eq!(rig.fx.requests(), 1);
+    // Cached from now on: the next start runs the hook before it returns.
+    silent(&rig.run("session-start.sh", &[], json, &[]));
+    assert_eq!(rig.calls(), "hook session-start\nhook session-start\n");
+}
+
+#[test]
+fn two_session_starts_during_a_slow_download_make_one_request() {
+    need_darwin!();
+    let rig = Rig::good();
+    rig.fx.set(Serve::Delay(1500, rig.good.clone()));
+    silent(&rig.run("session-start.sh", &[], "{}", &[]));
+    wait_for("the first request", 10, || rig.fx.requests() >= 1);
+    silent(&rig.run("session-start.sh", &[], "{}", &[]));
+    wait_for("both hooks", 20, || {
+        rig.calls() == "hook session-start\nhook session-start\n"
+    });
+    assert_eq!(rig.fx.requests(), 1);
+}
+
+#[test]
+fn open_ignores_its_arguments_and_reports_the_refusal_then_the_binary() {
+    need_darwin!();
+    let rig = Rig::good();
+    let none = "No armature-monitor is running for this project. Start a new session to start one.";
+    assert_eq!(rig.run("open.sh", &[], "", &[]).out, format!("{none}\n"));
+
+    let mut bad = rig.good.clone();
+    bad.push(b'#');
+    rig.fx.set(Serve::Body(bad));
+    rig.fetch();
+    let r = rig.run("open.sh", &[], "", &[]);
+    assert_eq!(
+        (r.code, r.out.as_str()),
+        (0, format!("{REFUSED_HASH}\n").as_str())
+    );
+
+    rig.install();
+    let x = rig.tmp.path().join("X");
+    let evil = format!("$(touch {})", x.display());
+    let r = rig.run("open.sh", &["--evil", "a b", &evil, "; touch X"], "", &[]);
+    assert_eq!((r.code, r.out), (0, format!("{OPEN_LINE}\n")));
+    assert_eq!(r.err, "");
+    assert_eq!(rig.calls(), "open\n", "the binary got only `open`");
+    assert!(!x.exists() && !rig.home.join("X").exists());
+    assert!(
+        rig.last_refusal().is_none(),
+        "a good install clears the refusal"
+    );
+}
+
+#[test]
+fn a_hostile_path_is_not_used_by_the_scripts() {
+    need_darwin!();
+    let rig = Rig::good();
+    let evil = rig.tmp.path().join("evil");
+    std::fs::create_dir(&evil).unwrap();
+    let hit = rig.tmp.path().join("hit");
+    for tool in ["curl", "shasum", "id", "stat", "mktemp", "cat"] {
+        let p = evil.join(tool);
+        std::fs::write(&p, format!("#!/bin/sh\ntouch '{}'\n", hit.display())).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!(".:{}:/usr/bin", evil.display());
+    let env = [("PATH", path.as_str())];
+    let r = rig.run_in("bootstrap.sh", &["fetch"], "", &env, &evil);
+    assert_eq!(r.code, 0, "{}", r.err);
+    silent(&rig.run_in("session-start.sh", &[], "{}", &env, &evil));
+    silent(&rig.run_in("session-end.sh", &[], "{}", &env, &evil));
+    assert_eq!(
+        rig.run_in("open.sh", &[], "", &env, &evil).out,
+        format!("{OPEN_LINE}\n")
+    );
+    assert!(!hit.exists(), "a tool from the hostile PATH ran");
+}
+
+fn url_for(v: &str) -> String {
+    format!("url=https://github.com/o/armature-monitor/releases/download/v{v}/{ASSET}")
+}
+
+#[test]
+fn malformed_locks_are_refused_with_one_line_and_no_request() {
+    need_darwin!();
+    let rig = Rig::good();
+    let sha = sha256(&rig.good);
+    let (v, s, u) = (
+        "version=1.2.3".to_string(),
+        format!("sha256={sha}"),
+        url_for("1.2.3"),
+    );
+    let examples: Vec<(&str, String)> = vec![
+        ("repeated version", format!("{v}\n{v}\n{s}\n{u}\n")),
+        ("repeated sha", format!("{v}\n{s}\n{s}\n{u}\n")),
+        ("repeated url", format!("{v}\n{s}\n{u}\n{u}\n")),
+        ("repeated sha, no url", format!("{v}\n{s}\n{s}\n")),
+        ("repeated url, no sha", format!("{v}\n{u}\n{u}\n")),
+        (
+            "empty field",
+            format!("version=1..2\n{s}\n{}\n", url_for("1..2")),
+        ),
+        (
+            "leading dot",
+            format!("version=.1.2\n{s}\n{}\n", url_for(".1.2")),
+        ),
+        (
+            "trailing dot",
+            format!("version=1.2.\n{s}\n{}\n", url_for("1.2.")),
+        ),
+        ("missing version", format!("{s}\n{u}\n")),
+        ("missing sha", format!("{v}\n{u}\n")),
+        ("missing url", format!("{v}\n{s}\n")),
+        ("CRLF", format!("{v}\r\n{s}\r\n{u}\r\n")),
+        (
+            "traversal",
+            format!("version=../x\n{s}\n{}\n", url_for("../x")),
+        ),
+        (
+            "four parts",
+            format!("version=1.2.3.4\n{s}\n{}\n", url_for("1.2.3.4")),
+        ),
+        (
+            "uppercase sha",
+            format!("{v}\nsha256={}\n{u}\n", sha.to_uppercase()),
+        ),
+        (
+            "url version differs",
+            format!("{v}\n{s}\n{}\n", url_for("1.2.4")),
+        ),
+        (
+            "other host",
+            format!("{v}\n{s}\n{}\n", u.replace("github.com", "evil.test")),
+        ),
+        ("space in url", format!("{v}\n{s}\n{} \n", u)),
+        ("stray line", format!("{v}\n{s}\n{u}\nextra=1\n")),
+        ("indented key", format!("{v}\n {s}\n{u}\n")),
+    ];
+    for (name, text) in examples {
+        rig.write_lock(&text);
+        let r = rig.fetch();
+        assert!(
+            r.refusal_line()
+                .starts_with("armature-monitor: release.lock"),
+            "{name}: {}",
+            r.err
+        );
+    }
+    assert_eq!(rig.fx.requests(), 0);
+    assert!(!rig.cache().exists(), "refused before the cache is touched");
+    rig.write_lock(&format!("# note\n\n{v}\n{s}\n{u}"));
+    assert_eq!(
+        rig.fetch().code,
+        0,
+        "no trailing newline and comments are fine"
+    );
+}
+
+/// The lock text a pin file may legitimately hold, as the spec says.
+fn lock_is_valid(text: &str, good_sha: &str) -> Option<String> {
+    let mut keys = (None, None, None);
+    for line in text.split('\n') {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let slot = |k: &str| line.strip_prefix(k).map(str::to_string);
+        match (slot("version="), slot("sha256="), slot("url=")) {
+            (Some(v), _, _) if keys.0.is_none() => keys.0 = Some(v),
+            (_, Some(s), _) if keys.1.is_none() => keys.1 = Some(s),
+            (_, _, Some(u)) if keys.2.is_none() => keys.2 = Some(u),
+            _ => return None,
+        }
+    }
+    let (v, s, u) = (keys.0?, keys.1?, keys.2?);
+    let parts: Vec<&str> = v.split('.').collect();
+    let semver = parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    (semver && s == good_sha && u == url_for(&v)["url=".len()..]).then_some(v)
+}
+
+fn line_pool() -> Vec<String> {
+    let sha = sha256(&good_binary());
+    let mut pool = vec![
+        "version=1.2.3".into(),
+        "version=10.20.30".into(),
+        "version=1.2".into(),
+        "version=a.b.c".into(),
+        "version=../x".into(),
+        "version=".into(),
+        format!("sha256={sha}"),
+        format!("sha256={}", sha.to_uppercase()),
+        format!("sha256={}", &sha[..63]),
+        format!("sha256={}", "0".repeat(64)),
+        url_for("1.2.3"),
+        url_for("10.20.30"),
+        url_for("1.2.4"),
+        "url=http://github.com/x".into(),
+        "# comment".into(),
+        String::new(),
+        "garbage".into(),
+        " version=1.2.3".into(),
+    ];
+    pool.push(format!("{}\r", pool[0]));
+    pool
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 24,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+    #[test]
+    fn an_arbitrary_lock_is_refused_cleanly_or_accepted_as_pinned(
+        seed_valid in any::<bool>(),
+        picks in prop::collection::vec(prop_oneof![4 => 14usize..16, 1 => 0usize..19], 0..5),
+        trailing_newline in any::<bool>(),
+    ) {
+        if supported() {
+            let pool = line_pool();
+            let rig = Rig::good();
+            let sha = sha256(&rig.good);
+            let mut lines: Vec<String> = Vec::new();
+            if seed_valid {
+                lines.extend(["version=1.2.3".to_string(), format!("sha256={sha}"), url_for("1.2.3")]);
+            }
+            lines.extend(picks.iter().map(|&i| pool[i].clone()));
+            let mut text = lines.join("\n");
+            if trailing_newline { text.push('\n'); }
+            rig.write_lock(&text);
+            let r = rig.fetch();
+            match lock_is_valid(&text, &sha) {
+                Some(v) => {
+                    prop_assert_eq!(r.code, 0, "{}: {}", text, r.err);
+                    prop_assert_eq!(&r.out, &format!("{}/{v}/armature-monitor\n", rig.cache().display()));
+                    prop_assert_eq!(&r.err, "");
+                    let installed = std::fs::read(r.out.trim_end()).unwrap();
+                    prop_assert_eq!(sha256(&installed), sha);
+                }
+                None => {
+                    prop_assert_eq!(r.code, 1, "{}", text);
+                    prop_assert_eq!(&r.out, "");
+                    prop_assert!(r.err.starts_with("armature-monitor: ") && r.err.matches('\n').count() == 1, "{:?}", r.err);
+                }
+            }
+        }
+    }
+}
