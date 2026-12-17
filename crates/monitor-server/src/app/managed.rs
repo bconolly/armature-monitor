@@ -201,6 +201,163 @@ pub fn open_tab<R: InstanceRegistry<Conn = UnixStream>>(
 }
 
 
+/// What `run` needs from the machine, so tests can supply their own.
+pub struct Runtime {
+    pub registry: UnixRegistry,
+    pub opener: Arc<dyn BrowserOpener + Send + Sync>,
+    pub clock: Arc<dyn Clock>,
+    /// How often the lifetime is checked.
+    pub tick: Duration,
+    /// How long a monitor that lost the start race waits on the winner.
+    pub join_wait: Duration,
+}
+
+impl Runtime {
+    pub fn new(
+        registry: UnixRegistry,
+        opener: Arc<dyn BrowserOpener + Send + Sync>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Runtime {
+            registry,
+            opener,
+            clock,
+            tick: Duration::from_secs(1),
+            join_wait: JOIN_WAIT,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// The lifetime ran out; the socket is gone and the key is released.
+    Stopped,
+    /// Another monitor already serves the project and has the session.
+    Joined,
+}
+
+/// Wins the key, or attaches to whoever has it. A refusal while the winner is
+/// still starting, or stopping, is retried until `wait` runs out.
+async fn acquire<R>(
+    reg: &R,
+    key: &InstanceKey,
+    session: &SessionId,
+    wait: Duration,
+) -> Result<Option<R::Claim>, String>
+where
+    R: InstanceRegistry<Conn = UnixStream>,
+{
+    let end = Instant::now() + wait;
+    loop {
+        match reg.claim(key) {
+            Ok(claim) => return Ok(Some(claim)),
+            Err(ClaimError::Busy) => {
+                let attach = Request::Attach {
+                    key: key.clone(),
+                    session: session.clone(),
+                };
+                // A blocking call of at most a second, before anything else is running.
+                match ask(reg, key, &attach) {
+                    Answer::Line(l) if l == "err" => {}
+                    Answer::NoMonitor => {}
+                    _ => return Ok(None),
+                }
+            }
+            Err(ClaimError::Unsafe(why)) => return Err(format!("run directory refused: {why}")),
+            Err(ClaimError::Io(kind)) => return Err(format!("run directory unusable: {kind}")),
+        }
+        if Instant::now() >= end {
+            return Err("another monitor holds this project and did not answer".into());
+        }
+        tokio::time::sleep(JOIN_STEP).await;
+    }
+}
+
+/// Transcript growth counts as activity; the clock, the gate, the plan and the
+/// task table do not, since they change without the session doing anything.
+fn is_transcript_growth(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Agent(_) | Event::Activity { .. } | Event::Tool { .. } | Event::Edit(_)
+    )
+}
+
+/// Tells the service about transcript growth. A lagging subscriber missed events, which
+/// means there were plenty.
+async fn feed_activity(state: StateHandle, svc: Arc<ControlService>) {
+    use tokio::sync::broadcast::error::RecvError;
+    let Some(mut sub) = state.subscribe().await else {
+        return;
+    };
+    loop {
+        match sub.rx.recv().await {
+            Ok(delta) if is_transcript_growth(&delta.event) => svc.activity(),
+            Ok(_) => {}
+            Err(RecvError::Lagged(_)) => svc.activity(),
+            Err(RecvError::Closed) => return,
+        }
+    }
+}
+
+/// Runs the managed monitor until its lifetime ends. Nothing is written to stdout.
+pub async fn run(rt: &Runtime, cli: &Cli, session: SessionId, diag: Diag) -> Result<Ended, String> {
+    let (project, key) = project_key(&absolute(&cli.project))
+        .ok_or_else(|| "the project directory is unusable".to_string())?;
+    let Some(claim) = acquire(&rt.registry, &key, &session, rt.join_wait).await? else {
+        return Ok(Ended::Joined);
+    };
+    let listener = rt
+        .registry
+        .bind(&claim)
+        .map_err(|e| format!("cannot open the control socket: {}", e.kind()))?;
+    let cli = Cli {
+        project,
+        port: cli.port,
+        open: true,
+        claude_home: cli.claude_home.clone(),
+        active_window_secs: cli.active_window_secs,
+    };
+    // No hook token: the child's cleared environment has none to give.
+    let running = crate::app::boot::serve(&cli, None, diag.clone(), Some(session.clone())).await?;
+    let svc = Arc::new(ControlService::new(
+        key.clone(),
+        session,
+        running.launch,
+        Box::new(OsEntropy),
+        rt.opener.clone(),
+        rt.clock.clone(),
+        running.addr.port(),
+    ));
+    let serving = tokio::spawn(listener.serve(svc.clone()));
+    let feeding = tokio::spawn(feed_activity(running.state, svc.clone()));
+    // The one tab at start: a fresh code straight to the opener, never printed.
+    if svc.handle(Request::Open { key }) != Reply::Ok {
+        if let Ok(mut d) = diag.lock() {
+            let _ = writeln!(d, "armature-monitor: could not open a browser");
+        }
+    }
+    let mut every = tokio::time::interval(rt.tick);
+    while !svc.tick() {
+        every.tick().await;
+    }
+    feeding.abort();
+    serving.abort();
+    // Awaiting the aborted task returns once the listener is dropped and its socket unlinked;
+    // the claim goes after it, so the key is released only when the socket is gone.
+    let _ = serving.await;
+    drop(claim);
+    Ok(Ended::Stopped)
+}
+
+fn absolute(p: &Path) -> PathBuf {
+    if p.is_absolute() {
+        p.to_owned()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(p)
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,6 +540,144 @@ mod tests {
         assert_eq!(r, None);
         assert!(t.elapsed() < Duration::from_secs(1));
         assert_eq!(within(Duration::from_secs(1), || 7), Some(7));
+    }
+
+    // --- the hook client ---
+
+    #[tokio::test]
+    async fn with_no_monitor_a_start_spawns_one_managed_process_for_the_session() {
+        let s = site();
+        let sp = Counting::default();
+        assert_eq!(s.start(&sp, "sess-1"), Started::Spawned);
+        let calls = sp.0.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        let cmd = crate::cli::parse_command(calls[0].clone(), "/c".into(), None).unwrap();
+        let Command::Managed { cli, session } = cmd else {
+            panic!("{cmd:?}")
+        };
+        assert_eq!(
+            (cli.project, session.as_str()),
+            (s.project.clone(), "sess-1")
+        );
+        assert!(cli.open);
+    }
+
+    #[tokio::test]
+    async fn a_second_session_attaches_and_starts_nothing() {
+        let s = site();
+        let (_claim, monitor) = s.serve(Reply::Ok);
+        let sp = Arc::new(Counting::default());
+        let (reg, sp2, project, home, key) = (
+            s.reg.clone(),
+            sp.clone(),
+            s.project.clone(),
+            s.home.clone(),
+            s.key.clone(),
+        );
+        let got = tokio::task::spawn_blocking(move || {
+            session_start(&reg, &*sp2, &key, &project, &home, &sid("second"))
+        })
+        .await
+        .unwrap();
+        assert_eq!(got, Started::Joined);
+        assert_eq!(sp.count(), 0, "no second process");
+        let seen = monitor.1.lock().unwrap().clone();
+        assert!(
+            matches!(&seen[..], [Request::Attach { session, .. }] if session.as_str() == "second")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_full_monitor_is_left_alone_and_a_stopping_one_is_replaced() {
+        for (reply, want, spawned) in [
+            (Reply::Full, Started::Joined, 0),
+            (Reply::Err, Started::Spawned, 1),
+        ] {
+            let s = site();
+            let (_claim, _m) = s.serve(reply);
+            let sp = Arc::new(Counting::default());
+            let (reg, sp2, p, h, k) = (
+                s.reg.clone(),
+                sp.clone(),
+                s.project.clone(),
+                s.home.clone(),
+                s.key.clone(),
+            );
+            let got = tokio::task::spawn_blocking(move || {
+                session_start(&reg, &*sp2, &k, &p, &h, &sid("x"))
+            })
+            .await
+            .unwrap();
+            assert_eq!((got, sp.count()), (want, spawned), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn a_stale_socket_file_is_no_monitor() {
+        let s = site();
+        // A socket file with nothing behind it, as a crashed monitor leaves.
+        let claim = s.reg.claim(&s.key).unwrap();
+        drop(claim);
+        let short = monitor_core::plugin::key::short_key(&s.key);
+        let sock = s
+            ._base
+            .path()
+            .join("armature-monitor")
+            .join(format!("{short}.sock"));
+        drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+        assert!(sock.exists());
+        let sp = Counting::default();
+        assert_eq!(s.start(&sp, "x"), Started::Spawned);
+        assert_eq!(sp.count(), 1);
+    }
+
+    #[test]
+    fn a_spawn_that_fails_is_reported_not_raised() {
+        struct Broken;
+        impl Spawner for Broken {
+            fn spawn_detached(&self, _: &[OsString]) -> io::Result<()> {
+                Err(io::Error::other("no exec"))
+            }
+        }
+        let s = site();
+        let got = session_start(&s.reg, &Broken, &s.key, &s.project, &s.home, &sid("x"));
+        assert_eq!(got, Started::Failed);
+    }
+
+    #[tokio::test]
+    async fn session_end_sends_one_detach() {
+        let s = site();
+        let (_claim, monitor) = s.serve(Reply::Ok);
+        let (reg, key) = (s.reg.clone(), s.key.clone());
+        tokio::task::spawn_blocking(move || session_end(&reg, &key, &sid("gone")))
+            .await
+            .unwrap();
+        let seen = monitor.1.lock().unwrap().clone();
+        assert!(
+            matches!(&seen[..], [Request::Detach { session, .. }] if session.as_str() == "gone")
+        );
+        // And with nobody there it simply returns.
+        session_end(&site().reg, &key_of(Path::new("/tmp")), &sid("x"));
+    }
+
+    #[tokio::test]
+    async fn the_open_command_prints_one_fixed_line_and_never_the_url() {
+        let none = site();
+        assert_eq!(open_tab(&none.reg, &none.key), "no monitor running");
+        for (reply, line) in [
+            (Reply::Ok, "opened a new tab"),
+            (Reply::Rate, "wait a second and try again"),
+            (Reply::Err, "the monitor did not open a tab"),
+        ] {
+            let s = site();
+            let (_claim, _m) = s.serve(reply);
+            let (reg, key) = (s.reg.clone(), s.key.clone());
+            let got = tokio::task::spawn_blocking(move || open_tab(&reg, &key))
+                .await
+                .unwrap();
+            assert_eq!(got, line);
+            assert!(!got.contains("http") && !got.contains("launch"));
+        }
     }
 
 }
