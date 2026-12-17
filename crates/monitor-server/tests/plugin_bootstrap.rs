@@ -48,8 +48,7 @@ fn a_tampered_download_is_refused_and_nothing_is_installed() {
 
 proptest! {
     #![proptest_config(ProptestConfig {
-        cases: 24,
-        failure_persistence: None,
+        cases: cases(),
         ..ProptestConfig::default()
     })]
     #[test]
@@ -168,6 +167,7 @@ fn the_test_override_accepts_only_a_loopback_base() {
 
 const MAX_BYTES: (&str, &str) = ("ARMATURE_MONITOR_TEST_MAX_BYTES", "100000");
 const MAX_TIME: (&str, &str) = ("ARMATURE_MONITOR_TEST_MAX_TIME", "2");
+const MAX_TIME_1S: (&str, &str) = ("ARMATURE_MONITOR_TEST_MAX_TIME", "1");
 
 fn silent(r: &Ran) {
     assert_eq!((r.code, r.out.as_str(), r.err.as_str()), (0, "", ""));
@@ -230,19 +230,23 @@ fn session_hooks_stay_silent_and_exit_zero_when_the_binary_is_missing() {
     // Nothing cached: session-end is silent and makes no request.
     silent(&rig.run("session-end.sh", &[], "{}", &[]));
     assert_eq!(rig.fx.requests(), 0);
-    // The download fails (a closed port): session-start still returns 0 and silent.
-    let dead = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port().to_string()
-    };
-    let base = format!("http://127.0.0.1:{dead}");
+    // The download fails: a listener that is held open for the whole test and never
+    // accepts, so no parallel fixture can take the port. The 1 s cap ends the wait.
+    let mute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", mute.local_addr().unwrap().port());
     let s = rig.run(
         "session-start.sh",
         &[],
         "{}",
-        &[("ARMATURE_MONITOR_TEST_RELEASE_BASE", &base)],
+        &[("ARMATURE_MONITOR_TEST_RELEASE_BASE", &base), MAX_TIME_1S],
     );
     silent(&s);
+    // The background job records its refusal last; wait so nothing outlives the TempDir.
+    wait_for("the background refusal", 10, || {
+        rig.last_refusal().as_deref() == Some("armature-monitor: download failed\n")
+            && rig.leftovers().is_empty()
+    });
+    drop(mute);
     // A missing release.lock is not an error for a hook either.
     std::fs::remove_file(rig.plugin.join("release.lock")).unwrap();
     silent(&rig.run("session-start.sh", &[], "{}", &[]));
@@ -485,13 +489,12 @@ fn line_pool() -> Vec<String> {
 
 proptest! {
     #![proptest_config(ProptestConfig {
-        cases: 24,
-        failure_persistence: None,
+        cases: cases(),
         ..ProptestConfig::default()
     })]
     #[test]
     fn an_arbitrary_lock_is_refused_cleanly_or_accepted_as_pinned(
-        seed_valid in any::<bool>(),
+        seed in prop_oneof![1 => Just(None), 2 => Just(Some("1.2.3")), 2 => Just(Some("10.20.30"))],
         picks in prop::collection::vec(prop_oneof![4 => 14usize..16, 1 => 0usize..19], 0..5),
         trailing_newline in any::<bool>(),
     ) {
@@ -500,8 +503,8 @@ proptest! {
             let rig = Rig::good();
             let sha = sha256(&rig.good);
             let mut lines: Vec<String> = Vec::new();
-            if seed_valid {
-                lines.extend(["version=1.2.3".to_string(), format!("sha256={sha}"), url_for("1.2.3")]);
+            if let Some(v) = seed {
+                lines.extend([format!("version={v}"), format!("sha256={sha}"), url_for(v)]);
             }
             lines.extend(picks.iter().map(|&i| pool[i].clone()));
             let mut text = lines.join("\n");

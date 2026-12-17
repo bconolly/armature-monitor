@@ -19,6 +19,9 @@ pub const ASSET: &str = "armature-monitor-aarch64-apple-darwin";
 pub const REFUSED_HASH: &str =
     "armature-monitor: download refused: SHA-256 does not match release.lock";
 
+/// True when the scripts can run here. Off macOS arm64 a test prints a reason and skips,
+/// which reads as a pass; set ARMATURE_MONITOR_REQUIRE_PLUGIN_TESTS=1 (the owner, or a
+/// macOS CI job) to turn that skip into a failure so the run cannot be silently empty.
 pub fn supported() -> bool {
     let uname = |f: &str| {
         let o = Command::new("/usr/bin/uname").arg(f).output().unwrap();
@@ -26,9 +29,23 @@ pub fn supported() -> bool {
     };
     let ok = uname("-s") == "Darwin" && uname("-m") == "arm64";
     if !ok {
-        eprintln!("SKIPPED: the plugin scripts only run on macOS on Apple Silicon");
+        let reason = "the plugin scripts only run on macOS on Apple Silicon";
+        let required = std::env::var("ARMATURE_MONITOR_REQUIRE_PLUGIN_TESTS").as_deref() == Ok("1");
+        assert!(
+            !required,
+            "ARMATURE_MONITOR_REQUIRE_PLUGIN_TESTS=1 but {reason}"
+        );
+        eprintln!("SKIPPED: {reason}");
     }
     ok
+}
+
+/// Property-test cases. Each case spawns processes, so PROPTEST_CASES is honoured but capped.
+pub fn cases() -> u32 {
+    let asked = std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok());
+    asked.unwrap_or(24).clamp(1, 64)
 }
 
 /// What the fixture server answers with.
