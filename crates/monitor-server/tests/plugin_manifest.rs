@@ -9,7 +9,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 const NAME: &str = "armature-monitor";
-const OPEN_SCRIPT: &str = "${CLAUDE_PLUGIN_ROOT}/scripts/open.sh";
+// The only form a live run has proven (docs/dev/plugin-mechanics.md row 8): an unquoted `!`
+// line with a `:*` rule. `:*` is safe because open.sh ignores all arguments, and the pre-run
+// line below is pinned to carry none.
+const OPEN_RULE: &str = "Bash(${CLAUDE_PLUGIN_ROOT}/scripts/open.sh:*)";
+const OPEN_PRERUN: &str = "!`${CLAUDE_PLUGIN_ROOT}/scripts/open.sh`";
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -60,6 +64,14 @@ fn check_marketplace(m: &Value, plugin_name: &str, base: &Path) -> Result<(), St
 }
 
 fn check_plugin(p: &Value, lock: &str) -> Result<(), String> {
+    // hooks/ and commands/ load from their default places; a key here would declare them twice.
+    let keys = p.as_object().ok_or("object")?;
+    if keys
+        .keys()
+        .any(|k| !["name", "version", "description", "author"].contains(&k.as_str()))
+    {
+        return Err("unexpected key".into());
+    }
     let name = p["name"].as_str().ok_or("name")?;
     if name != NAME || name.starts_with("claude-") || name.starts_with("anthropic-") {
         return Err("name".into());
@@ -123,7 +135,7 @@ fn check_open(text: &str) -> Result<(), String> {
         .lines()
         .filter_map(|l| l.strip_prefix("allowed-tools:"))
         .collect();
-    if allowed.len() != 1 || allowed[0].trim() != format!("Bash({OPEN_SCRIPT})") {
+    if allowed.len() != 1 || allowed[0].trim() != OPEN_RULE {
         return Err("allowed-tools".into());
     }
     if !front
@@ -133,7 +145,7 @@ fn check_open(text: &str) -> Result<(), String> {
         return Err("description".into());
     }
     let pre: Vec<&str> = body.lines().filter(|l| l.starts_with('!')).collect();
-    if pre != [format!("!`\"{OPEN_SCRIPT}\"`")] {
+    if pre != [OPEN_PRERUN] {
         return Err(format!("pre-run lines {pre:?}"));
     }
     for bad in ["$ARGUMENTS", "http", "launch", "code="] {
@@ -194,6 +206,8 @@ fn plugin_checks_can_fail() {
     assert!(bad(&|p| p["name"] = json!("anthropic-monitor")));
     assert!(bad(&|p| p["version"] = json!("9.9.9")));
     assert!(bad(&|p| p["description"] = json!("")));
+    assert!(bad(&|p| p["hooks"] = json!("./hooks/hooks.json")));
+    assert!(bad(&|p| p["commands"] = json!("./commands")));
 }
 
 #[test]
@@ -250,23 +264,25 @@ fn open_checks_can_fail() {
         assert!(good.contains(from), "fixture lacks {from}");
         check_open(&good.replace(from, to)).is_err()
     };
-    assert!(bad(&format!("Bash({OPEN_SCRIPT})"), "Bash"));
-    assert!(bad(&format!("Bash({OPEN_SCRIPT})"), "Bash(*)"));
+    assert!(bad(OPEN_RULE, "Bash"));
+    assert!(bad(OPEN_RULE, "Bash(*)"));
     assert!(bad(
-        &format!("Bash({OPEN_SCRIPT})"),
-        &format!("Bash({OPEN_SCRIPT}:*)")
+        OPEN_RULE,
+        "Bash(${CLAUDE_PLUGIN_ROOT}/scripts/open.sh)"
+    ));
+    assert!(bad(OPEN_RULE, &format!("{OPEN_RULE}, Read")));
+    assert!(bad(OPEN_RULE, "Bash(${CLAUDE_PLUGIN_ROOT}/scripts/*:*)"));
+    assert!(bad(
+        OPEN_PRERUN,
+        "!`${CLAUDE_PLUGIN_ROOT}/scripts/open.sh $ARGUMENTS`"
     ));
     assert!(bad(
-        &format!("Bash({OPEN_SCRIPT})"),
-        &format!("Bash({OPEN_SCRIPT}), Read")
+        OPEN_PRERUN,
+        "!`${CLAUDE_PLUGIN_ROOT}/scripts/open.sh now`"
     ));
     assert!(bad(
-        &format!("!`\"{OPEN_SCRIPT}\"`"),
-        &format!("!`\"{OPEN_SCRIPT}\" $ARGUMENTS`")
-    ));
-    assert!(bad(
-        &format!("!`\"{OPEN_SCRIPT}\"`"),
-        &format!("!`\"{OPEN_SCRIPT}\" now`")
+        OPEN_PRERUN,
+        "!`\"${CLAUDE_PLUGIN_ROOT}/scripts/open.sh\"`"
     ));
     assert!(check_open(&format!("{good}\nSee http://x")).is_err());
     assert!(check_open(&format!("{good}\nlaunch it")).is_err());
