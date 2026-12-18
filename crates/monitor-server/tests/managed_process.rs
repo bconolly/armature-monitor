@@ -175,7 +175,7 @@ fn hooks_start_one_monitor_reuse_it_and_stop_it_with_nothing_printed() {
         let (out, took) = site.hook("session-end", &Site::event(s));
         quiet(&out);
         // The hook's own budget is one second; the margin is for a loaded runner.
-        assert!(took < Duration::from_secs(2), "the hook waited {took:?}");
+        assert!(took < Duration::from_secs(1), "the hook waited {took:?}");
     }
     wait_until("the monitor to stop", 30, || !site.sock().exists());
     let gone = site.command(&["open"]).output().unwrap();
