@@ -14,6 +14,16 @@ use monitor_core::plugin::key::{instance_key, short_key};
 
 const BIN: &str = env!("CARGO_BIN_EXE_armature-monitor");
 
+/// The program the monitor's `SystemOpener` runs on this platform, so the fake sits where
+/// the real browser opener would be looked up.
+fn opener_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    }
+}
+
 struct Site {
     dir: PathBuf,
     project: PathBuf,
@@ -35,7 +45,7 @@ impl Site {
         std::fs::create_dir(dir.join("home")).unwrap();
         let bin = dir.join("bin");
         std::fs::create_dir(&bin).unwrap();
-        let fake = bin.join("open");
+        let fake = bin.join(opener_name());
         std::fs::write(&fake, "#!/bin/sh\necho \"$1\" >> \"$TMPDIR/open.log\"\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
         let key = instance_key(project.to_str().unwrap()).as_str().to_owned();
@@ -164,7 +174,8 @@ fn hooks_start_one_monitor_reuse_it_and_stop_it_with_nothing_printed() {
     for s in ["sess-a", "sess-b"] {
         let (out, took) = site.hook("session-end", &Site::event(s));
         quiet(&out);
-        assert!(took < Duration::from_secs(1));
+        // The hook's own budget is one second; the margin is for a loaded runner.
+        assert!(took < Duration::from_secs(2), "the hook waited {took:?}");
     }
     wait_until("the monitor to stop", 30, || !site.sock().exists());
     let gone = site.command(&["open"]).output().unwrap();

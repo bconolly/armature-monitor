@@ -59,19 +59,26 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
+    /// Reads descriptors 0 to 2 as lsof's `f0 n/dev/null ...` words. lsof is not on every
+    /// Linux runner; /proc says the same there.
+    const FDS_PROBE: &str = "if command -v lsof >/dev/null 2>&1; then \
+         FDS=$(lsof -a -p $$ -d 0,1,2 -Fn | paste -sd' ' -); \
+         else FDS=; for n in 0 1 2; do FDS=\"$FDS f$n n$(readlink /proc/$$/fd/$n)\"; done; fi";
+
     /// A script that records what it was given, standing in for the monitor.
     fn fake(dir: &std::path::Path) -> PathBuf {
         let path = dir.join("fake-monitor");
         let out = dir.join("seen");
         // The descriptors are read before the report's own redirection starts.
         let script = format!(
-            "#!/bin/sh\nFDS=$(lsof -a -p $$ -d 0,1,2 -Fn | paste -sd' ' -)\n{{\nenv\n\
+            "#!/bin/sh\n{FDS}\n{{\nenv\n\
              echo \"ARGS=$*\"\necho \"PID=$$\"\n\
              echo \"CWD=$(pwd)\"\n\
              echo \"PGID=$(ps -o pgid= -p $$ | tr -d ' ')\"\n\
              echo \"FDS=$FDS\"\n\
              }} > '{0}.tmp'\nmv '{0}.tmp' '{0}'\n",
-            out.display()
+            out.display(),
+            FDS = FDS_PROBE
         );
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
