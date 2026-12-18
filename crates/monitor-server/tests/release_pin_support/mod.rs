@@ -164,7 +164,8 @@ impl Rig {
     pub fn script() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/check-release-pin.sh")
     }
-    pub fn run(&self, args: &[&str], base: Option<&str>, extra: &[(&str, &str)]) -> Out {
+    /// Runs the script with a throwaway environment and no test override at all.
+    pub fn run_raw(&self, args: &[&str], extra: &[(&str, &str)]) -> Out {
         let mut cmd = Command::new("bash");
         cmd.arg(Self::script())
             .args(args)
@@ -174,11 +175,6 @@ impl Rig {
             .env("TMPDIR", self.tmp.path().join("tmp"))
             .current_dir(self.tmp.path().join("cwd"))
             .stdin(Stdio::null());
-        let default_base = format!("http://127.0.0.1:{}", self.fx.port);
-        cmd.env("ARMATURE_MONITOR_TEST_MODE", "1").env(
-            "ARMATURE_MONITOR_TEST_RELEASE_BASE",
-            base.unwrap_or(&default_base),
-        );
         for (k, v) in extra {
             cmd.env(k, v);
         }
@@ -188,6 +184,19 @@ impl Rig {
             out: String::from_utf8_lossy(&o.stdout).into_owned(),
             err: String::from_utf8_lossy(&o.stderr).into_owned(),
         }
+    }
+    /// As `run_raw`, with the loopback test override pointing at the fixture (or `base`).
+    pub fn run(&self, args: &[&str], base: Option<&str>, extra: &[(&str, &str)]) -> Out {
+        let default_base = format!("http://127.0.0.1:{}", self.fx.port);
+        let mut env = vec![
+            ("ARMATURE_MONITOR_TEST_MODE", "1"),
+            (
+                "ARMATURE_MONITOR_TEST_RELEASE_BASE",
+                base.unwrap_or(&default_base),
+            ),
+        ];
+        env.extend_from_slice(extra);
+        self.run_raw(args, &env)
     }
     pub fn check(&self) -> Out {
         let lock = self.lock();

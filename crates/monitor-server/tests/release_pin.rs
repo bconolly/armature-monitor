@@ -109,6 +109,7 @@ fn an_unreachable_server_is_refused() {
 }
 
 proptest! {
+    // Each case spawns bash and curl, so the count stays small and fixed.
     #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
     #[test]
     fn any_flipped_asset_byte_is_refused(pos in 0usize..30, xor in 1u8..=255) {
@@ -122,4 +123,73 @@ proptest! {
         prop_assert_eq!(o.out, "");
         prop_assert_eq!(o.err, "release-pin: asset SHA-256 does not match release.lock\n");
     }
+}
+
+#[test]
+fn the_matching_repo_passes() {
+    let rig = Rig::new();
+    let lock = rig.lock();
+    let o = rig.run(
+        &[
+            "--repo",
+            "o/armature-monitor",
+            "--lock",
+            lock.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(o.code, 0, "{}", o.err);
+    assert!(o.out.starts_with("release-pin: OK"), "{}", o.out);
+}
+
+#[test]
+fn production_curl_is_https_only_with_tls_and_caps() {
+    // No test override: the script must call curl in its production form. A fake curl
+    // records its arguments and fails, so nothing leaves the machine.
+    let rig = Rig::new();
+    let bin = rig.tmp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let argv = rig.tmp.path().join("argv.txt");
+    let fake = bin.join("curl");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FAKE_ARGV\"\nexit 22\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let lock = rig.lock();
+    let o = rig.run_raw(
+        &["--lock", lock.to_str().unwrap()],
+        &[("PATH", &path), ("FAKE_ARGV", argv.to_str().unwrap())],
+    );
+    refusal(&o, "cannot download the pinned asset");
+    let got = std::fs::read_to_string(&argv).unwrap();
+    let got: Vec<&str> = got.lines().collect();
+    let url = format!("https://github.com/o/armature-monitor/releases/download/v1.2.3/{ASSET}");
+    let want_run = [
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--tlsv1.2",
+        "--fail",
+    ];
+    assert!(
+        got.windows(want_run.len()).any(|w| w == want_run),
+        "{got:?}"
+    );
+    for flag in ["--max-filesize", "--max-time"] {
+        let i = got
+            .iter()
+            .position(|a| *a == flag)
+            .unwrap_or_else(|| panic!("{flag} missing: {got:?}"));
+        assert!(got[i + 1].bytes().all(|b| b.is_ascii_digit()), "{got:?}");
+    }
+    let dd = got
+        .iter()
+        .position(|a| *a == "--")
+        .expect("no -- before the url");
+    assert_eq!(&got[dd + 1..], [url.as_str()]);
 }

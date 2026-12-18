@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cross-checks plugin/release.lock against the published GitHub release.
 #
-#   check-release-pin.sh [--require-real] [--lock <path>]
+#   check-release-pin.sh [--require-real] [--lock <path>] [--repo <owner/armature-monitor>]
 #
 # Parses the lock as strictly as plugin/scripts/bootstrap.sh does, then downloads the pinned asset
 # and its .sha256 file (read-only GETs, no secret) and requires all three to agree:
@@ -9,6 +9,8 @@
 #   hash inside the .sha256 file    == sha256 in the lock
 #   the .sha256 file names the asset (one line: "<hash>  armature-monitor-aarch64-apple-darwin")
 #
+# --repo pins the url to that exact repository (CI passes github.repository), so a fork cannot
+# point the pin at its own consistent release. Without it any single-segment owner is accepted.
 # A lock with a real pin is never skipped: it is always downloaded and compared.
 # The placeholder (version 0.0.0 and an all-zero hash, nothing published yet) passes with a notice,
 # because bootstrap.sh refuses it before running anything. --require-real makes it fail instead;
@@ -32,15 +34,23 @@ fail() {
 
 require_real=0
 lockfile=""
+repo=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--require-real) require_real=1 ;;
 	--lock)
-		[ $# -ge 2 ] || { echo 'usage: check-release-pin.sh [--require-real] [--lock <path>]' >&2; exit 2; }
+		[ $# -ge 2 ] || { echo 'usage: check-release-pin.sh [--require-real] [--lock <path>] [--repo <owner/armature-monitor>]' >&2; exit 2; }
 		lockfile=$2
 		shift
 		;;
-	*) echo 'usage: check-release-pin.sh [--require-real] [--lock <path>]' >&2; exit 2 ;;
+	--repo)
+		[ $# -ge 2 ] || { echo 'usage: check-release-pin.sh [--require-real] [--lock <path>] [--repo <owner/armature-monitor>]' >&2; exit 2; }
+		[ -z "$repo" ] || { echo '--repo given twice' >&2; exit 2; }
+		repo=$2
+		[ -n "$repo" ] || { echo '--repo is empty' >&2; exit 2; }
+		shift
+		;;
+	*) echo 'usage: check-release-pin.sh [--require-real] [--lock <path>] [--repo <owner/armature-monitor>]' >&2; exit 2 ;;
 	esac
 	shift
 done
@@ -84,9 +94,22 @@ case "$want" in *[!0-9a-f]*) fail "release.lock has a bad sha256" ;; esac
 asset=armature-monitor-aarch64-apple-darwin
 case "$url" in
 *[!A-Za-z0-9._/:-]*) fail "release.lock has a bad url" ;;
-https://github.com/*/armature-monitor/releases/download/v"$version"/"$asset") ;;
+https://github.com/*) ;;
 *) fail "release.lock url is not the pinned GitHub release" ;;
 esac
+# Exact shape, one owner segment: a glob "*" would also match "/" and extra path segments.
+valid_owner() {
+	case "$1" in '' | . | .. | *[!A-Za-z0-9._-]*) return 1 ;; *) return 0 ;; esac
+}
+rest=${url#https://github.com/}
+url_owner=${rest%%/*}
+valid_owner "$url_owner" || fail "release.lock url is not the pinned GitHub release"
+[ "$rest" = "$url_owner/armature-monitor/releases/download/v$version/$asset" ] || fail "release.lock url is not the pinned GitHub release"
+if [ -n "$repo" ]; then
+	repo_owner=${repo%/armature-monitor}
+	{ [ "$repo_owner/armature-monitor" = "$repo" ] && valid_owner "$repo_owner"; } || fail "--repo must be <owner>/armature-monitor"
+	[ "$url_owner" = "$repo_owner" ] || fail "release.lock url is not the pinned GitHub release"
+fi
 
 zeros=0000000000000000000000000000000000000000000000000000000000000000
 if [ "$version" = 0.0.0 ] || [ "$want" = "$zeros" ]; then

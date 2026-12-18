@@ -132,5 +132,104 @@ fn the_default_lock_is_the_repository_pin_whatever_the_cwd() {
     let rig = Rig::new();
     std::fs::write(rig.tmp.path().join("cwd/release.lock"), "garbage\n").unwrap();
     let o = rig.run(&[], None, &[]);
-    assert!(!o.err.contains("unexpected line"), "{}", o.err);
+    assert_eq!(o.code, 0, "{}", o.err);
+    assert_eq!(o.err, "");
+    assert!(o.out.starts_with("release-pin: "), "{}", o.out);
+}
+
+fn lock_with_url(rig: &Rig, url: &str) {
+    rig.write_lock(&format!(
+        "version=1.2.3\nsha256={}\nurl={url}\n",
+        sha256(&rig.good)
+    ));
+}
+
+const NOT_PINNED: &str = "release.lock url is not the pinned GitHub release";
+
+#[test]
+fn a_url_for_another_owner_is_refused_when_the_repo_is_given() {
+    let rig = Rig::new();
+    let lock = rig.lock();
+    lock_with_url(
+        &rig,
+        &format!("https://github.com/fork/armature-monitor/releases/download/v1.2.3/{ASSET}"),
+    );
+    let o = rig.run(
+        &[
+            "--repo",
+            "o/armature-monitor",
+            "--lock",
+            lock.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    );
+    refusal(&o, NOT_PINNED);
+    assert_eq!(rig.fx.hits(), Vec::<String>::new());
+}
+
+#[test]
+fn a_url_with_extra_path_segments_is_refused_with_or_without_the_repo() {
+    let rig = Rig::new();
+    let lock = rig.lock();
+    for url in [
+        format!("https://github.com/a/b/armature-monitor/releases/download/v1.2.3/{ASSET}"),
+        format!("https://github.com/o/armature-monitor/releases/download/v1.2.3/x/{ASSET}"),
+        format!("https://github.com/../armature-monitor/releases/download/v1.2.3/{ASSET}"),
+        format!("https://github.com//armature-monitor/releases/download/v1.2.3/{ASSET}"),
+    ] {
+        lock_with_url(&rig, &url);
+        refusal(
+            &rig.run(&["--lock", lock.to_str().unwrap()], None, &[]),
+            NOT_PINNED,
+        );
+        let o = rig.run(
+            &[
+                "--repo",
+                "o/armature-monitor",
+                "--lock",
+                lock.to_str().unwrap(),
+            ],
+            None,
+            &[],
+        );
+        refusal(&o, NOT_PINNED);
+    }
+    assert_eq!(rig.fx.hits(), Vec::<String>::new());
+}
+
+#[test]
+fn a_malformed_repo_is_refused() {
+    let rig = Rig::new();
+    let lock = rig.lock();
+    for repo in [
+        "o/other",
+        "o",
+        "a/b/armature-monitor",
+        "/armature-monitor",
+        "o/armature-monitor/",
+        "o x/armature-monitor",
+        "../armature-monitor",
+    ] {
+        let o = rig.run(
+            &["--repo", repo, "--lock", lock.to_str().unwrap()],
+            None,
+            &[],
+        );
+        refusal(&o, "--repo must be <owner>/armature-monitor");
+    }
+    for args in [
+        &[
+            "--repo",
+            "o/armature-monitor",
+            "--repo",
+            "o/armature-monitor",
+        ][..],
+        &["--repo", ""][..],
+        &["--repo"][..],
+    ] {
+        let o = rig.run(args, None, &[]);
+        assert_eq!((o.code, o.out.as_str()), (2, ""), "{args:?}");
+    }
+    assert_eq!(rig.fx.hits(), Vec::<String>::new());
 }
