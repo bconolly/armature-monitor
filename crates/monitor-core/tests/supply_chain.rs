@@ -2,13 +2,15 @@
 //! quietly loosen them. Text checks on purpose: no YAML or TOML dependency.
 
 const CI: &str = include_str!("../../../.github/workflows/ci.yml");
+const RELEASE: &str = include_str!("../../../.github/workflows/release.yml");
 const RECORD: &str = include_str!("../../../docs/plan/dependencies.md");
 const LOCK: &str = include_str!("../../../Cargo.lock");
 const CLIENT: &str = include_str!("../../monitor-client/Cargo.toml");
 
-/// `(owner/action, ref, trailing comment)` for every `uses:` line.
+/// `(owner/action, ref, trailing comment)` for every `uses:` line in either workflow.
 fn uses() -> Vec<(&'static str, &'static str, &'static str)> {
     CI.lines()
+        .chain(RELEASE.lines())
         .filter_map(|line| line.split_once("uses:"))
         .map(|(_, rest)| {
             let (target, comment) = rest.split_once('#').unwrap_or((rest, ""));
@@ -35,6 +37,20 @@ fn every_action_is_pinned_to_a_full_sha_and_recorded() {
             "dependencies.md does not record the full SHA of {action}"
         );
     }
+}
+
+#[test]
+fn both_workflows_are_scanned_for_actions() {
+    let found = |text: &str| text.lines().filter(|l| l.contains("uses:")).count();
+    assert!(found(CI) > 0 && found(RELEASE) > 0);
+    assert_eq!(uses().len(), found(CI) + found(RELEASE));
+}
+
+// The loopback-http override of scripts/check-release-pin.sh is for fixture tests only.
+#[test]
+fn the_ci_pin_check_never_sets_the_test_override() {
+    assert!(!CI.contains("ARMATURE_MONITOR_TEST"));
+    assert!(!RELEASE.contains("ARMATURE_MONITOR_TEST"));
 }
 
 #[test]

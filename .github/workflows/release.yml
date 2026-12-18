@@ -1,0 +1,118 @@
+# Release: builds the aarch64-apple-darwin binary the plugin downloads and
+# publishes it with its SHA-256 file.
+#
+# - Runs only on a push of a `v*` tag. No pull_request, no workflow_dispatch, so
+#   nothing a fork or a branch can start reaches the publish step.
+# - Two jobs on purpose. `build` runs the repo's code (build scripts, tests) with
+#   read-only access. `publish` runs none of the repo's code and is the only job
+#   that holds `contents: write`, so a compromised build step cannot write to
+#   the repository or its releases.
+# - The workflow never commits or pushes. The pin in plugin/release.lock is
+#   committed afterwards as an ordinary reviewed change, and ci.yml checks it
+#   against this release.
+name: Release
+on:
+  push:
+    tags:
+      - "v*"
+permissions: {}
+# One group per tag, and never cancelled, so a release is not stopped half way.
+# Two different tags may run side by side.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  ASSET: armature-monitor-aarch64-apple-darwin
+jobs:
+  build:
+    # An explicit Apple Silicon image, not macos-latest, which migrates between
+    # OS versions and is not guaranteed to stay arm64.
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # full history, so the main-branch check below can walk it
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch (no release tags; SHA verified)
+        with:
+          toolchain: "1.97.0"
+          targets: aarch64-apple-darwin
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest@0.9.152
+      # The tag comes from the event, so it is checked against a strict shape
+      # before use. plugin/release.lock is not compared here: it holds the
+      # previous pin until the pin commit that follows this release.
+      # A tag on a commit that is not on main (a fork-style or unreviewed
+      # branch) is refused. The repo is public, so the fetch needs no credentials.
+      - name: Check the tagged commit is on main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main || { echo "tagged commit is not on main"; exit 1; }
+      - name: Check the tag against the package version
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "tag is not vMAJOR.MINOR.PATCH"; exit 1; }
+          version=$(awk -F'"' '/^version = /{print $2; exit}' crates/monitor-server/Cargo.toml)
+          [ -n "$version" ] || { echo "no monitor-server version found"; exit 1; }
+          [ "$TAG" = "v$version" ] || { echo "tag does not match monitor-server version $version"; exit 1; }
+      - run: bash scripts/dist-hash.sh check
+      - run: cargo nextest run --locked --workspace
+      # Paths of the runner are stripped from the binary, so the same sources
+      # built elsewhere do not embed this machine's directories. rustc applies
+      # the last matching mapping, so the catch-all comes first and the more
+      # specific workspace and cargo mappings after it.
+      - name: Build
+        env:
+          RUSTFLAGS: --remap-path-prefix=/Users/runner=/home --remap-path-prefix=${{ runner.temp }}/cargo=/cargo --remap-path-prefix=${{ github.workspace }}=/src
+          CARGO_HOME: ${{ runner.temp }}/cargo
+        run: cargo build --locked --release -p monitor-server --target aarch64-apple-darwin
+      - name: Stage the two release files
+        run: |
+          set -euo pipefail
+          mkdir release
+          cp target/aarch64-apple-darwin/release/armature-monitor "release/$ASSET"
+          (cd release && shasum -a 256 "$ASSET" > "$ASSET.sha256")
+          cat "release/$ASSET.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: |
+            release/armature-monitor-aarch64-apple-darwin
+            release/armature-monitor-aarch64-apple-darwin.sha256
+          if-no-files-found: error
+          retention-days: 3
+  publish:
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-files
+          path: release
+      - name: Check the hash again and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "tag is not vMAJOR.MINOR.PATCH"; exit 1; }
+          cd release
+          [ "$(ls -A | sort | tr '\n' ' ')" = "$ASSET $ASSET.sha256 " ] || { echo "unexpected files in the artifact"; ls -A; exit 1; }
+          # The recorded line must name the bare file, as the plugin expects.
+          sha256sum -c "$ASSET.sha256"
+          # The tag must still point at the commit this run built.
+          tagged=$(gh api "repos/$REPO/commits/$TAG" --jq .sha)
+          [ "$tagged" = "$GITHUB_SHA" ] || { echo "tag no longer points at the built commit"; exit 1; }
+          gh release create "$TAG" --repo "$REPO" --verify-tag --title "$TAG" --generate-notes "$ASSET" "$ASSET.sha256"

@@ -16,6 +16,7 @@ pub mod lane;
 pub mod palette;
 pub mod persona;
 pub mod plan;
+pub mod plugin;
 mod progress;
 pub mod redact;
 pub mod scene;

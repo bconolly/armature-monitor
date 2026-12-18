@@ -61,6 +61,16 @@ Mockups: `docs/plan/mockups/` (screenshots in `docs/plan/mockups/screenshots/`).
 - AC-49: Each gate edge case named by the deferred rows T56-code-2, T56-sec-2, T56-sec-5, T56-sec-6, T60-sec-1, T60-sec-3 and T62-sec-3 is closed: the regression test for each passes, fails for the reported case before the fix, and the full suite passes.
 - AC-50: Each gap named by the deferred rows FIX-6-code-9, FIX-6-sec-3 and FIX-6-sec-4 is closed: the regression test for each passes, fails for the reported gap before the fix, and the full suite passes.
 - AC-51: Each hidden-line gap named by the deferred rows FIX-7-code-8, FIX-7-code-9, FIX-7-code-10, FIX-7-sec-7, FIX-7-sec-8 and FIX-7-sec-9 is closed: the regression test for each passes, fails for the reported case before the fix, and the full suite passes. FIX-7-sec-3 (details and hidden containers) stays open until the owner names the renderer.
+- AC-52: The repo is a Claude Code marketplace: in a session, `/plugin marketplace add <owner>/armature-monitor` then `/plugin install armature-monitor@armature-monitor` installs the plugin (checked by a manifest test, and on a clean Mac).
+- AC-53: On session start in a project, the plugin starts one monitor for that project, following the session id the hook passed, and the monitor asks the OS to open its launch URL exactly once. The hook writes nothing to stdout (checked by test with a fake `open`).
+- AC-54: A session start in a project whose monitor is already running starts no second process and opens no tab (checked by test).
+- AC-55: When the last attached session ends, the monitor exits within 10 s plus 5 s and leaves no socket or lock behind; an end followed by a start within 10 s (for example `/clear`) keeps it running; a monitor with no transcript growth and no open page for 30 minutes exits (checked by test).
+- AC-56: `/armature-monitor:open` makes the running monitor open a new tab with a new single-use launch code that expires 120 s after issue, and the previous unredeemed code stops working; with no monitor running it says so in one line and starts nothing (checked by test).
+- AC-57: The launch code never appears in any hook or command stdout or stderr, in the monitor log, or in any file the plugin writes (checked by a test that takes the code a fake `open` received and searches every captured output for it).
+- AC-58: The first start downloads the binary named in `plugin/release.lock`, checks its SHA-256 against the hash in that file, and on a mismatch installs nothing, starts nothing and prints one refusal line; a cached binary is hashed again before every start (checked by test with a local fixture server).
+- AC-59: Pushing a `v*` tag builds the `aarch64-apple-darwin` binary in CI with the locked toolchain and publishes it with its `.sha256` file to the GitHub release; no secret is stored in the repo, only the publish job can write, and CI checks the published release against `plugin/release.lock` when the pin changes (checked by reading the workflows and one real run).
+- AC-60: The control socket lives in a run directory owned by the owner with mode 0700, refuses peers with another uid, accepts only `attach`, `detach`, `open` and `ping`, and no reply carries the launch code or the browser token (checked by test).
+- AC-61: On a clean Apple Silicon Mac with no Rust installed, the owner installs the plugin in a session, starts a new session, and the monitor page opens by itself; after the session ends, no `armature-monitor` process is left (checked by the owner, screenshot and `ps` output in `docs/proof/`).
 
 ## Architecture
 
@@ -70,6 +80,8 @@ Three crates. `monitor-core` is the domain crate with no IO: every rule, parser,
 
 No sign-in: one local owner, a per-run browser token delivered by a single-use launch code, loopback bind, exact Host and Origin checks, and a separate ingest-only hook token. Writes are limited to five plan documents (plus the approval marker through the approve action), hash-checked, canonicalised, atomic, audited without content. Redaction runs in the domain crate on raw text before serialisation. 16 STRIDE rows in `docs/plan/security.md`: 2 accepted by the owner (a same-user process can drive the approve endpoint; plan documents are shown as exact bytes), 14 open, each with a planned mitigation and a named test, to be closed by the security reviewer per task. OWASP Top 10 and NIST SSDF notes, and the SBOM approach, are in `security.md`.
 
+Plugin slice S7 (owner decisions D-9 to D-16 and Q9 to Q13, 17/12/2026; see `architecture.md` and the 16 S7 rows in `security.md`): the plugin runs shell hooks as the owner at every session start, so the repo is the trust root and the owner turns on branch and tag protection before the first release. The binary download is pinned by version and SHA-256 in `plugin/release.lock` and refused on a mismatch. The launch code never reaches hook output, logs or the chat. The control socket is private to the owner; a process running as the owner is not defended against (accepted, same reasoning as D-1).
+
 ## Cost
 
 | Item | Figure | Source |
@@ -78,9 +90,13 @@ No sign-in: one local owner, a per-run browser token delivered by a single-use l
 | GitHub Actions minutes | unknown | not checked; depends on repository visibility and account plan |
 | Crates and tools | unknown | licences and maintenance checked per dependency at task time |
 
+S7 adds macOS runner minutes for release builds (unknown, not checked) and Apple signing only if T84 shows Gatekeeper blocks the binary (not planned, cost unknown, the owner decides then).
+
 ## CI and deployment
 
 GitHub Actions on every push and pull request (T4): `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace`, `cargo audit`, an SBOM with `cargo cyclonedx`, and a `wasm32-unknown-unknown` build. Browser tests join CI once the T15 spike proves a headless harness. T67 adds a concurrency group, `cargo audit --deny warnings` and verified full-length action SHAs; T68 adds a client wasm integrity check, its method chosen after the T66 spike. Deployment: none, localhost tool run on the owner's machine.
+
+S7 (plugin): a release workflow on `v*` tags builds the `aarch64-apple-darwin` binary and publishes it with its `.sha256` (T81, owner approval required under `.github/`), and a CI check compares the published release with `plugin/release.lock` when the pin changes (T82, owner approval required). The owner pushes the tag (T83) after branch and tag protection are on.
 
 ## Slices and tasks
 
@@ -170,6 +186,21 @@ SH Hardening holds the deferred review findings the owner planned (T47 to T69). 
 | FIX-7 | BUG-7 Gate edge cases | AC-49 | Close the gate parsing and read edge cases named by the deferred rows | crates/monitor-core/src/gate/tick.rs, crates/monitor-server/src/app/gate.rs, crates/monitor-server/src/http/docs.rs, crates/monitor-core/src/editor.rs | 300 | an approval line in a comment, list item or after an indented underline never counts as live; generated documents never turn a doubtful approval into approved | planned |
 | FIX-8 | BUG-8 Redaction leftovers | AC-50 | Close the redaction gaps named by the deferred rows | crates/monitor-core/src/redact/scan.rs, crates/monitor-core/src/redact/tokens.rs, crates/monitor-core/src/redact/mod.rs | 150 | typed Authorization with ? or ! before the colon is redacted; a raw line feed after a backslash in an escaped JSON value no longer ends it early; the CRLF test pins its line break | planned |
 | FIX-9 | BUG-9 Gate HTML tail | AC-51 | Close the hidden-line gaps in the approval parser named by the deferred rows | crates/monitor-core/src/gate/tick.rs | 350 | a hidden approval line never ticks for a pre opened mid-line, an escaped script closer, a self-closing script or style, double-escaped script data or iframe, noscript, noembed, noframes and title; inline mentions of pre do not refuse approvals; the timing test measures growth | planned |
+| T70 | S7 Claude Code plugin | AC-52, AC-53, AC-55, AC-56, AC-57 | Spike: Claude Code plugin and hook mechanics | docs/dev/plugin-mechanics.md | 120 | n/a: spike; records mechanics, field names and a yes or no per question, never session content | planned |
+| T71 | S7 Claude Code plugin | AC-55, AC-56, AC-60 | Control protocol and hook input parsers | crates/monitor-core/src/plugin/{mod,control,hook_input}.rs | 320 | `parse(format(r)) == r` for every request; `parse` never panics on arbitrary bytes and refuses input over 256 bytes; a session id is accepted if and only if it matches `[A-Za-z0-9-]{1,64}`; the hook input parser never panics, refuses input over 64 KiB, never returns `transcript_path`, and returns a project only when it is an absolute path with no NUL | planned |
+| T72 | S7 Claude Code plugin | AC-54, AC-55 | Instance lifecycle and instance key | crates/monitor-core/src/plugin/{instance,key}.rs | 300 | transitions stay legal; `Stopped` is terminal; never `Stopped` while a session is attached unless the idle limit passed (D-14); `Attach` in `Draining` returns to `Attached`; `Detach` of an unknown id changes nothing; `Attach` is idempotent; the attached set never exceeds 64; the key is total, deterministic and 24 lowercase hex, and the full 40-hex key is what `attach` checks | planned |
+| T73 | S7 Claude Code plugin | AC-56, AC-57 | Launch code reissue with one live code | crates/monitor-server/src/app/launch.rs | 250 | at most one live code at any time; a superseded code never redeems; any code redeems at most once; an expired code never redeems (fake clock); the browser token is unchanged by a reissue; existing launch tests pass unchanged (classic CLI: one code, no expiry) | planned |
+| T74 | S7 Claude Code plugin | AC-55, AC-56, AC-60 | Instance registry port, run directory and control socket adapter, control service | crates/monitor-server/src/{ports.rs,adapters/instance.rs,app/control.rs} | 380 | for generated requests against a recording opener, no reply ever contains the launch code or the browser token; only the four verbs reach the service; `open` is rate limited to one per second. Adapter: n/a, example tests (symlinked, foreign-owned or group-writable run directory refused; foreign peer uid refused; socket path over 103 bytes refused; stale socket replaced only while holding the lock) | planned |
+| T75 | S7 Claude Code plugin | AC-53, AC-54, AC-55 | Managed mode: subcommands, detached start, quiet output, lifecycle shutdown | crates/monitor-server/src/{cli.rs,main.rs,app/managed.rs,app/boot.rs} | 380 | CLI parse never panics and every subcommand round trips; managed mode writes nothing to stdout (test); the detached child has a cleared environment (HOME, PATH, TMPDIR, TZ only), its own process group and null stdin and stdout; on `Stopped` the socket file is removed and the lock released | planned |
+| T76 | S7 Claude Code plugin | AC-53 | Follow the session the hook named (D-15) | crates/monitor-server/src/adapters/session.rs | 180 | for any directory listing, pinned discovery follows only `<id>.jsonl` and never an older file, and waits while it is absent; unpinned discovery is unchanged (existing tests pass) | planned |
+| T77 | S7 Claude Code plugin | AC-58 | Bootstrap scripts and the release pin | plugin/scripts/{bootstrap,session-start,session-end,open}.sh, plugin/release.lock | 220 | n/a: shell; the release.lock line format and the refusal paths are tested in T78 | planned |
+| T78 | S7 Claude Code plugin | AC-57, AC-58 | Bootstrap tests against a local fixture server | crates/monitor-server/tests/plugin_bootstrap.rs | 380 | any single flipped byte in the served binary is refused (proptest over byte position); on every failure path nothing is left at the install path and stdout is empty | planned |
+| T79 | S7 Claude Code plugin | AC-52 | Marketplace, plugin manifest, hooks and open command | .claude-plugin/marketplace.json, plugin/.claude-plugin/plugin.json, plugin/hooks/hooks.json, plugin/commands/open.md, crates/monitor-server/tests/plugin_manifest.rs | 200 | n/a: configuration; the test checks JSON shape, that each hook command names an executable script in `plugin/scripts`, and that the plugin.json version equals the release.lock version | planned |
+| T80 | S7 Claude Code plugin | AC-53, AC-54, AC-55, AC-56, AC-57, AC-60 | End-to-end plugin flow with fakes | crates/monitor-server/tests/plugin_e2e.rs, docs/proof/s7-plugin-e2e.txt | 380 | n/a: integration test; asserts on the code a fake `open` received | planned |
+| T81 | S7 Claude Code plugin | AC-59 | OWNER APPROVAL REQUIRED: release workflow | .github/workflows/release.yml | 140 | n/a: configuration | planned |
+| T82 | S7 Claude Code plugin | AC-58, AC-59 | OWNER APPROVAL REQUIRED: CI pin cross-check and dependency records | .github/workflows/ci.yml, scripts/check-release-pin.sh, docs/plan/dependencies.md | 150 | n/a: configuration and records | planned |
+| T83 | S7 Claude Code plugin | AC-58, AC-59 | First release and pin (owner pushes the tag) | plugin/release.lock, plugin/.claude-plugin/plugin.json | 10 | n/a: two values copied from the published release | planned |
+| T84 | S7 Claude Code plugin | AC-52, AC-53, AC-54, AC-55, AC-56, AC-57, AC-58, AC-61 | VERIFY: install on a clean Mac, README | README.md, docs/proof/s7-clean-mac.png, docs/proof/s7-verify.txt | 150 | n/a: documentation and evidence | planned |
 
 ### Deferred finding ids per task
 
@@ -205,14 +236,14 @@ Choices made where a finding offered options (the owner may overturn any before 
 
 ## Deferred acceptance criteria
 
-None. Every AC from AC-1 to AC-51 is owned by a task above.
+None. Every AC from AC-1 to AC-61 is owned by a task above.
 
 ## Planning gate checklist
 
 - [x] Intent framed through the interview: `docs/plan/intent.md`, owner confirmed 02/12/2026
 - [x] UX mocked up: `docs/plan/mockups/` and screenshots, owner approved
-- [x] Goals and acceptance criteria written from the mockups: AC-1 to AC-51 above, all owned (check-owners.sh)
-- [x] Architecture uses DDD and vertical slices: bounded contexts and slices S1 to S6 in `architecture.md`; SH Hardening (deferred findings, no new boundary) is in this plan only
+- [x] Goals and acceptance criteria written from the mockups: AC-1 to AC-61 above, all owned (check-owners.sh)
+- [x] Architecture uses DDD and vertical slices: bounded contexts and slices S1 to S7 in `architecture.md`; SH Hardening (deferred findings, no new boundary) is in this plan only
 - [x] SOLID principles applied: logic in the domain crate, ports and adapters, fakes per port
 - [x] ACID transactions wherever there is a data store: no database; each plan-document write and the approval transaction are atomic (temp file, sync, rename) under a mutex with compare-and-write and crash ordering (T23, T25, T46)
 - [x] APIs separate the tiers, with logic in the right tier: tier diagram and route table in `architecture.md`
@@ -220,7 +251,7 @@ None. Every AC from AC-1 to AC-51 is owned by a task above.
 - [x] Authentication answered, including social logins and MFA: `security.md` (token only, no social login or MFA, owner confirmed)
 - [x] Authorisation and roles answered: `security.md` (owner role plus ingest-only hook token, owner confirmed)
 - [x] NIST and OWASP guidance applied: section in `security.md`
-- [x] STRIDE table filled in for each trust boundary: 17 rows in `security.md` (2 accepted by you, 15 open pending tests)
+- [x] STRIDE table filled in for each trust boundary: 33 rows in `security.md` (3 accepted by the owner, the rest open pending their tests)
 - [ ] SBOM kept, and trusted libraries only: `.github/workflows/ci.yml` generates and uploads an SBOM; no `sbom.cdx.json` is committed (T44)
 - [ ] CI security checks in place before PR acceptance: `.github/workflows/ci.yml` runs clippy, `cargo audit` and the SBOM; not confirmed as passing or as required before PR acceptance
 - [x] Costs considered: Cost section (hosting none; Actions minutes and crate details unknown)

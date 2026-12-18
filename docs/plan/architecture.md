@@ -161,6 +161,9 @@ Breakpoints, keyboard and screen reader, contrast script, axe check, no-plan sta
 ### S6 Polish and integration
 Hook ingest and snippet, README, SBOM and audit, VERIFY against a real session.
 
+### S7 Claude Code plugin
+Package the built monitor as a Claude Code plugin installed from this repo's marketplace: a SessionStart hook downloads a pinned, hash-checked Apple Silicon binary on first use and starts (or reuses) one monitor per project, which opens its own browser tab; a SessionEnd hook stops it; `/armature-monitor:open` makes the running monitor open a fresh tab. A tag push builds and publishes the binary. Design in "Plugin addendum (S7)" below. Added 17/12/2026; nothing above is renumbered.
+
 ## Slices and tasks
 
 | Task id | Slice | AC ids | Name | Files | Size estimate (lines) | Properties | Status |
@@ -211,10 +214,173 @@ Hook ingest and snippet, README, SBOM and audit, VERIFY against a real session.
 | T42 | S5 Responsive, a11y, degraded | AC-26, AC-27, AC-30, AC-31, AC-32, AC-33, AC-34, AC-35, AC-36, AC-37, AC-39, AC-40, AC-41, AC-42 | VERIFY: widths, keyboard walk, axe in every state, dropped socket | crates/monitor-server/tests/browser_s5.rs, docs/proof/s5-*.png | 350 | n/a: integration test and evidence | planned |
 | T43 | S6 Polish and integration | AC-9, AC-10 | Hook ingest and optional snippet | crates/monitor-core/src/ingest/hook.rs, crates/monitor-server/src/http/hook.rs, snippets/armature-monitor-hook.sh | 300 | hook mapping can only yield activity or edit events; merging transcript and hook events in any interleaving gives the same snapshot; never panics on arbitrary JSON | planned |
 | T44 | S6 Polish and integration | AC-1, AC-4, AC-10 | VERIFY on a real session, README, SBOM | README.md, sbom.cdx.json, docs/proof/s6-real-session.png | 250 | n/a: documentation and evidence | planned |
+| T70 | S7 Claude Code plugin | AC-52, AC-53, AC-55, AC-56, AC-57 | Spike: Claude Code plugin and hook mechanics | docs/dev/plugin-mechanics.md | 120 | n/a: spike; records mechanics, field names and a yes or no per question, never session content | proposed |
+| T71 | S7 Claude Code plugin | AC-55, AC-56, AC-60 | Control protocol and hook input parsers | crates/monitor-core/src/plugin/{mod,control,hook_input}.rs | 320 | `parse(format(r)) == r` for every request; `parse` never panics on arbitrary bytes and refuses input over 256 bytes; a session id is accepted if and only if it matches `[A-Za-z0-9-]{1,64}`; the hook input parser never panics, refuses input over 64 KiB, never returns `transcript_path`, and returns a project only when it is an absolute path with no NUL | proposed |
+| T72 | S7 Claude Code plugin | AC-54, AC-55 | Instance lifecycle and instance key | crates/monitor-core/src/plugin/{instance,key}.rs | 300 | transitions stay legal; `Stopped` is terminal; never `Stopped` while a session is attached unless the idle limit passed (D-14); `Attach` in `Draining` returns to `Attached`; `Detach` of an unknown id changes nothing; `Attach` is idempotent; the attached set never exceeds 64; the key is total, deterministic and 24 lowercase hex, and the full 40-hex key is what `attach` checks | proposed |
+| T73 | S7 Claude Code plugin | AC-56, AC-57 | Launch code reissue with one live code | crates/monitor-server/src/app/launch.rs | 250 | at most one live code at any time; a superseded code never redeems; any code redeems at most once; an expired code never redeems (fake clock); the browser token is unchanged by a reissue; existing launch tests pass unchanged (classic CLI: one code, no expiry) | proposed |
+| T74 | S7 Claude Code plugin | AC-55, AC-56, AC-60 | Instance registry port, run directory and control socket adapter, control service | crates/monitor-server/src/{ports.rs,adapters/instance.rs,app/control.rs} | 380 | for generated requests against a recording opener, no reply ever contains the launch code or the browser token; only the four verbs reach the service; `open` is rate limited to one per second. Adapter: n/a, example tests (symlinked, foreign-owned or group-writable run directory refused; foreign peer uid refused; socket path over 103 bytes refused; stale socket replaced only while holding the lock) | proposed |
+| T75 | S7 Claude Code plugin | AC-53, AC-54, AC-55 | Managed mode: subcommands, detached start, quiet output, lifecycle shutdown | crates/monitor-server/src/{cli.rs,main.rs,app/managed.rs,app/boot.rs} | 380 | CLI parse never panics and every subcommand round trips; managed mode writes nothing to stdout (test); the detached child has a cleared environment (HOME, PATH, TMPDIR, TZ only), its own process group and null stdin and stdout; on `Stopped` the socket file is removed and the lock released | proposed |
+| T76 | S7 Claude Code plugin | AC-53 | Follow the session the hook named (D-15) | crates/monitor-server/src/adapters/session.rs | 180 | for any directory listing, pinned discovery follows only `<id>.jsonl` and never an older file, and waits while it is absent; unpinned discovery is unchanged (existing tests pass) | proposed |
+| T77 | S7 Claude Code plugin | AC-58 | Bootstrap scripts and the release pin | plugin/scripts/{bootstrap,session-start,session-end,open}.sh, plugin/release.lock | 220 | n/a: shell; the release.lock line format and the refusal paths are tested in T78 | proposed |
+| T78 | S7 Claude Code plugin | AC-57, AC-58 | Bootstrap tests against a local fixture server | crates/monitor-server/tests/plugin_bootstrap.rs | 380 | any single flipped byte in the served binary is refused (proptest over byte position); on every failure path nothing is left at the install path and stdout is empty | proposed |
+| T79 | S7 Claude Code plugin | AC-52 | Marketplace, plugin manifest, hooks and open command | .claude-plugin/marketplace.json, plugin/.claude-plugin/plugin.json, plugin/hooks/hooks.json, plugin/commands/open.md, crates/monitor-server/tests/plugin_manifest.rs | 200 | n/a: configuration; the test checks JSON shape, that each hook command names an executable script in `plugin/scripts`, and that the plugin.json version equals the release.lock version | proposed |
+| T80 | S7 Claude Code plugin | AC-53, AC-54, AC-55, AC-56, AC-57, AC-60 | End-to-end plugin flow with fakes | crates/monitor-server/tests/plugin_e2e.rs, docs/proof/s7-plugin-e2e.txt | 380 | n/a: integration test; asserts on the code a fake `open` received | proposed |
+| T81 | S7 Claude Code plugin | AC-59 | OWNER APPROVAL REQUIRED: release workflow | .github/workflows/release.yml | 140 | n/a: configuration | proposed |
+| T82 | S7 Claude Code plugin | AC-58, AC-59 | OWNER APPROVAL REQUIRED: CI pin cross-check and dependency records | .github/workflows/ci.yml, scripts/check-release-pin.sh, docs/plan/dependencies.md | 150 | n/a: configuration and records | proposed |
+| T83 | S7 Claude Code plugin | AC-58, AC-59 | First release and pin (owner pushes the tag) | plugin/release.lock, plugin/.claude-plugin/plugin.json | 10 | n/a: two values copied from the published release | proposed |
+| T84 | S7 Claude Code plugin | AC-52, AC-53, AC-54, AC-55, AC-56, AC-57, AC-58, AC-61 | VERIFY: install on a clean Mac, README | README.md, docs/proof/s7-clean-mac.png, docs/proof/s7-verify.txt | 150 | n/a: documentation and evidence | proposed |
 
 ## Deferred acceptance criteria
 
-None. Every AC from AC-1 to AC-42 is owned by a task above.
+None. Every AC from AC-1 to AC-42 is owned by a task above. The proposed S7 criteria AC-52 to AC-61 are each owned by an S7 task (AC-61 by T84).
+
+## Plugin addendum (S7)
+
+Source: the "Plugin addendum" in `docs/plan/intent.md` (17/12/2026) and the owner's interview answers relayed by the caller. Read with the existing code: `cli.rs` (hand-parsed `--project`, `--port`, `--open`, `--claude-home`, `--active-window`), `app/launch.rs` (one browser token and one single-use launch code per process, no expiry), `app/boot.rs` (`announce` prints `armature-monitor: open <url>` to stdout and calls the `BrowserOpener` only with `--open`), `adapters/opener.rs` (`open <url>` on macOS), `adapters/session.rs` (follows the newest `<slug>/*.jsonl` found at start until restart). There is no instance, lock or pid handling today. Nothing above this section changes.
+
+### Proposed acceptance criteria (to be copied into `plan.md` at the plan step)
+
+- AC-52: The repo is a Claude Code marketplace: in a session, `/plugin marketplace add <owner>/armature-monitor` then `/plugin install armature-monitor@armature-monitor` installs the plugin (checked by a manifest test, and on a clean Mac in T84).
+- AC-53: On session start in a project, the plugin starts one monitor for that project, following the session that started it, and the monitor asks the OS to open its launch URL exactly once. The hook writes nothing to stdout (checked by test with a fake `open`).
+- AC-54: A session start in a project whose monitor is already running starts no second process and opens no tab (D-10) (checked by test).
+- AC-55: When the last attached session ends, the monitor exits within the grace period plus 5 s and leaves no socket or lock behind; an end followed by a start inside the grace period (for example `/clear`) keeps it running (checked by test).
+- AC-56: `/armature-monitor:open` makes the running monitor open a new tab with a new single-use launch code, and the previous unredeemed code stops working; with no monitor running it says so in one line and starts nothing (checked by test).
+- AC-57: The launch code never appears in any hook or command stdout or stderr, in the monitor log, or in any file the plugin writes (checked by a test that takes the code a fake `open` received and searches every captured output for it).
+- AC-58: The first start downloads the binary named in `plugin/release.lock`, checks its SHA-256 against the hash in that file, and on a mismatch installs nothing, starts nothing and prints one refusal line; a cached binary is hashed again before every start (checked by test with a local fixture server).
+- AC-59: Pushing a `v*` tag builds the `aarch64-apple-darwin` binary in CI with the locked toolchain and publishes it with its `.sha256` file to the GitHub release; no secret is stored in the repo, and only the publish job can write (checked by reading the workflow and one real run).
+- AC-60: The control socket lives in a run directory owned by the owner with mode 0700, refuses peers with another uid, accepts only `attach`, `detach`, `open` and `ping`, and no reply carries the launch code or the browser token (checked by test).
+- AC-61: On a clean Apple Silicon Mac with no Rust installed, the owner installs the plugin in a session, starts a new session, and the monitor page opens by itself; after the session ends, no `armature-monitor` process is left (checked by the owner, screenshot and `ps` output in `docs/proof/`).
+
+### Plugin layout and the Claude Code mechanics it relies on
+
+```
+.claude-plugin/marketplace.json      marketplace "armature-monitor", one plugin, source "./plugin"
+plugin/.claude-plugin/plugin.json    name "armature-monitor", version (equals release.lock), description
+plugin/hooks/hooks.json              SessionStart -> scripts/session-start.sh, SessionEnd -> scripts/session-end.sh
+plugin/commands/open.md              /armature-monitor:open -> scripts/open.sh
+plugin/scripts/bootstrap.sh          platform check, cache, download, SHA-256 check, atomic install, exec
+plugin/scripts/session-start.sh      bootstrap, then exec `armature-monitor hook session-start` (stdin passed through)
+plugin/scripts/session-end.sh        if a verified binary is cached: exec `armature-monitor hook session-end`; never downloads
+plugin/scripts/open.sh               if a verified binary is cached: exec `armature-monitor open`; never downloads
+plugin/release.lock                  version=, sha256=, url= (three lines, strict format)
+```
+
+The plugin sits in `plugin/` so installing it copies only these files, not the crates. Mechanics relied on, each confirmed or refuted by the T70 spike before any task that needs it (they are believed to exist from Claude Code's plugin documentation, but not checked in this repo):
+
+| Mechanic | Used for | Status |
+|---|---|---|
+| `.claude-plugin/marketplace.json` at a git repo root, with a relative `source` for a plugin in a subdirectory; `/plugin marketplace add owner/repo`; `/plugin install name@marketplace` | install (AC-52) | believed, confirm in T70 |
+| `.claude-plugin/plugin.json` manifest; `hooks/hooks.json` and `commands/*.md` found by default location | layout | believed, confirm in T70 |
+| `${CLAUDE_PLUGIN_ROOT}` expanded in hook commands | finding the scripts | believed, confirm in T70 |
+| `${CLAUDE_PLUGIN_ROOT}` usable from a plugin command (the `!` pre-run line or `allowed-tools`) | `/armature-monitor:open` | NOT sure; T70 decides between the `!` line and asking Claude to run the script with Bash. Either way the script prints no code |
+| SessionStart and SessionEnd hooks receive JSON on stdin with `session_id`, `cwd`, `source` (startup, resume, clear, compact) and `reason` | attach and detach by session | believed, confirm field names in T70 |
+| `CLAUDE_PROJECT_DIR` set in the hook environment | project path | believed, confirm in T70; fallback is the `cwd` field |
+| SessionStart hook stdout is added to Claude's context | why the hook prints nothing | believed; designed for regardless (stdout always empty) |
+| A per-hook `timeout` in hooks.json | first-start download | believed, confirm in T70 |
+| A detached child with its own process group and null stdio outlives the hook and is not killed when the hook returns | the monitor keeps running | NOT sure; T70 checks it on the owner's Mac |
+| The transcript file stem equals the hook's `session_id` | D-15 | likely (`docs/dev/transcript-shape.md` names files `<session-id>.jsonl`), confirm in T70 |
+| `CLAUDE_PLUGIN_DATA` (a persistent per-plugin data directory) | not used | not relied on: the cache is `~/Library/Caches/armature-monitor/` |
+
+### Finding and reusing the monitor per project
+
+- **Instance key.** `key(canonical project path)` in `monitor-core`: SHA-1 (the `sha1` crate already in use) of the canonical path bytes, shown as 24 lowercase hex for the socket name, with the full 40 hex sent in `attach` and `ping` so a short-key collision is told apart. An identifier, not a security control.
+- **Run directory.** `$TMPDIR/armature-monitor/`. On macOS `$TMPDIR` is a per-user directory under `/var/folders`. The monitor creates the run directory with mode 0700 and refuses to use it when it is a symlink, is not owned by the current uid, or is group or world writable; the same check runs on `$TMPDIR`. Unix socket paths are limited to 104 bytes on macOS, so the socket path is checked and refused above 103 bytes rather than truncated. `$TMPDIR` unset is a refusal with one line.
+- **Single instance.** `<key>.lock` is held with `File::try_lock` (std, stable since Rust 1.89; to confirm against the 1.97.0 toolchain at task time) for the life of the server. The OS drops the lock when the process dies, so a stale `<key>.sock` is detected reliably and is unlinked only by the process that holds the lock, after an `lstat` shows a socket owned by the uid.
+- **Control socket.** `<key>.sock`, a Unix stream socket (tokio `net` feature, already enabled). One request line per connection, at most 256 bytes, 2 s read timeout, at most 4 connections at once. Each accepted connection's peer uid is checked with `peer_cred()` and must equal the server's uid.
+- **Verbs** (parsed in `monitor-core`):
+  - `ping <key40>`: reply `ok`. Used to tell a live monitor from a stale socket.
+  - `attach <key40> <session-id>`: add the session; reply `ok`.
+  - `detach <key40> <session-id>`: remove it; reply `ok`.
+  - `open <key40>`: the server reissues the launch code and calls `BrowserOpener::open` itself; reply `ok` or `err rate` (one per second). The reply never carries the URL, code or token.
+- **`hook session-start`** (new subcommand, run by `session-start.sh`): read stdin (64 KiB cap), take `session_id`, project from `CLAUDE_PROJECT_DIR` or the `cwd` field, canonicalise. `ping`: if live, `attach` and exit 0 with no tab (D-10). If not, spawn `armature-monitor serve --managed --project P --session S` detached (`process_group(0)`, `env_clear` plus HOME, PATH, TMPDIR, TZ, stdin and stdout null, stderr to `<key>.log` mode 0600, truncated at start), then poll `ping` for up to 5 s and `attach`. If two sessions start at once, both may spawn; the loser's `try_lock` fails and it exits quietly, and both hooks attach to the winner. Only the process that wins the lock opens a tab. Always exits 0 with empty stdout: a monitor failure never blocks a session.
+- **`hook session-end`**: read `session_id`, `detach`, exit 0. Never spawns.
+- **`open`**: `open <key40>`; prints `Opened a new armature-monitor tab.` or `No armature-monitor is running for this project. Start a new session to start one.` Never spawns.
+- **Lifecycle** (`monitor-core`, enum with a tested transition function): `Attached { sessions }`, `Draining { since }`, `Stopped`. Inputs `Attach(id)`, `Detach(id)`, `Activity(now)` (transcript growth or an open page), `Tick(now)`. `Detach` of the last session enters `Draining`; `Attach` within the grace (10 s) returns to `Attached`, which covers `/clear` (SessionEnd `clear` then SessionStart `clear` with a new id); `Tick` past the grace gives `Stopped`. With D-14 (a), `Tick` also gives `Stopped` when there has been no activity for 30 minutes, so a session that crashed without SessionEnd cannot keep the monitor alive for ever. On `Stopped` the server removes the socket, releases the lock and exits 0.
+
+### Issuing a fresh launch code to a running server (the app change)
+
+- **Where.** `crates/monitor-server/src/app/launch.rs` gains `reissue(&mut dyn Entropy, now) -> Result<String, EntropyError>`, returning the launch URL to the caller inside the process only. The browser token stays the same for the life of the process, so open tabs keep working. There is one live code at a time: a reissue replaces any unredeemed code. In managed mode a code expires 120 s after issue (D-12); the classic CLI keeps today's behaviour (one code, printed, no expiry), so existing tests stand.
+- **Who calls it.** Only `app/control.rs`, on the `open` verb and once at managed start. It passes the URL straight to `BrowserOpener::open`. In managed mode `announce` prints nothing to stdout and `--open` is implied.
+- **Trust boundary.** Hook or command process to the control socket. The code crosses exactly one boundary: server process to the OS opener (`/usr/bin/open <url>`, so it is in that process's argv for its short life, the same exposure as today's `--open`, already accepted on 10/12/2026). It never travels back over the socket, so it can never reach a hook's stdout, Claude's context, the chat or Claude Code's logs. A same-user process can send `open` and get a new tab opened, but it cannot read the code that way.
+- **Session pin (D-15).** At SessionStart the new session's transcript file may not exist yet, and today's discovery would then latch onto the previous session's file until restart. `serve --session <id>` makes discovery follow only `<slug>/<id>.jsonl`, waiting until it appears. This changes which file is followed, not what is shown. `transcript_path` from the hook input is ignored: the path is always rebuilt from the Claude home, the slug and a validated id.
+
+### Download and verify
+
+- **Where the checksum comes from (D-9, suggested a).** `plugin/release.lock` is committed in this repo: `version=0.1.0`, `sha256=<64 lowercase hex>`, `url=https://github.com/<owner>/armature-monitor/releases/download/v0.1.0/armature-monitor-aarch64-apple-darwin`. The hash a user's machine trusts arrives with the plugin itself, from the repo at the installed commit, and not from the release page. The release also publishes `armature-monitor-aarch64-apple-darwin.sha256`, and CI (T82) checks that it and the asset match the committed pin whenever `release.lock` changes. The asset is a bare binary, not an archive, so there is no extraction step to attack.
+- **Flow (`bootstrap.sh`, macOS built-ins only: `uname`, `curl`, `shasum`, `stat`, `mkdir`, `mv`, `chmod`).**
+  1. `uname -sm` must be `Darwin arm64`; otherwise one stderr line and exit 0 (nothing runs).
+  2. Parse `release.lock` with a strict line pattern. `url` must start with `https://github.com/` or be `http://127.0.0.1:<port>/` (the loopback form exists for the T78 fixture server; allowing it adds nothing, because whoever can edit `url` can also edit `sha256`).
+  3. The cache is `~/Library/Caches/armature-monitor/<version>/`, created with `umask 077`. Refuse it when it is a symlink or not owned by the uid.
+  4. If `armature-monitor` is cached, hash it. A match means exec. A mismatch means delete it and download again once.
+  5. `curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-filesize 67108864 --max-time 90 --output "$tmp" "$url" </dev/null` into a `mktemp` file in the cache directory (the https flags are dropped only for the loopback form).
+  6. `shasum -a 256 "$tmp"` must equal the pin. On a mismatch, remove the temp file, print `armature-monitor: download refused: SHA-256 does not match release.lock` to stderr and exit 1. Nothing is installed and nothing is started.
+  7. `chmod 0755`, then `mv -f` onto the final name (same directory, atomic), then exec with stdin passed through.
+- **What an attacker can do.**
+  - *Network attacker without a trusted CA certificate:* TLS stops them. If TLS were broken, the hash pin still refuses any changed byte.
+  - *Attacker who controls the release page or the asset* (a stolen maintainer session, or a workflow compromised through an action): with D-9 (a) they cannot change what installed plugins accept, and CI flags a release that differs from the pin. With D-9 (b) they could replace the binary and its `.sha256` together and every new install would run it. That is the main reason (a) is suggested.
+  - *Attacker who controls the repo's default branch:* they control `release.lock` and the hook scripts, so they run code at every session start of every install that updates. No hash scheme defends this. The defences are owner-only push, branch protection on `main` and tag protection on `v*` (the owner turns these on before the first release, Q9) and no auto-update (out of scope by intent). The plugin is only as trusted as the repo.
+  - *Same-user process:* it can replace the cached binary between hash and exec, or edit the installed plugin files. This is the same accepted residual as D-1, since a same-user process can already run anything.
+- **Not covered.** No code signing or notarisation: `curl` downloads get no quarantine attribute, and arm64 binaries from the Rust toolchain carry an ad-hoc signature. Both are confirmed on a clean Mac in T84. If Gatekeeper still blocks the binary, T84 stops and asks the owner (Q13), and there is never a silent `xattr` workaround.
+- **New dependencies: none.** Crates: tokio `net` (UnixListener, `peer_cred`), std `File::try_lock` and `CommandExt::process_group`, and the existing `serde_json` and `sha1`. System tools on macOS: curl, shasum, uname, open. Runner tools: `gh` (preinstalled on GitHub-hosted runners, to confirm in T81). Each use is recorded in `dependencies.md` by T82.
+
+### Release workflow (T81, OWNER APPROVAL REQUIRED, `.github/`)
+
+`.github/workflows/release.yml`, run on `push` of tags `v*` only (never on `pull_request`):
+- Job `build` on a GitHub-hosted Apple Silicon macOS runner (label to confirm at task time) has `permissions: contents: read`. It uses the same SHA-pinned `actions/checkout` (with `persist-credentials: false`) and `dtolnay/rust-toolchain` as `ci.yml`, with toolchain `1.97.0` and target `aarch64-apple-darwin`. It checks that the tag equals `v` plus the `monitor-server` package version and the `release.lock` version, runs `bash scripts/dist-hash.sh check`, `cargo nextest run --locked --workspace`, then `cargo build --locked --release -p monitor-server --target aarch64-apple-darwin` with `--remap-path-prefix`, writes `shasum -a 256` output to the `.sha256` file, and uploads both as a run artifact.
+- Job `publish` (needs `build`, `ubuntu-26.04`) is the only job with `permissions: contents: write`. It downloads the artifact, checks the hash again, and runs `gh release create "$TAG" --verify-tag` with the two files, using the automatic `GITHUB_TOKEN`. No repository secret, no personal token and no signing key is used or stored.
+- The workflow never commits. The pin is committed by T83 as an ordinary reviewed change.
+
+### Ports (new)
+
+| Port | Kind | Methods (shape) | Real adapter | Fake |
+|---|---|---|---|---|
+| `InstanceRegistry` | platform | `claim(key) -> Result<Claim, Busy>`, `bind(&Claim) -> Listener`, `connect(key) -> Option<Conn>` | run directory checks, `File::try_lock`, tokio `UnixListener` and `UnixStream` with `peer_cred` | in-memory map of keys to channels, with a settable peer uid |
+| `Spawner` | platform | `spawn_detached(args)` | `std::process::Command` with `process_group(0)`, `env_clear`, null stdio, log file | records the arguments |
+| `BrowserOpener` (existing) | platform | `open(url)` | unchanged | unchanged; T80 also puts a fake `open` executable on PATH |
+| `Clock`, `Ticker` (existing) | scheduler | reused for code expiry, the grace period and idle exit | unchanged | unchanged |
+
+### Data stores and transactions (S7)
+
+No database. The cached binary is installed by temp file, hash check and same-directory rename: the transaction boundary is one file, and it is never visible under its final name unless it was verified. The lock file is advisory. The socket is ephemeral. The lifecycle state lives in memory in one task, which is the single writer. Nothing new is written in the project.
+
+### Events (S7)
+
+`SessionAttached(id)`, `SessionDetached(id)` (control service to lifecycle), `OpenRequested` (control service to launch), and `Activity` (state actor to lifecycle, on transcript growth or a connected socket). The lifecycle's `Stopped` triggers shutdown. Ingest still holds no handle to any of these, so no transcript line can stop the monitor or open a tab.
+
+### How to run it (S7)
+
+- Boot: in a Claude Code session, `/plugin marketplace add <owner>/armature-monitor` and `/plugin install armature-monitor@armature-monitor`, then start a new session in any project.
+- One flow end to end: session start, then the binary is downloaded and verified, the monitor starts and its page opens. Close the tab and run `/armature-monitor:open` to get a new tab. End the session and the process is gone. In tests, `crates/monitor-server/tests/plugin_e2e.rs` drives the same flow with a fixture server, a fake `open` on PATH and a fake Claude home.
+- Where the proof lands: `docs/proof/s7-plugin-e2e.txt` (nextest output of `plugin_bootstrap`, `plugin_manifest` and `plugin_e2e`), `docs/proof/s7-clean-mac.png` (screenshot of the page that opened by itself on a clean Mac), `docs/proof/s7-verify.txt` (`ps` output before and after the session ends, and the refusal line from a tampered download).
+
+### VERIFY per task (S7)
+
+- T70: `docs/dev/plugin-mechanics.md` answers every "confirm in T70" row above with yes or no and a source (doc URL and date, or an observed run); any no goes back to the owner before T74.
+- T71, T72: `cargo nextest run -p monitor-core plugin::` green, with property tests listed in the summary.
+- T73: `cargo nextest run -p monitor-server launch` green, with the existing launch tests unchanged.
+- T74, T75, T76: `cargo nextest run -p monitor-server` green; clippy clean.
+- T77, T78: `cargo nextest run -p monitor-server --test plugin_bootstrap` green, including `a_tampered_download_is_refused_and_nothing_is_installed`.
+- T79: `cargo nextest run -p monitor-server --test plugin_manifest` green; `claude plugin validate` output too, if T70 finds that command exists.
+- T80: `cargo nextest run -p monitor-server --test plugin_e2e` output saved to `docs/proof/s7-plugin-e2e.txt`, including `the_launch_code_reaches_only_the_opener`.
+- T81: a run link on a test tag (for example `v0.0.1-rc1`, deleted after), showing the two assets and the publish job as the only writer, and a note that the owner has turned on branch protection for `main` and tag protection for `v*` (Q9, required before T83).
+- T82: a CI run on the pin pull request showing the cross-check step passed.
+- T83: `release.lock` hash equals the published `.sha256` and the CI log.
+- T84: `docs/proof/s7-clean-mac.png` and `docs/proof/s7-verify.txt`. If Gatekeeper blocks the binary, T84 stops and asks the owner (Q13).
+
+### Files in sensitive locations (S7)
+
+- `.github/workflows/release.yml`: new (T81). Owner approval required.
+- `.github/workflows/ci.yml`: edited, one new step or job for the pin cross-check (T82). Owner approval required.
+- `.claude/`: no change. `CLAUDE.md`: no change. `.mcp.json`: none exists and none is added.
+- Also flagged, though not on that list: `.claude-plugin/marketplace.json` (new top-level directory read by Claude Code), and `plugin/hooks/hooks.json` with `plugin/scripts/*.sh`, which run as the owner at every session start once installed. These are as sensitive as hooks in `.claude/settings.json`, so owner review of T77 and T79 is recommended too.
+- Outside the repo, done by the owner, not by any task: `/plugin` commands change the owner's Claude Code user settings and plugin cache.
+
+### Second-order effects (S7)
+
+- A second session in the same project reuses a monitor that follows the first session's transcript, so its activity is not shown (the existing "another session" hint is logged). The owner accepted this for now (Q12); switching sessions is out of scope.
+- `/clear` starts a new transcript file. The pinned monitor keeps following the old one until the monitor restarts. This is the same limit as today, and it is noted for the owner.
+- With the plugin installed, every project gets a monitor at every session start, including projects with no `docs/plan/` (which degrade as AC-39 describes). This is the owner's choice (Q11). A later task could add a per-project opt-out.
+- Each release needs a pin commit after it, so a release is two steps: tag, then pin.
 
 ## Decisions
 
@@ -248,11 +414,41 @@ Answered by the owner (card clicks, 02/12/2026), all eight:
 
 - D-8 (answered, option b, owner ruling 02/12/2026, supersedes option a): when the approval line is ticked but there is no marker (interrupted approval, or marker deleted after a plan change), the gate is never Approved and shows "Plan changed: re-approve" (AC-17 as refined). `derive_gate` takes the approval-ticked flag as a third input; AC-15 and AC-17 were refined in `plan.md` and the gate-display tasks (T22, T26, T28) test the state.
 
+Decided by the architect for S7 (17/12/2026), all open to the owner's override:
+
+- The plugin is in `plugin/`, and the marketplace file is at the repo root with `source: "./plugin"`, so installing it does not copy the crates.
+- The release asset is a bare binary, not an archive, so there is no extraction step.
+- The launch code reaches only the OS opener. It is never returned over the control socket and never printed in managed mode.
+- Run directory: `$TMPDIR/armature-monitor/`. Binary cache: `~/Library/Caches/armature-monitor/<version>/`. `CLAUDE_PLUGIN_DATA` is not relied on.
+- The cached binary is hashed again before every start.
+- Hooks always exit 0, except for a refused download, and never write to stdout.
+
+Answered by the owner for S7 (card clicks, 17/12/2026, relayed by the coordinator):
+
+- D-9 (answered, a): the version and SHA-256 are pinned in `plugin/release.lock`, and CI cross-checks the published release against the pin (T82).
+- D-10 (answered, a): a second session in the same project opens no tab and reuses the running monitor quietly. `/armature-monitor:open` gives a tab.
+- D-11 (answered, a): attach and detach by session id. The monitor stops 10 s after the last session leaves.
+- D-12 (answered, a): the monitor hands the code to the `open` command itself. There is one live code at a time, and it expires 120 s after issue in managed mode.
+- D-13 (answered, a): no provenance attestation. The hash pin and the CI cross-check are the controls.
+- D-14 (answered, a): a crashed session is covered by idle exit after 30 minutes with no transcript growth and no open page.
+- D-15 (answered, a): a started monitor follows the session id from the SessionStart hook (T76).
+- D-16 (answered, a): the repo is public, so release downloads need no token.
+
+Further owner answers (17/12/2026):
+
+- Q9: the owner turns on branch protection for `main` and tag protection for `v*` tags. **This is an owner action required before the first release (before T83).** T81's VERIFY records that it is in place.
+- Q10: accepted by the owner. A process running as the owner's user can open tabs or stop the monitor through the control socket, for the same reasoning as D-1.
+- Q11: every project gets the monitor at every session start, with no opt-out for now. A later task could add a per-project opt-out; none is planned.
+- Q12: a second session, or `/clear`, in a project whose monitor is already running keeps showing the first session's transcript. This is acceptable for now; switching sessions is out of scope.
+- Q13: signing is decided later. If T84 shows that Gatekeeper blocks the binary, T84 stops and asks the owner. There is no workaround (no `xattr`, no bypass).
+
 ## CI and deployment
 
 CI (planned in T4, extended as crates arrive): GitHub Actions on every push and pull request runs `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace`, `cargo audit`, an SBOM with `cargo cyclonedx`, and a `wasm32-unknown-unknown` build of the client. All must pass before a pull request is accepted. Browser tests join CI once the T15 spike proves the harness runs headless on the runner; WebGPU screenshots stay local unless the T29 spike shows the runner can render them. Tool availability on the runner is unchecked and is confirmed in those spikes.
 
 Deployment: none. It is a localhost tool, built and run on the owner's machine.
+
+S7 (plugin): CI gains a pin cross-check (T82). When `plugin/release.lock` changes, it downloads the named asset and its `.sha256` from the GitHub release and checks that both equal the pin. It is a read-only GET and needs no secret. Distribution is a GitHub release built by `.github/workflows/release.yml` on a `v*` tag (T81), plus the marketplace in this repo. There is still no server deployment. The release is two steps: push the tag (the owner), then commit the pin (T83).
 
 ## Cost estimate
 
@@ -261,6 +457,10 @@ Deployment: none. It is a localhost tool, built and run on the owner's machine.
 | Hosting and runtime | none, local only | design doc: not deployed |
 | GitHub Actions minutes | unknown | not checked; depends on repository visibility and account plan |
 | Crates and tools (axum, tokio, wgpu, cargo-audit, cargo-cyclonedx and others) | unknown | licences and maintenance checked per dependency at task time, as CLAUDE.md requires |
+| S7: macOS runner minutes for each release build | unknown | not checked; macOS runner billing depends on repository visibility and account plan |
+| S7: GitHub release asset storage and download bandwidth | unknown | not checked |
+| S7: Apple code signing or notarisation | not planned; cost unknown | not checked; needed only if T84 shows Gatekeeper blocks the binary |
+| S7: new crates | none | design above uses tokio `net`, std, `serde_json` and `sha1`, all already in Cargo.lock |
 
 ## Second-order effects
 
