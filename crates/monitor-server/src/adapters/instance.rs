@@ -463,6 +463,10 @@ mod tests {
         let held = reg.claim(&key(1)).unwrap();
         drop(std::os::unix::net::UnixListener::bind(&sock).unwrap()); // dead owner's file
         let ino = std::fs::symlink_metadata(&sock).unwrap().ino();
+        // A second link keeps the old inode allocated, so the new socket file cannot
+        // be handed the same number when bind unlinks the stale one (Linux reuses it).
+        let keep = b.path().join("stale-socket-link");
+        std::fs::hard_link(&sock, &keep).unwrap();
         let rival = UnixRegistry::new(b.path()).unwrap();
         assert!(matches!(rival.claim(&key(1)), Err(ClaimError::Busy)));
         assert_eq!(std::fs::symlink_metadata(&sock).unwrap().ino(), ino);
@@ -471,6 +475,8 @@ mod tests {
         assert!(reg.connect(&key(1)).is_some());
         drop(live);
         assert!(!sock.exists(), "dropping the listener removes the socket");
+        assert_eq!(std::fs::symlink_metadata(&keep).unwrap().ino(), ino);
+        std::fs::remove_file(&keep).unwrap();
     }
 
     #[tokio::test]
