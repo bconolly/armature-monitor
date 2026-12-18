@@ -110,3 +110,33 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash .github/scripts/check-commit-size.sh "$BASE_SHA" "$HEAD_SHA"
+  # Cross-checks plugin/release.lock with the published release (read-only GETs, no secret).
+  # It runs only when the pin changed, or when that cannot be told, so a real pin is never skipped.
+  # Pushes other than to main are not checked: the same lock reaches main only through a pull request.
+  release-pin:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the base commit must be present to see whether the pin changed
+          persist-credentials: false
+      - name: Compare the pin with the published release
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          base="$BASE_SHA"
+          [ "$EVENT" = pull_request ] || base="$BEFORE_SHA"
+          # git diff --quiet exits 0 for no change, 1 for a change, and more for an error. Only a
+          # clean "no change" skips the check; a change or an unresolvable base runs it.
+          if [ -n "$base" ] && git rev-parse --verify -q "$base^{commit}" >/dev/null &&
+            git diff --quiet "$base" HEAD -- plugin/release.lock; then
+            echo "plugin/release.lock is unchanged since $base, nothing to check."
+            exit 0
+          fi
+          bash scripts/check-release-pin.sh
