@@ -59,10 +59,11 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
-    /// Reads descriptors 0 to 2 as lsof's `f0 n/dev/null ...` words. lsof is not on every
+    /// Reads descriptors 0 to 2 as lsof's `f0 n/dev/null ...` words (-Ffn: Linux lsof omits the
+    /// f field under -Fn alone). lsof is not on every
     /// Linux runner; /proc says the same there.
     const FDS_PROBE: &str = "if command -v lsof >/dev/null 2>&1; then \
-         FDS=$(lsof -a -p $$ -d 0,1,2 -Fn | paste -sd' ' -); \
+         FDS=$(lsof -a -p $$ -d 0,1,2 -Ffn | paste -sd' ' -); \
          else FDS=; for n in 0 1 2; do FDS=\"$FDS f$n n$(readlink /proc/$$/fd/$n)\"; done; fi";
 
     /// A script that records what it was given, standing in for the monitor.
