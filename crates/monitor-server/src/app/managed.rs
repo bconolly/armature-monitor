@@ -268,7 +268,7 @@ async fn acquire<R>(
     wait: Duration,
 ) -> Result<Option<R::Claim>, String>
 where
-    R: InstanceRegistry<Conn = UnixStream>,
+    R: InstanceRegistry<Conn = UnixStream> + Clone + Send + 'static,
 {
     let end = Instant::now() + wait;
     loop {
@@ -279,8 +279,14 @@ where
                     key: key.clone(),
                     session: session.clone(),
                 };
-                // A blocking call of at most a second, before anything else is running.
-                if attached(reg, key, &attach) {
+                // The call blocks for up to two seconds. On a worker it would also hold
+                // back the winner's own tasks queued behind it on that worker, which
+                // are what would answer this call.
+                let (reg, key) = (reg.clone(), key.clone());
+                let taken = tokio::task::spawn_blocking(move || attached(&reg, &key, &attach))
+                    .await
+                    .unwrap_or(false);
+                if taken {
                     return Ok(None);
                 }
             }
