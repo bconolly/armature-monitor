@@ -484,3 +484,6 @@ Status is one of: `open`, `planned in <task id>`, `fixed in <task id>`, `dropped
 | S7-fix1-sec-1 | S7-fix1 | crates/monitor-server/src/adapters/spawn.rs test fake resolves lsof/ps/paste from the host PATH, so the probe is not hermetic (read-only) | security-reviewer | open |
 | S7-fix1-sec-2 | S7-fix1 | crates/monitor-server/tests/managed_process.rs Site::new keeps its tempdir, so a panic before Site exists leaves a stray dir under the temp root | security-reviewer | open |
 | S7-fix1-sec-3 | S7-fix1 | crates/monitor-server/tests/managed_process.rs:178 the 1s session-end bound has no headroom on a heavily loaded runner and may flake; the comment on line 177 still speaks of a margin | security-reviewer | open |
+| S7-fix4-sec-1 | S7-fix4 | crates/monitor-server/src/app/managed.rs:acquire checks its deadline only after an attach attempt, so it can overrun the wait by about 2.1 s (bounded, pre-existing) | security-reviewer | open |
+| S7-fix4-sec-2 | S7-fix4 | crates/monitor-server/src/adapters/instance.rs connect has no connect timeout; a full listener backlog could hold the blocking thread longer than 2 s (same-user only, pre-existing) | security-reviewer | open |
+| S7-fix4-sec-3 | S7-fix4 | docs/plan/security.md rows 67 and 71 cite test names that do not exist; same gap as T80-sec-1 and T80-sec-2, owner approves the wording | security-reviewer | open |

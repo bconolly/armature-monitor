@@ -119,3 +119,4 @@
 | S7-fix1 | done | 2 | base: 9f9140bb7413928efd7735ed45664cc0316bb3d8, cause: T75, head: a56594a5accf5c6e748d648a8ec545cf1bf7def9, code: PASS, sec: PASS, 3 deferred, closed: code-1@2f, sec-1@1d, sec-2@1d, sec-3@2d |
 | S7-fix2 | done | 1 | base: a67d1750ba36ea67bbaa5ab97dbff37250fbf690, cause: T75, head: 1ed5a3e5d0416e8020b1bcdf77d9ea1ba4a95926, code: PASS, sec: PASS, 0 deferred, closed: none |
 | S7-fix3 | done | 1 | base: 7095811616e2b0fa957e9d208b7e5336536395cd, cause: T75, head: a7b82b7e212c60910c2a351764b0150ab104f833, code: PASS, sec: PASS, 0 deferred, closed: none |
+| S7-fix4 | done | 1 | base: 3cf786155de386f4abfe8cef5fc5943a83a07227, cause: T75, head: 228d27d08c89681a0c636018c675457e6856eb51, code: PASS, sec: PASS, 3 deferred, closed: sec-1@1d, sec-2@1d, sec-3@1d |
