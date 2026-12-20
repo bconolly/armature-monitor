@@ -36,11 +36,11 @@ Pure logic (marker parse, shared-files hash, branch to id, gate decision) goes i
 5. UI: show the item id and which of the two markers is blocking.
 6. Fixture test against the real Armature hook: run `plan-gate.sh` and the monitor on the same fixture and assert they agree on open and closed.
 
-## Open questions for the owner
+## Owner answers (20/12/2026)
 
-- Should the monitor approve shared files (root marker), or only show that they need approval in Armature?
-- If the branch changes during a session, should the monitor switch item live or keep the item it started with?
-- Wait for Armature to apply P1-T2 before building, so the monitor follows the final hook and not the template copy?
+- Shared files: show only. The monitor shows that they need approval; approval stays in Armature's `plan-approval` skill. Task 4 therefore covers the item marker only.
+- Branch change: follow the branch, as `plan-gate.sh` does on every edit.
+- Timing: wait for Armature to apply P1-T2, then build against the final hook. No monitor change until then.
 
 ## Gate and security note
 
