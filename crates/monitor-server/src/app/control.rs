@@ -154,6 +154,7 @@ impl ControlHandler for ControlService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::instance::UnixRegistry;
     use crate::ports::EntropyError;
     use monitor_core::plugin::instance::{GRACE_MS, MAX_ATTACHED};
     use monitor_core::plugin::key::instance_key;
@@ -434,7 +435,6 @@ mod tests {
 
     #[tokio::test]
     async fn open_over_the_real_socket_replies_with_a_fixed_line_only() {
-        use crate::adapters::instance::UnixRegistry;
         use crate::ports::InstanceRegistry;
         use std::io::{Read, Write};
         let base = tempfile::Builder::new()
@@ -472,5 +472,126 @@ mod tests {
             launch.redeem(code.as_bytes()).is_some(),
             "the opener got a live code"
         );
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Ev {
+        /// The start hook clears the note of an earlier end.
+        Clear,
+        /// A monitor process attaches the session; the first one starts the monitor.
+        Attach,
+        /// The end hook writes its note, then sends its detach.
+        Mark,
+        Detach,
+    }
+
+    /// One session's events in an order the processes allow: the attach may come at any
+    /// point of the end, and a resume follows the whole of it.
+    fn script() -> impl Strategy<Value = Vec<Ev>> {
+        (1usize..4, any::<bool>(), any::<bool>()).prop_map(|(at, ends, resumes)| {
+            let mut v = vec![Ev::Clear, Ev::Mark, Ev::Detach];
+            if !ends {
+                v.truncate(1);
+            }
+            v.insert(at.min(v.len()), Ev::Attach);
+            if ends && resumes {
+                v.extend([Ev::Clear, Ev::Attach]);
+            }
+            v
+        })
+    }
+
+    /// Plays the scripts interleaved by `picks` against one service and real note files.
+    fn play(scripts: Vec<Vec<Ev>>, picks: Vec<usize>) -> Result<(), TestCaseError> {
+        let base = tempfile::tempdir().unwrap();
+        let reg = Arc::new(UnixRegistry::new(base.path()).unwrap());
+        let key = instance_key("/p/a");
+        let start = || {
+            let r = rig();
+            let svc = r.svc.with_ended_marks(reg.clone());
+            svc.drop_if_ended(&sid(0));
+            (svc, r.clock)
+        };
+        let attach = |svc: &ControlService, n: usize| {
+            svc.handle(Request::Attach {
+                key: key.clone(),
+                session: sid(n),
+            })
+        };
+        let mut next = vec![0; scripts.len()];
+        let mut live = vec![false; scripts.len()];
+        let mut monitor: Option<(ControlService, Arc<FakeClock>)> = None;
+        let mut waiting = Vec::new();
+        let mut picks = picks.into_iter().cycle();
+        loop {
+            let open: Vec<usize> = (0..scripts.len())
+                .filter(|n| next[*n] < scripts[*n].len())
+                .collect();
+            if open.is_empty() {
+                break;
+            }
+            let n = open[picks.next().unwrap() % open.len()];
+            let ev = scripts[n][next[n]];
+            next[n] += 1;
+            match ev {
+                Ev::Clear => reg.clear_ended(&key, &sid(n)),
+                Ev::Mark => {
+                    live[n] = false;
+                    reg.mark_ended(&key, &sid(n));
+                }
+                // Sent with no monitor listening, it is lost.
+                Ev::Detach => {
+                    if let Some((svc, _)) = &monitor {
+                        svc.handle(Request::Detach {
+                            key: key.clone(),
+                            session: sid(n),
+                        });
+                    }
+                }
+                Ev::Attach => {
+                    live[n] = scripts[n][..next[n]]
+                        .iter()
+                        .rev()
+                        .find(|e| **e != Ev::Attach)
+                        == Some(&Ev::Clear);
+                    match &monitor {
+                        Some((svc, _)) => {
+                            attach(svc, n);
+                        }
+                        // A later process retries until the first one is listening.
+                        None if n > 0 => waiting.push(n),
+                        None => {
+                            let (svc, clock) = start();
+                            for w in waiting.drain(..) {
+                                attach(&svc, w);
+                            }
+                            monitor = Some((svc, clock));
+                        }
+                    }
+                }
+            }
+            if let Some((svc, _)) = &monitor {
+                let state = lock(&svc.state).clone();
+                for n in (0..live.len()).filter(|n| live[*n]) {
+                    let held = matches!(&state, State::Attached { sessions, .. }
+                        if sessions.contains(&sid(n)));
+                    prop_assert!(held, "live session {} was detached: {:?}", n, state);
+                }
+            }
+        }
+        let (svc, clock) = monitor.expect("the first session always starts one");
+        clock.advance(GRACE_MS);
+        prop_assert_eq!(svc.tick(), !live.contains(&true), "live: {:?}", live);
+        Ok(())
+    }
+
+    proptest! {
+        #[test]
+        fn no_order_of_start_attach_and_end_leaves_an_ended_session_attached(
+            scripts in proptest::collection::vec(script(), 1..4),
+            picks in proptest::collection::vec(any::<usize>(), 1..32),
+        ) {
+            play(scripts, picks)?;
+        }
     }
 }

@@ -392,7 +392,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::sync::Mutex;
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime};
 
     fn key(n: u32) -> InstanceKey {
         instance_key(&format!("/p/{n}"))
@@ -704,5 +704,112 @@ mod tests {
         assert_eq!(ask(&s.reg, ping()).await, "");
         drop(idle);
         assert_eq!(s.rec.count(), 0);
+    }
+
+    fn session(s: &str) -> SessionId {
+        SessionId::parse(s).unwrap()
+    }
+
+    fn marker(b: &Path, k: u32, s: &str) -> PathBuf {
+        run_dir(b).join(format!("{}.{s}.ended", short_key(&key(k))))
+    }
+
+    fn backdate(path: &Path, age: Duration) {
+        let f = std::fs::File::options().write(true).open(path).unwrap();
+        f.set_modified(SystemTime::now() - age).unwrap();
+    }
+
+    fn marks_rig() -> (tempfile::TempDir, UnixRegistry) {
+        let b = base();
+        let reg = UnixRegistry::new(b.path()).unwrap();
+        (b, reg)
+    }
+
+    #[test]
+    fn a_mark_is_an_empty_private_file_until_cleared() {
+        let (b, reg) = marks_rig();
+        let (k, s) = (key(1), session("s-1"));
+        assert!(!reg.is_ended(&k, &s));
+        reg.clear_ended(&k, &s);
+        reg.mark_ended(&k, &s);
+        let m = std::fs::symlink_metadata(marker(b.path(), 1, "s-1")).unwrap();
+        assert!(m.is_file() && m.len() == 0);
+        assert_eq!(m.permissions().mode() & 0o777, 0o600);
+        assert!(reg.is_ended(&k, &s));
+        assert!(!reg.is_ended(&key(2), &s) && !reg.is_ended(&k, &session("s-2")));
+        reg.clear_ended(&k, &s);
+        assert!(!reg.is_ended(&k, &s));
+    }
+
+    #[test]
+    fn marking_again_renews_the_age() {
+        let (b, reg) = marks_rig();
+        reg.mark_ended(&key(1), &session("s"));
+        backdate(&marker(b.path(), 1, "s"), Duration::from_secs(60));
+        reg.mark_ended(&key(1), &session("s"));
+        let claim = reg.claim(&key(1)).unwrap();
+        reg.sweep_ended(&claim, Duration::from_secs(10));
+        assert!(reg.is_ended(&key(1), &session("s")));
+    }
+
+    #[test]
+    fn a_sweep_removes_only_this_keys_old_marks() {
+        let (b, reg) = marks_rig();
+        let age = Duration::from_secs(10);
+        for (k, s) in [(1, "old"), (1, "young"), (2, "other")] {
+            reg.mark_ended(&key(k), &session(s));
+        }
+        for (k, s) in [(1, "old"), (2, "other")] {
+            backdate(&marker(b.path(), k, s), age);
+        }
+        // Not marker names: left alone however old.
+        let odd = run_dir(b.path()).join(format!("{}.a_b.ended", short_key(&key(1))));
+        std::fs::write(&odd, "").unwrap();
+        backdate(&odd, age);
+        let claim = reg.claim(&key(1)).unwrap();
+        reg.sweep_ended(&claim, age);
+        assert!(!marker(b.path(), 1, "old").exists());
+        assert!(marker(b.path(), 1, "young").exists());
+        assert!(marker(b.path(), 2, "other").exists() && odd.exists());
+    }
+
+    #[test]
+    fn a_link_or_non_regular_marker_is_never_followed_or_touched() {
+        let (b, reg) = marks_rig();
+        let claim = reg.claim(&key(1)).unwrap();
+        let target = b.path().join("target");
+        std::fs::write(&target, "keep").unwrap();
+        backdate(&target, Duration::from_secs(60));
+        let link = marker(b.path(), 1, "link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let dangling = marker(b.path(), 1, "dangling");
+        std::os::unix::fs::symlink(b.path().join("made"), &dangling).unwrap();
+        let dir = marker(b.path(), 1, "dir");
+        std::fs::create_dir(&dir).unwrap();
+        for name in ["link", "dangling", "dir"] {
+            let s = session(name);
+            reg.mark_ended(&key(1), &s);
+            assert!(!reg.is_ended(&key(1), &s), "{name}");
+            reg.clear_ended(&key(1), &s);
+        }
+        reg.sweep_ended(&claim, Duration::ZERO);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        assert!(!b.path().join("made").exists());
+        assert!(std::fs::symlink_metadata(&link).is_ok());
+        assert!(std::fs::symlink_metadata(&dangling).is_ok() && dir.is_dir());
+    }
+
+    #[test]
+    fn marks_in_an_unsafe_run_directory_are_neither_written_nor_read() {
+        let (b, reg) = marks_rig();
+        let elsewhere = b.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, run_dir(b.path())).unwrap();
+        reg.mark_ended(&key(1), &session("s"));
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        std::fs::write(marker(b.path(), 1, "s"), "").unwrap();
+        assert!(!reg.is_ended(&key(1), &session("s")));
+        reg.clear_ended(&key(1), &session("s"));
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 1);
     }
 }
