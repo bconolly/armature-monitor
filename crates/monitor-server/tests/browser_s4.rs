@@ -482,7 +482,8 @@ const GROUP_EXIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(
 /// waits for its parent to collect it, which some machines' PID 1 takes seconds to do.
 fn running_in_group(pgid: u32) -> usize {
     let out = std::process::Command::new("ps")
-        .args(["-A", "-o", "pgid=,stat="])
+        // One -o per column: BSD ps reads all that follows the first `=` as a header.
+        .args(["-A", "-o", "pgid=", "-o", "stat="])
         .output()
         .unwrap();
     assert!(out.status.success(), "ps failed");
@@ -524,6 +525,10 @@ fn dropping_the_browser_kills_its_whole_process_group() {
     // nothing about the group. This member only ends if the group itself is signalled.
     let mut sentinel = std::process::Command::new("sleep")
         .arg("60")
+        // A leftover one must not hold the test runner's output pipes open.
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .process_group(pid as i32)
         .spawn()
         .unwrap();
