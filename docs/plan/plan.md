@@ -258,4 +258,4 @@ None. Every AC from AC-1 to AC-62 is owned by a task above.
 - [ ] CI security checks in place before PR acceptance: `.github/workflows/ci.yml` runs clippy, `cargo audit` and the SBOM; not confirmed as passing or as required before PR acceptance
 - [x] Costs considered: Cost section (hosting none; Actions minutes and crate details unknown)
 - [x] CI planned and deployment assessed: CI and deployment section
-- [ ] Plan approved
+- [x] Plan approved
