@@ -124,9 +124,23 @@ pub enum ClaimError {
     Io(io::ErrorKind),
 }
 
+/// The note that a session has ended, for a monitor that was not listening when the
+/// detach was sent. Best effort: nothing here fails, blocks or prints, so a hook never
+/// depends on it.
+pub trait EndedMarks: Send + Sync {
+    fn mark_ended(&self, key: &monitor_core::plugin::control::InstanceKey, session: &SessionId);
+    /// A resumed session is not ended.
+    fn clear_ended(&self, key: &monitor_core::plugin::control::InstanceKey, session: &SessionId);
+    fn is_ended(
+        &self,
+        key: &monitor_core::plugin::control::InstanceKey,
+        session: &SessionId,
+    ) -> bool;
+}
+
 /// One monitor per instance key: claim the key, bind its socket, or connect to
 /// the monitor that holds it.
-pub trait InstanceRegistry {
+pub trait InstanceRegistry: EndedMarks {
     /// Proof of holding the key; releases it on drop.
     type Claim;
     type Listener;
@@ -137,6 +151,10 @@ pub trait InstanceRegistry {
     ) -> Result<Self::Claim, ClaimError>;
     fn bind(&self, claim: &Self::Claim) -> io::Result<Self::Listener>;
     fn connect(&self, key: &monitor_core::plugin::control::InstanceKey) -> Option<Self::Conn>;
+    /// Removes this key's ended notes that are `min_age` old or older. The claim proves no
+    /// other monitor is reading them. Younger ones stay: a process for that session may
+    /// still be starting.
+    fn sweep_ended(&self, claim: &Self::Claim, min_age: std::time::Duration);
 }
 
 /// The text of the two planning files; `None` when a file is absent or
