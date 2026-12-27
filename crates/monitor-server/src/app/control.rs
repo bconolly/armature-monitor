@@ -61,10 +61,15 @@ impl ControlService {
     /// this monitor could act on it. Call it after the attach, never before, so an end
     /// that lands between the two is still seen.
     pub fn drop_if_ended(&self, session: &SessionId) {
-        let marks = self.ended.as_ref();
-        if marks.is_some_and(|m| m.is_ended(&self.key, session)) {
-            let now = self.clock.monotonic_ms();
-            self.apply(Input::Detach(session.clone(), now));
+        let Some(marks) = &self.ended else {
+            return;
+        };
+        // Held over the read and the detach: otherwise a resumed start could clear the note
+        // and attach between the two, and this would drop the live session.
+        let mut state = lock(&self.state);
+        if marks.is_ended(&self.key, session) {
+            let input = Input::Detach(session.clone(), self.clock.monotonic_ms());
+            *state = instance::step(state.clone(), input).0;
         }
     }
 
@@ -160,7 +165,10 @@ mod tests {
     use monitor_core::plugin::key::instance_key;
     use proptest::prelude::*;
     use std::io;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{mpsc, OnceLock, Weak};
+    use std::thread::JoinHandle;
+    use std::time::Duration;
 
     #[derive(Default)]
     struct FakeClock {
@@ -471,6 +479,61 @@ mod tests {
         assert!(
             launch.redeem(code.as_bytes()).is_some(),
             "the opener got a live code"
+        );
+    }
+
+    /// An end note that a resumed start clears, and attaches after, while the first
+    /// reader of it has not yet acted on what it read.
+    #[derive(Default)]
+    struct ResumedMidCheck {
+        noted: AtomicBool,
+        svc: OnceLock<Weak<ControlService>>,
+        resume: Mutex<Option<JoinHandle<Reply>>>,
+    }
+    impl EndedMarks for ResumedMidCheck {
+        fn mark_ended(&self, _: &InstanceKey, _: &SessionId) {}
+        fn clear_ended(&self, _: &InstanceKey, _: &SessionId) {
+            self.noted.store(false, Ordering::SeqCst);
+        }
+        fn is_ended(&self, key: &InstanceKey, session: &SessionId) -> bool {
+            let read = self.noted.load(Ordering::SeqCst);
+            if read {
+                self.clear_ended(key, session);
+                let svc = self.svc.get().and_then(Weak::upgrade).unwrap();
+                let (key, session) = (key.clone(), session.clone());
+                let (done, attached) = mpsc::channel();
+                let resume = std::thread::spawn(move || {
+                    let reply = svc.handle(Request::Attach { key, session });
+                    let _ = done.send(());
+                    reply
+                });
+                // Bounded: an attach that has to wait for this check cannot finish inside it.
+                let _ = attached.recv_timeout(Duration::from_millis(500));
+                *self.resume.lock().unwrap() = Some(resume);
+            }
+            read
+        }
+    }
+
+    #[test]
+    fn a_late_attach_does_not_drop_a_session_that_resumed_meanwhile() {
+        let r = rig();
+        let marks = Arc::new(ResumedMidCheck::default());
+        marks.noted.store(true, Ordering::SeqCst);
+        let svc = Arc::new(r.svc.with_ended_marks(marks.clone()));
+        marks.svc.set(Arc::downgrade(&svc)).unwrap();
+        // The attach of the process that was still starting when the session ended.
+        let late = Request::Attach {
+            key: r.key.clone(),
+            session: sid(1),
+        };
+        assert_eq!(svc.handle(late), Reply::Ok);
+        let resume = marks.resume.lock().unwrap().take().unwrap();
+        assert_eq!(resume.join().unwrap(), Reply::Ok);
+        let state = lock(&svc.state).clone();
+        assert!(
+            matches!(&state, State::Attached { sessions, .. } if sessions.contains(&sid(1))),
+            "the resumed session was dropped: {state:?}"
         );
     }
 

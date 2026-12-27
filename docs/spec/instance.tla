@@ -20,7 +20,8 @@ CONSTANT Sessions
 (* A session starts at most once and spawns at most one process, so a        *)
 (* monitor process is named by the session that spawned it.                  *)
 VARIABLES
-    session,   \* new, spawning (hook found no monitor), live, ended
+    session,   \* new, spawning (hook found no monitor), live,
+               \* ending (marker written, detach not sent yet), ended
     phase,     \* none, acquiring, claimed, bound, serving, stopped, unlinked, exited
     attached,  \* sessions each monitor believes are attached; {} is Draining
     queue,     \* requests sent to a bound socket that nobody is accepting on yet
@@ -138,7 +139,9 @@ Serve(m) ==
     /\ UNCHANGED <<session, queue, marks>>
 
 (* The marker is looked for after the attach, never before, so an end that   *)
-(* lands between the two is still seen.                                      *)
+(* lands between the two is still seen. The read and the detach are one      *)
+(* step, as the code holds its state lock over both; the attach before them  *)
+(* is a separate step, which allows at least the code's interleavings.       *)
 Check(m) ==
     /\ phase[m] = "serving"
     /\ \E s \in check :

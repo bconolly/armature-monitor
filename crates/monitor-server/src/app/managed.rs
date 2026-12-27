@@ -1272,6 +1272,31 @@ mod tests {
         assert!(!ended(&r, "old"));
     }
 
+    /// Records, as each detach arrives, whether its end note is already on disk.
+    struct NoteSeen(UnixRegistry, Mutex<Vec<bool>>);
+    impl ControlHandler for NoteSeen {
+        fn handle(&self, r: Request) -> Reply {
+            if let Request::Detach { key, session } = r {
+                self.1.lock().unwrap().push(self.0.is_ended(&key, &session));
+            }
+            Reply::Ok
+        }
+    }
+
+    #[tokio::test]
+    async fn the_note_is_on_disk_before_the_detach_is_sent() {
+        let s = site();
+        let claim = s.reg.claim(&s.key).unwrap();
+        let listener = s.reg.bind(&claim).unwrap();
+        let monitor = Arc::new(NoteSeen(s.reg.clone(), Mutex::default()));
+        tokio::spawn(listener.serve(monitor.clone()));
+        let (reg, key) = (s.reg.clone(), s.key.clone());
+        tokio::task::spawn_blocking(move || session_end(&reg, &key, &sid("gone")))
+            .await
+            .unwrap();
+        assert_eq!(*monitor.1.lock().unwrap(), [true]);
+    }
+
     #[tokio::test]
     async fn a_note_that_cannot_be_written_does_not_stop_the_detach() {
         let s = site();
