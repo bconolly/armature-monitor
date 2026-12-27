@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use monitor_core::plugin::control::{self, InstanceKey, Request};
 use monitor_core::plugin::hook_input::{self, MAX_HOOK_INPUT_BYTES, MAX_PROJECT_BYTES};
+use monitor_core::plugin::instance::GRACE_MS;
 use monitor_core::plugin::key::instance_key;
 use monitor_core::plugin::SessionId;
 use monitor_core::Event;
@@ -171,6 +172,8 @@ pub fn session_start<R: InstanceRegistry<Conn = UnixStream>>(
     claude_home: &Path,
     session: &SessionId,
 ) -> Started {
+    // Before any attach: a resumed id is not an ended one.
+    reg.clear_ended(key, session);
     let attach = Request::Attach {
         key: key.clone(),
         session: session.clone(),
@@ -195,12 +198,14 @@ pub fn session_start<R: InstanceRegistry<Conn = UnixStream>>(
     }
 }
 
-/// One short socket write; no reply matters.
+/// Leaves a note, then one short socket write; no reply matters. The note comes first, so a
+/// monitor that attaches the session after the detach was lost still finds it.
 pub fn session_end<R: InstanceRegistry<Conn = UnixStream>>(
     reg: &R,
     key: &InstanceKey,
     session: &SessionId,
 ) {
+    reg.mark_ended(key, session);
     let detach = Request::Detach {
         key: key.clone(),
         session: session.clone(),
@@ -346,15 +351,20 @@ pub async fn run(rt: &Runtime, cli: &Cli, session: SessionId, diag: Diag) -> Res
     };
     // No hook token: the child's cleared environment has none to give.
     let running = crate::app::boot::serve(&cli, None, diag.clone(), Some(session.clone())).await?;
-    let svc = Arc::new(ControlService::new(
-        key.clone(),
-        session,
-        running.launch,
-        Box::new(OsEntropy),
-        rt.opener.clone(),
-        rt.clock.clone(),
-        running.addr.port(),
-    ));
+    let svc = Arc::new(
+        ControlService::new(
+            key.clone(),
+            session.clone(),
+            running.launch,
+            Box::new(OsEntropy),
+            rt.opener.clone(),
+            rt.clock.clone(),
+            running.addr.port(),
+        )
+        .with_ended_marks(Arc::new(rt.registry.clone())),
+    );
+    // The session on the command line may have ended while this process was starting.
+    svc.drop_if_ended(&session);
     let serving = tokio::spawn(listener.serve(svc.clone()));
     let state = running.state;
     let feeding = tokio::spawn(feed_activity(state.clone(), svc.clone()));
@@ -381,6 +391,8 @@ pub async fn run(rt: &Runtime, cli: &Cli, session: SessionId, diag: Diag) -> Res
     // Awaiting the aborted task returns once the listener is dropped and its socket unlinked;
     // the claim goes after it, so the key is released only when the socket is gone.
     let _ = serving.await;
+    rt.registry
+        .sweep_ended(&claim, Duration::from_millis(GRACE_MS));
     drop(claim);
     Ok(Ended::Stopped)
 }
@@ -447,7 +459,8 @@ mod tests {
     use super::*;
     use crate::app::launch::Launch;
     use crate::app::state::spawn_state;
-    use monitor_core::plugin::instance::{GRACE_MS, IDLE_MS};
+    use crate::ports::EndedMarks;
+    use monitor_core::plugin::instance::IDLE_MS;
     use proptest::prelude::*;
     use std::io;
     use std::os::unix::ffi::OsStrExt;
@@ -1164,6 +1177,116 @@ mod tests {
         assert!(!h.is_finished(), "growth did not reset the idle clock");
         r.clock.advance(IDLE_MS);
         assert_eq!(finished(h).await, Ok(Ended::Stopped));
+    }
+
+    // --- a session that ends while a monitor process is still starting ---
+
+    /// The real end hook, off the runtime because it blocks on the socket.
+    async fn end_hook(r: &Run, id: &str) {
+        let (reg, key, id) = (r.s.reg.clone(), r.s.key.clone(), sid(id));
+        tokio::task::spawn_blocking(move || session_end(&reg, &key, &id))
+            .await
+            .unwrap();
+    }
+
+    /// Passes the AC-55 limit on the fake clock; the monitor must be gone.
+    async fn stops_within_the_limit(r: &Run, h: tokio::task::JoinHandle<Result<Ended, String>>) {
+        r.clock.advance(GRACE_MS + 5_000);
+        for _ in 0..300 {
+            if h.is_finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(h.is_finished(), "an ended session holds the monitor open");
+        assert_eq!(finished(h).await, Ok(Ended::Stopped));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_that_ends_before_the_monitor_listens_does_not_hold_it_open() {
+        let r = run_rig();
+        end_hook(&r, "one").await;
+        let h = r.launch("one");
+        r.up().await;
+        stops_within_the_limit(&r, h).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_that_ends_before_its_process_joins_does_not_hold_the_monitor_open() {
+        let r = run_rig();
+        let h = r.launch("one");
+        r.up().await;
+        end_hook(&r, "two").await;
+        assert_eq!(finished(r.launch("two")).await, Ok(Ended::Joined));
+        r.detach("one").await;
+        stops_within_the_limit(&r, h).await;
+    }
+
+    fn ended(r: &Run, id: &str) -> bool {
+        r.s.reg.is_ended(&r.s.key, &sid(id))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_resumed_session_is_not_treated_as_ended() {
+        let r = run_rig();
+        let h = r.launch("one");
+        r.up().await;
+        end_hook(&r, "two").await;
+        // The same id starts again and attaches to the running monitor.
+        let (reg, key, p, home) = (
+            r.s.reg.clone(),
+            r.s.key.clone(),
+            r.s.project.clone(),
+            r.s.home.clone(),
+        );
+        let got = tokio::task::spawn_blocking(move || {
+            session_start(&reg, &Counting::default(), &key, &p, &home, &sid("two"))
+        })
+        .await
+        .unwrap();
+        assert_eq!(got, Started::Joined);
+        r.detach("one").await;
+        r.clock.advance(GRACE_MS + 5_000);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!h.is_finished(), "the resumed session is live");
+        assert!(!ended(&r, "two"));
+        r.detach("two").await;
+        stops_within_the_limit(&r, h).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_keeps_a_young_note_and_removes_an_old_one() {
+        let r = run_rig();
+        let h = r.launch("one");
+        r.up().await;
+        end_hook(&r, "old").await;
+        end_hook(&r, "young").await;
+        let short = monitor_core::plugin::key::short_key(&r.s.key);
+        let note = r.sock().with_file_name(format!("{short}.old.ended"));
+        let file = std::fs::File::options().write(true).open(note).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_millis(GRACE_MS))
+            .unwrap();
+        r.detach("one").await;
+        stops_within_the_limit(&r, h).await;
+        assert!(ended(&r, "young"), "a process for it may still be starting");
+        assert!(!ended(&r, "old"));
+    }
+
+    #[tokio::test]
+    async fn a_note_that_cannot_be_written_does_not_stop_the_detach() {
+        let s = site();
+        let (_claim, monitor) = s.serve(Reply::Ok);
+        let short = monitor_core::plugin::key::short_key(&s.key);
+        let run = s._base.path().join("armature-monitor");
+        std::fs::create_dir(run.join(format!("{short}.gone.ended"))).unwrap();
+        let (reg, key) = (s.reg.clone(), s.key.clone());
+        tokio::task::spawn_blocking(move || session_end(&reg, &key, &sid("gone")))
+            .await
+            .unwrap();
+        assert!(matches!(
+            &monitor.1.lock().unwrap()[..],
+            [Request::Detach { .. }]
+        ));
     }
 
     #[test]

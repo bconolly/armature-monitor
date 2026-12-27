@@ -1,5 +1,5 @@
-//! Unix adapter for the instance registry: run directory, per-key lock and the
-//! control socket.
+//! Unix adapter for the instance registry: run directory, per-key lock, the
+//! control socket and the notes of ended sessions.
 //!
 //! The socket is the one door into a running monitor, so every limit sits
 //! here: owner-only directory, one lock per key, same-uid peers, four
@@ -12,16 +12,18 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt,
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use monitor_core::plugin::control::{self, InstanceKey, MAX_REQUEST_BYTES};
 use monitor_core::plugin::key::short_key;
+use monitor_core::plugin::SessionId;
 use tokio::net::UnixStream;
 use tokio::sync::Semaphore;
 
-use crate::ports::{ClaimError, ControlHandler, InstanceRegistry, Reply};
+use crate::ports::{ClaimError, ControlHandler, EndedMarks, InstanceRegistry, Reply};
 
 const RUN_DIR_NAME: &str = "armature-monitor";
+const ENDED_SUFFIX: &str = ".ended";
 /// `sockaddr_un.sun_path` is 104 bytes on macOS, including the terminator.
 const MAX_SOCKET_PATH: usize = 103;
 const MAX_CONNECTIONS: usize = 4;
@@ -39,6 +41,7 @@ pub struct UnixRegistry {
 pub struct UnixClaim {
     _lock: File,
     sock: PathBuf,
+    short: String,
 }
 
 /// The bound socket. Dropping it unlinks the socket, so a clean exit leaves none.
@@ -104,6 +107,12 @@ fn check_dir(dir: &Path, uid: u32) -> Result<(), ClaimError> {
     Ok(())
 }
 
+/// A regular file of `uid`, looked at without following a link.
+fn own_file(path: &Path, uid: u32) -> Option<std::fs::Metadata> {
+    let m = std::fs::symlink_metadata(path).ok()?;
+    (m.is_file() && m.uid() == uid).then_some(m)
+}
+
 /// Only the owner's own uid may talk to the socket.
 fn peer_allowed(peer: u32, own: u32) -> bool {
     peer == own
@@ -139,6 +148,15 @@ impl UnixRegistry {
         Ok(path)
     }
 
+    /// The marker's path, built only from the key and a parsed id, when the run directory
+    /// is safe to use.
+    fn ended_path(&self, key: &InstanceKey, session: &SessionId) -> Option<PathBuf> {
+        let dir = self.run_dir();
+        check_dir(&dir, self.uid).ok()?;
+        let name = format!("{}.{}{ENDED_SUFFIX}", short_key(key), session.as_str());
+        Some(dir.join(name))
+    }
+
     /// Checks `$TMPDIR` and the run directory, making the latter 0700 if absent.
     fn ensure_run_dir(&self) -> Result<PathBuf, ClaimError> {
         check_dir(&self.base, self.uid)?;
@@ -150,6 +168,41 @@ impl UnixRegistry {
         }
         check_dir(&dir, self.uid)?;
         Ok(dir)
+    }
+}
+
+impl EndedMarks for UnixRegistry {
+    fn mark_ended(&self, key: &InstanceKey, session: &SessionId) {
+        // The session may end before any monitor process has made the directory.
+        if self.ensure_run_dir().is_err() {
+            return;
+        }
+        let Some(path) = self.ended_path(key, session) else {
+            return;
+        };
+        // Written anew, so its age counts from this end.
+        if own_file(&path, self.uid).is_some() {
+            let _ = std::fs::remove_file(&path);
+        }
+        // `create_new` fails on anything already there, a link included.
+        let _ = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path);
+    }
+
+    fn clear_ended(&self, key: &InstanceKey, session: &SessionId) {
+        if let Some(path) = self.ended_path(key, session) {
+            if own_file(&path, self.uid).is_some() {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+
+    fn is_ended(&self, key: &InstanceKey, session: &SessionId) -> bool {
+        let path = self.ended_path(key, session);
+        path.is_some_and(|p| own_file(&p, self.uid).is_some())
     }
 }
 
@@ -174,7 +227,11 @@ impl InstanceRegistry for UnixRegistry {
             return Err(unsafe_dir("lock file is not ours"));
         }
         match lock.try_lock() {
-            Ok(()) => Ok(UnixClaim { _lock: lock, sock }),
+            Ok(()) => Ok(UnixClaim {
+                _lock: lock,
+                sock,
+                short: short_key(key).to_owned(),
+            }),
             Err(TryLockError::WouldBlock) => Err(ClaimError::Busy),
             Err(TryLockError::Error(e)) => Err(io_err(e)),
         }
@@ -205,6 +262,35 @@ impl InstanceRegistry for UnixRegistry {
         let sock = self.socket_path(key).ok()?;
         check_dir(&self.run_dir(), self.uid).ok()?;
         std::os::unix::net::UnixStream::connect(sock).ok()
+    }
+
+    fn sweep_ended(&self, claim: &UnixClaim, min_age: Duration) {
+        let dir = self.run_dir();
+        if check_dir(&dir, self.uid).is_err() {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        let prefix = format!("{}.", claim.short);
+        let now = SystemTime::now();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let id = name
+                .to_str()
+                .and_then(|n| n.strip_prefix(&prefix)?.strip_suffix(ENDED_SUFFIX))
+                .and_then(SessionId::parse);
+            if id.is_none() {
+                continue;
+            }
+            // A time in the future counts as young.
+            let old = own_file(&entry.path(), self.uid)
+                .and_then(|m| now.duration_since(m.modified().ok()?).ok())
+                .is_some_and(|age| age >= min_age);
+            if old {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 }
 

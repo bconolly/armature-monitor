@@ -10,7 +10,7 @@ use monitor_core::plugin::instance::{self, Effect, Input, State};
 use monitor_core::plugin::SessionId;
 
 use crate::app::launch::Launch;
-use crate::ports::{BrowserOpener, Clock, ControlHandler, Entropy, Reply};
+use crate::ports::{BrowserOpener, Clock, ControlHandler, EndedMarks, Entropy, Reply};
 
 /// Shortest gap between two `open` requests that reach the browser.
 const OPEN_INTERVAL_MS: u64 = 1_000;
@@ -24,6 +24,7 @@ pub struct ControlService {
     clock: Arc<dyn Clock>,
     port: u16,
     last_open: Mutex<Option<u64>>,
+    ended: Option<Arc<dyn EndedMarks>>,
 }
 
 impl ControlService {
@@ -46,6 +47,24 @@ impl ControlService {
             clock,
             port,
             last_open: Mutex::new(None),
+            ended: None,
+        }
+    }
+
+    /// Where the end hook leaves its notes.
+    pub fn with_ended_marks(mut self, marks: Arc<dyn EndedMarks>) -> Self {
+        self.ended = Some(marks);
+        self
+    }
+
+    /// Detaches an attached session whose end note is there: its detach was sent before
+    /// this monitor could act on it. Call it after the attach, never before, so an end
+    /// that lands between the two is still seen.
+    pub fn drop_if_ended(&self, session: &SessionId) {
+        let marks = self.ended.as_ref();
+        if marks.is_some_and(|m| m.is_ended(&self.key, session)) {
+            let now = self.clock.monotonic_ms();
+            self.apply(Input::Detach(session.clone(), now));
         }
     }
 
@@ -114,12 +133,13 @@ impl ControlHandler for ControlService {
             Request::Ping { .. } => Reply::Ok,
             Request::Open { .. } => self.open(),
             Request::Attach { session, .. } => {
-                let effects = self.apply(Input::Attach(session, now));
+                let effects = self.apply(Input::Attach(session.clone(), now));
                 if effects.contains(&Effect::AttachRefused) {
                     Reply::Full
                 } else if matches!(*lock(&self.state), State::Stopped) {
                     Reply::Err
                 } else {
+                    self.drop_if_ended(&session);
                     Reply::Ok
                 }
             }
