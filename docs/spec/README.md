@@ -11,25 +11,22 @@ cd docs/spec
 java -cp <path>/tla2tools.jar tlc2.TLC -metadir <temp dir> -config instance_safety.cfg instance.tla
 ```
 
-## Results (27/12/2026, three sessions, 38,324 distinct states)
+## Results (27/12/2026, three sessions)
 
-| Config | Rule | Result |
-|---|---|---|
-| `instance_safety.cfg` | At most one monitor per project; a live session always has a monitor or its own process on the way | holds |
-| `instance_stops.cfg` | Once all sessions have ended, no monitor is left (without the idle stop) | **fails** |
-| `instance_ghost.cfg` | The same rule as an invariant, for the shortest trace | **fails** |
+| Config | Rule | Before the fix (38,324 distinct states) | Now (253,454) |
+|---|---|---|---|
+| `instance_safety.cfg` | At most one monitor per project; a live session always has a monitor or its own process on the way | holds | holds |
+| `instance_stops.cfg` | Once all sessions have ended, no monitor is left (without the idle stop) | **fails** | holds |
+| `instance_ghost.cfg` | The same rule as an invariant, for the shortest trace | **fails** | holds |
 
 Removing the lock, or joining without attaching, makes the safety config fail, so its pass is not empty.
 
-## What fails
+## What was found, and the fix
 
-A `SessionEnd` detach is sent once. If it arrives before the monitor has recorded that session, it is lost or has no effect, and the session is then attached after it ended:
+A `SessionEnd` detach is sent once. Sent before the monitor had recorded the session, it was lost or had no effect, and the monitor then held the ended session until the 30 minute idle stop (AC-55 asks for the grace period plus 5 s). That happened to the first session, ending before its monitor listened, and to a joining session, ending before its own process had joined.
 
-1. **First session:** it ends before its monitor is listening. The monitor then starts with that session attached.
-2. **Joining session:** it ends before the process it spawned has joined the running monitor. That process then attaches it.
-
-Either way the monitor outlives every session until the 30 minute idle stop, where AC-55 asks for the grace period plus 5 s. Both were reproduced against `app/managed.rs` with temporary tests, which are not committed. The window is short: the session must end while a monitor process is still starting.
+Now the end hook writes an empty `<key>.<session>.ended` marker before it sends the detach, the start hook clears it, and the monitor looks for it after every attach. A stopping monitor removes only markers 10 s old or older: a variant that removes all of them fails `instance_stops.cfg` and `instance_ghost.cfg`, because a process for that session may still be starting.
 
 ## Limits
 
-Not modelled: the idle stop, crashes, the 64 session cap, a session id resumed after it ended, and a start-race loser that gives up after 5 s. Timers have no length in the model.
+Not modelled: the idle stop, crashes, the 64 session cap, a session id resumed after it ended, a start-race loser that gives up after 5 s, and a session that ends while the binary is still being downloaded on first use (no process or hook of ours can write its marker then). Timers and marker ages have no length in the model.
