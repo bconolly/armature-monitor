@@ -424,18 +424,6 @@ mod tests {
         got
     }
 
-    const KINDS: [ActivityKind; 9] = [
-        ActivityKind::Idle,
-        ActivityKind::Thinking,
-        ActivityKind::Waiting,
-        ActivityKind::Reading,
-        ActivityKind::Searching,
-        ActivityKind::Running,
-        ActivityKind::Editing,
-        ActivityKind::Delegating,
-        ActivityKind::Error,
-    ];
-
     /// Each line names one of the two agents and one of the four activities.
     fn assert_spoken_well(got: &[(u64, String)]) {
         let mut last = [None; 2];
@@ -460,7 +448,13 @@ mod tests {
     fn a_rapid_event_stream_is_announced_sparingly_and_without_any_detail() {
         // Ten events a second for two minutes, each agent's kind moving on every 2 s.
         let events: Vec<_> = (0..1_200)
-            .map(|i| (i % 2, KINDS[(i / 20 + i % 2) % 9], 100))
+            .map(|i| {
+                (
+                    i % 2,
+                    ActivityKind::ALL[(i / 20 + i % 2) % ActivityKind::ALL.len()],
+                    100,
+                )
+            })
             .collect();
         let got = heard(&events);
         assert_spoken_well(&got);
@@ -471,7 +465,7 @@ mod tests {
         #[test]
         fn no_event_stream_speaks_a_detail_or_one_agent_twice_within_the_gap(
             events in prop::collection::vec(
-                (0usize..2, prop::sample::select(KINDS.to_vec()), 0u64..2_500), 1..60)
+                (0usize..2, prop::sample::select(ActivityKind::ALL.to_vec()), 0u64..2_500), 1..60)
         ) {
             assert_spoken_well(&heard(&events));
         }
