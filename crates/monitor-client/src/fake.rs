@@ -46,6 +46,12 @@ impl FakeDom {
     pub fn children_of(&self, id: usize) -> Vec<usize> {
         self.nodes.borrow()[id].children.clone()
     }
+
+    /// The text of each child of `id`, in order.
+    pub fn child_texts(&self, id: usize) -> Vec<String> {
+        let t = self.texts();
+        self.children_of(id).iter().map(|c| t[*c].clone()).collect()
+    }
 }
 
 impl Dom for FakeDom {

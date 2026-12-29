@@ -316,11 +316,7 @@ mod tests {
             ts_ms: 1_000,
         }));
         announce(&dom, &region, &mut a, &rows(&s));
-        let said: Vec<_> = dom
-            .children_of(region)
-            .iter()
-            .map(|c| dom.texts()[*c].clone())
-            .collect();
+        let said = dom.child_texts(region);
         assert_eq!(said, ["dev started editing src/a.rs (hook edit)"]);
     }
 
@@ -359,11 +355,7 @@ mod tests {
             .iter()
             .all(|x| x.file.as_deref() == Some("/work/src/<b>.rs")));
         announce(&dom, &region, &mut a, &r);
-        let said: Vec<_> = dom
-            .children_of(region)
-            .iter()
-            .map(|c| dom.texts()[*c].clone())
-            .collect();
+        let said = dom.child_texts(region);
         assert_eq!(
             said,
             [
@@ -407,11 +399,7 @@ mod tests {
         });
         let dom = FakeDom::with_containers();
         render(&dom, &0, &rows(&s));
-        let li = dom.children_of(0)[0];
-        dom.children_of(li)
-            .iter()
-            .map(|c| dom.texts()[*c].clone())
-            .collect()
+        dom.child_texts(dom.children_of(0)[0])
     }
 
     /// Name, state, role line and then the activity words, when there are any.
@@ -507,11 +495,7 @@ mod tests {
         render(&dom, &list, &rs);
         assert_eq!(dom.children_of(list).len(), 1);
         let li = dom.children_of(list)[0];
-        let texts: Vec<_> = dom
-            .children_of(li)
-            .iter()
-            .map(|c| dom.texts()[*c].clone())
-            .collect();
+        let texts = dom.child_texts(li);
         assert_eq!(texts, ["dev", "working", "using Edit"]);
     }
 }
