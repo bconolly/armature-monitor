@@ -28,3 +28,7 @@ test_*                     @bconolly
 *_tests.*                  @bconolly
 *.test.*                   @bconolly
 *.spec.*                   @bconolly
+# What the security job reads to decide what passes.
+/.gitleaksignore           @bconolly
+/.gitleaks.toml            @bconolly
+/deny.toml                 @bconolly

@@ -161,3 +161,98 @@ fn browser_crates_are_pinned_exactly() {
         assert!(line.contains("\"="), "{name} is not an exact pin: {line}");
     }
 }
+
+/// Whether a `.gitleaksignore` line is blank, a comment, or one whole fingerprint
+/// (`commit:path:rule:line`). A bare path or rule would hide every later secret there.
+fn ignore_line_ok(line: &str) -> bool {
+    if line.is_empty() || line.starts_with('#') {
+        return true;
+    }
+    let parts: Vec<_> = line.split(':').collect();
+    let [commit, path, rule, number] = parts[..] else {
+        return false;
+    };
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    let rule_byte = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+    commit.len() == 40
+        && commit.bytes().all(hex)
+        && !path.is_empty()
+        && !path.contains(['*', '?'])
+        && !rule.is_empty()
+        && rule.bytes().all(rule_byte)
+        && !number.starts_with(['0', '+'])
+        && number.bytes().all(|b| b.is_ascii_digit())
+        && !number.is_empty()
+}
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+#[test]
+fn gitleaksignore_holds_only_comments_and_whole_fingerprints() {
+    let text = include_str!("../../../.gitleaksignore");
+    for line in text.lines() {
+        assert!(
+            ignore_line_ok(line),
+            "too broad for .gitleaksignore: {line}"
+        );
+    }
+}
+
+#[test]
+fn a_broad_ignore_entry_is_refused() {
+    for line in [
+        "src/lib.rs".to_string(),
+        "private-key".to_string(),
+        "src/lib.rs:private-key:32".to_string(),
+        "0123456:src/lib.rs:private-key:32".to_string(),
+        format!("{COMMIT}:src/*.rs:private-key:32"),
+        format!("{COMMIT}:src/lib.rs:private-key:0"),
+        format!("{COMMIT}:src/lib.rs:private-key"),
+        format!("{COMMIT}:src/lib.rs:private-key:32:more"),
+    ] {
+        assert!(!ignore_line_ok(&line), "{line} passed");
+    }
+}
+
+// A config file can allow a whole path or rule, so there must be none.
+#[test]
+fn there_is_no_gitleaks_config_file() {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.gitleaks.toml");
+    assert!(!std::path::Path::new(file).exists());
+}
+
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn every_whole_fingerprint_passes(
+            commit in "[0-9a-f]{40}",
+            path in "[^:*?\r\n]{1,40}",
+            rule in "[a-z0-9-]{1,30}",
+            number in 1u32..,
+        ) {
+            let line = format!("{commit}:{path}:{rule}:{number}");
+            prop_assert!(ignore_line_ok(&line), "{}", line);
+        }
+
+        #[test]
+        fn fewer_than_four_parts_never_passes(
+            parts in prop::collection::vec("[0-9a-z/.*-]{1,40}", 1..4),
+        ) {
+            let line = parts.join(":");
+            prop_assert!(!ignore_line_ok(&line), "{}", line);
+        }
+
+        #[test]
+        fn an_accepted_entry_names_a_commit_and_a_line(line in "\\PC{0,80}") {
+            if ignore_line_ok(&line) && !line.is_empty() && !line.starts_with('#') {
+                let parts: Vec<_> = line.split(':').collect();
+                prop_assert_eq!(parts.len(), 4);
+                prop_assert_eq!(parts[0].len(), 40);
+                prop_assert!(parts[3].parse::<u128>().map_or(true, |n| n > 0));
+            }
+        }
+    }
+}
