@@ -1,11 +1,13 @@
 //! Per-frame animation state for the crab scene: when each crab woke and when each beam began,
-//! turned into curve values by the pure curves in `monitor_core::anim`. No clock, no GPU: the
-//! caller passes the time in, so native tests drive it with plain numbers.
+//! turned into curve values and poses by the pure curves in `monitor_core::anim`. No clock, no
+//! GPU: the caller passes the time in, so native tests drive it with plain numbers.
 
-use monitor_core::anim::{flow_phase, progress, Curve};
+use super::CrabSpec;
+use monitor_core::anim::{flow_phase, pose, progress, sleeping_pose, Curve, Pose};
 use monitor_core::scene::AgentState;
+use std::collections::HashMap;
 
-/// How far one crab's animations have run. Asleep crabs sit still: `hop` 1, `glow` 0.
+/// How far one crab's one-shot animations have run. Asleep crabs have `hop` 1 and `glow` 0.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CrabAnim {
     pub hop: f32,
@@ -30,6 +32,8 @@ const SETTLED_BEAM: BeamAnim = BeamAnim {
 pub struct FrameAnim {
     pub reduced: bool,
     pub crabs: Vec<CrabAnim>,
+    /// Where each crab is in its loop, in scene order.
+    pub poses: Vec<Pose>,
     pub beams: Vec<BeamAnim>,
 }
 
@@ -46,29 +50,35 @@ impl FrameAnim {
         })
     }
 
+    /// The pose of crab `i` (scene order).
+    pub fn pose(&self, i: usize) -> Pose {
+        self.poses.get(i).copied().unwrap_or_default()
+    }
+
     /// Beam `n`, counting writing crabs in scene order.
     pub fn beam(&self, n: usize) -> BeamAnim {
         self.beams.get(n).copied().unwrap_or(SETTLED_BEAM)
     }
 }
 
-/// Remembers when each crab last woke and when each writer last began, by scene index.
-#[derive(Debug, Default)]
-pub struct Tracker {
-    awake_since: Vec<Option<f64>>,
-    writing_since: Vec<Option<f64>>,
+/// The server ticks every second. Past this with no news the feed has stalled, and looping on
+/// would show an agent busy with no evidence of it.
+pub const STALE_MS: f64 = 3_500.0;
+/// Spreads the loops of different crabs so they do not move as one.
+const SPREAD_MS: u64 = 10_000;
+
+/// When one crab last woke and last began writing.
+#[derive(Debug, Clone, Copy, Default)]
+struct Clock {
+    awake_since: Option<f64>,
+    writing_since: Option<f64>,
 }
 
-fn stamp(slots: &mut Vec<Option<f64>>, on: impl Iterator<Item = bool>, now: f64) {
-    let on: Vec<bool> = on.collect();
-    slots.resize(on.len(), None);
-    for (slot, on) in slots.iter_mut().zip(on) {
-        *slot = match (on, *slot) {
-            (true, None) => Some(now),
-            (true, kept) => kept,
-            (false, _) => None,
-        };
-    }
+/// Remembers each crab's clocks by its key, so they follow it when the scene reorders.
+#[derive(Debug, Default)]
+pub struct Tracker {
+    clocks: HashMap<u64, Clock>,
+    updated_ms: Option<f64>,
 }
 
 fn since(t: Option<f64>, now: f64) -> f32 {
@@ -76,109 +86,152 @@ fn since(t: Option<f64>, now: f64) -> f32 {
 }
 
 impl Tracker {
-    /// Records the states of the crabs now on screen: a crab that has just woken starts its hop
-    /// and glow, a crab that has just begun writing starts its beam.
-    pub fn update(&mut self, states: &[AgentState], now_ms: f64) {
-        stamp(
-            &mut self.awake_since,
-            states.iter().map(|s| *s != AgentState::Asleep),
-            now_ms,
-        );
-        let writing = states.iter().map(|s| *s == AgentState::Writing);
-        // Beams are indexed by writer, so key the clock by crab index and read it back in order.
-        stamp(&mut self.writing_since, writing, now_ms);
+    /// Records the crabs now on screen: one that has just woken starts its hop and glow, one
+    /// that has just begun writing starts its beam. Crabs no longer on screen are forgotten.
+    pub fn update(&mut self, specs: &[CrabSpec], now_ms: f64) {
+        self.updated_ms = Some(now_ms);
+        let mut clocks = HashMap::with_capacity(specs.len());
+        for s in specs {
+            let old = self.clocks.get(&s.key).copied().unwrap_or_default();
+            let start = |on: bool, kept: Option<f64>| on.then(|| kept.unwrap_or(now_ms));
+            clocks.insert(
+                s.key,
+                Clock {
+                    awake_since: start(s.state != AgentState::Asleep, old.awake_since),
+                    writing_since: start(s.state == AgentState::Writing, old.writing_since),
+                },
+            );
+        }
+        self.clocks = clocks;
     }
 
-    pub fn sample(&self, states: &[AgentState], now_ms: f64, reduced: bool) -> FrameAnim {
-        let crabs = states
+    fn stalled(&self, now_ms: f64) -> bool {
+        self.updated_ms.is_some_and(|t| now_ms - t > STALE_MS)
+    }
+
+    fn clock(&self, key: u64) -> Clock {
+        self.clocks.get(&key).copied().unwrap_or_default()
+    }
+
+    /// The frame at `now_ms`. Under reduced motion, or once the feed has stalled, every loop
+    /// is at rest.
+    pub fn sample(&self, specs: &[CrabSpec], now_ms: f64, reduced: bool) -> FrameAnim {
+        let still = reduced || self.stalled(now_ms);
+        let crabs = specs
             .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                if *s == AgentState::Asleep {
+            .map(|s| {
+                if s.state == AgentState::Asleep {
                     return CrabAnim {
                         hop: 1.0,
                         glow: 0.0,
                     };
                 }
-                let t = since(self.awake_since.get(i).copied().flatten(), now_ms);
+                let t = since(self.clock(s.key).awake_since, now_ms);
                 CrabAnim {
                     hop: progress(Curve::Hop, t, reduced),
                     glow: progress(Curve::Glow, t, reduced),
                 }
             })
             .collect();
-        let beams = states
+        let poses = specs
             .iter()
-            .enumerate()
-            .filter(|(_, s)| **s == AgentState::Writing)
-            .map(|(i, _)| {
-                let t = since(self.writing_since.get(i).copied().flatten(), now_ms);
+            .map(|s| {
+                let t = now_ms + (s.key % SPREAD_MS) as f64;
+                if s.state == AgentState::Asleep {
+                    sleeping_pose(t, still)
+                } else {
+                    pose(s.kind, t, still)
+                }
+            })
+            .collect();
+        let beams = specs
+            .iter()
+            .filter(|s| s.state == AgentState::Writing)
+            .map(|s| {
+                let t = since(self.clock(s.key).writing_since, now_ms);
                 BeamAnim {
                     reveal: progress(Curve::Reveal, t, reduced),
-                    phase: flow_phase(now_ms, reduced),
+                    phase: flow_phase(now_ms, still),
                 }
             })
             .collect();
         FrameAnim {
             reduced,
             crabs,
+            poses,
             beams,
         }
     }
 
-    /// True while another frame will look different: a curve still running, or a beam flowing.
-    /// Never true under reduced motion, so an idle or reduced page schedules no frames.
-    pub fn animating(&self, states: &[AgentState], now_ms: f64, reduced: bool) -> bool {
-        if reduced {
-            return false;
-        }
-        let a = self.sample(states, now_ms, false);
-        a.crabs
-            .iter()
-            .zip(states)
-            .any(|(c, s)| *s != AgentState::Asleep && (c.hop < 1.0 || c.glow < 1.0))
-            || !a.beams.is_empty()
+    /// True while another frame will look different: any crab on screen loops. Never true
+    /// under reduced motion or a stalled feed, so those pages schedule no frames.
+    pub fn animating(&self, specs: &[CrabSpec], now_ms: f64, reduced: bool) -> bool {
+        !reduced && !specs.is_empty() && !self.stalled(now_ms)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use monitor_core::anim::{rest_pose, FLOW_PERIOD_MS};
+    use monitor_core::persona::persona_for;
+    use monitor_core::ActivityKind;
     use proptest::prelude::*;
     use AgentState::*;
+
+    /// Crabs keyed by their place, all idle.
+    fn crabs(states: &[AgentState]) -> Vec<CrabSpec> {
+        states
+            .iter()
+            .enumerate()
+            .map(|(i, s)| crab(i as u64, *s, ActivityKind::Idle))
+            .collect()
+    }
+
+    fn crab(key: u64, state: AgentState, kind: ActivityKind) -> CrabSpec {
+        CrabSpec {
+            look: persona_for(""),
+            state,
+            key,
+            kind,
+        }
+    }
 
     #[test]
     fn a_woken_crab_hops_and_glows_from_zero_to_one() {
         let mut t = Tracker::default();
-        t.update(&[Asleep], 0.0);
-        t.update(&[Working], 1000.0);
-        let start = t.sample(&[Working], 1000.0, false).crabs[0];
+        t.update(&crabs(&[Asleep]), 0.0);
+        t.update(&crabs(&[Working]), 1000.0);
+        let start = t.sample(&crabs(&[Working]), 1000.0, false).crabs[0];
         assert_eq!((start.hop, start.glow), (0.0, 0.0));
-        let end = t.sample(&[Working], 1000.0 + 5000.0, false).crabs[0];
+        let end = t.sample(&crabs(&[Working]), 1000.0 + 5000.0, false).crabs[0];
         assert_eq!((end.hop, end.glow), (1.0, 1.0));
     }
 
     #[test]
     fn a_sleeper_is_still_and_unlit_and_rewaking_restarts_the_hop() {
         let mut t = Tracker::default();
-        t.update(&[Working], 0.0);
+        t.update(&crabs(&[Working]), 0.0);
         assert_eq!(
-            t.sample(&[Asleep], 9999.0, false).crabs[0],
+            t.sample(&crabs(&[Asleep]), 9999.0, false).crabs[0],
             CrabAnim {
                 hop: 1.0,
                 glow: 0.0
             }
         );
-        t.update(&[Asleep], 5000.0);
-        t.update(&[Working], 6000.0);
-        assert_eq!(t.sample(&[Working], 6000.0, false).crabs[0].hop, 0.0);
+        t.update(&crabs(&[Asleep]), 5000.0);
+        t.update(&crabs(&[Working]), 6000.0);
+        assert_eq!(
+            t.sample(&crabs(&[Working]), 6000.0, false).crabs[0].hop,
+            0.0
+        );
     }
 
     #[test]
     fn reduced_motion_is_settled_at_once_and_needs_no_frames() {
         let mut t = Tracker::default();
-        t.update(&[Writing], 100.0);
-        let a = t.sample(&[Writing], 100.0, true);
+        t.update(&crabs(&[Writing]), 100.0);
+        let a = t.sample(&crabs(&[Writing]), 100.0, true);
         assert_eq!(
             a.crabs[0],
             CrabAnim {
@@ -193,32 +246,81 @@ mod tests {
                 phase: 0.0
             }
         );
-        assert!(!t.animating(&[Writing], 100.0, true));
+        assert!(!t.animating(&crabs(&[Writing]), 100.0, true));
     }
 
     #[test]
-    fn frames_continue_while_a_beam_flows_and_stop_when_all_settles() {
+    fn frames_continue_while_crabs_are_on_screen_and_the_feed_is_live() {
         let mut t = Tracker::default();
-        t.update(&[Writing, Asleep], 0.0);
-        assert!(
-            t.animating(&[Writing, Asleep], 60_000.0, false),
-            "beams flow forever"
+        for states in [&[Writing, Asleep][..], &[Working, Working], &[Asleep]] {
+            t.update(&crabs(states), 60_000.0);
+            assert!(t.animating(&crabs(states), 61_000.0, false), "{states:?}");
+        }
+        t.update(&[], 60_000.0);
+        assert!(!t.animating(&[], 60_000.0, false));
+    }
+
+    #[test]
+    fn a_stalled_feed_rests_every_crab_and_stops_the_loop() {
+        let mut t = Tracker::default();
+        let on = crabs(&[Writing, Asleep]);
+        t.update(&on, 1000.0);
+        let late = 1000.0 + STALE_MS + 1.0;
+        assert!(!t.animating(&on, late, false));
+        let a = t.sample(&on, late, false);
+        assert_eq!(a.beams[0], SETTLED_BEAM);
+        assert_eq!(a.poses, [Pose::REST, Pose::REST]);
+        t.update(&on, late);
+        assert!(t.animating(&on, late, false), "the next tick resumes");
+    }
+
+    #[test]
+    fn each_crab_moves_by_its_state_and_kind() {
+        let on = [
+            crab(0, Working, ActivityKind::Waiting),
+            crab(0, Asleep, ActivityKind::Idle),
+        ];
+        let mut t = Tracker::default();
+        t.update(&on, 700.0);
+        let a = t.sample(&on, 700.0, false);
+        assert_eq!(a.pose(0), pose(ActivityKind::Waiting, 700.0, false));
+        assert_eq!(a.pose(1), sleeping_pose(700.0, false));
+        let still = t.sample(&on, 700.0, true);
+        assert_eq!(still.pose(0), rest_pose(ActivityKind::Waiting));
+        assert_eq!(still.pose(1), Pose::REST);
+        assert_eq!(FrameAnim::settled().pose(9), Pose::REST);
+    }
+
+    #[test]
+    fn a_crab_keeps_its_clock_when_the_scene_reorders() {
+        let (old, new) = (
+            crab(1, Writing, ActivityKind::Idle),
+            crab(2, Writing, ActivityKind::Idle),
         );
-        t.update(&[Working, Working], 60_000.0);
-        assert!(
-            t.animating(&[Working, Working], 60_000.0, false),
-            "crab 1 just woke"
-        );
-        assert!(!t.animating(&[Working, Working], 70_000.0, false));
-        assert!(!t.animating(&[], 0.0, false));
+        let mut t = Tracker::default();
+        t.update(&[old], 0.0);
+        t.update(&[new, old], 1000.0);
+        let a = t.sample(&[new, old], 1000.0, false);
+        assert_eq!(a.crabs[0].hop, 0.0, "the newcomer starts from the bench");
+        assert_eq!(a.beams[0].reveal, 0.0);
+        assert!(a.crabs[1].hop > 0.9 && a.beams[1].reveal > 0.9, "{a:?}");
+    }
+
+    #[test]
+    fn dashes_do_not_step_on_a_long_running_tab() {
+        let now = 1_900_000.0 * FLOW_PERIOD_MS + 14.0;
+        let mut t = Tracker::default();
+        let on = crabs(&[Writing]);
+        t.update(&on, now);
+        assert!((t.sample(&on, now, false).beams[0].phase - 0.01).abs() < 1e-5);
     }
 
     #[test]
     fn beams_follow_writers_in_scene_order() {
         let mut t = Tracker::default();
-        t.update(&[Working, Writing], 0.0);
-        t.update(&[Writing, Writing], 1000.0);
-        let a = t.sample(&[Writing, Writing], 1000.0, false);
+        t.update(&crabs(&[Working, Writing]), 0.0);
+        t.update(&crabs(&[Writing, Writing]), 1000.0);
+        let a = t.sample(&crabs(&[Writing, Writing]), 1000.0, false);
         assert_eq!(a.beams.len(), 2);
         assert_eq!(a.beams[0].reveal, 0.0, "crab 0 began writing just now");
         assert!(
@@ -241,8 +343,10 @@ mod tests {
             for (v, dt) in &steps {
                 now += dt;
                 let states = to(v);
-                t.update(&states, now);
-                let a = t.sample(&states, now, reduced);
+                let on = crabs(&states);
+                t.update(&on, now);
+                let a = t.sample(&on, now, reduced);
+                prop_assert_eq!(a.poses.len(), on.len());
                 prop_assert_eq!(a.crabs.len(), states.len());
                 for c in &a.crabs {
                     prop_assert!((0.0..=1.0).contains(&c.hop) && (0.0..=1.0).contains(&c.glow));
@@ -253,7 +357,7 @@ mod tests {
                 if reduced {
                     let end = |s: &AgentState| if *s == Asleep { 0.0 } else { 1.0 };
                     prop_assert!(a.crabs.iter().zip(&states).all(|(c, s)| c.hop == 1.0 && c.glow == end(s)));
-                    prop_assert!(!t.animating(&states, now, true));
+                    prop_assert!(!t.animating(&on, now, true));
                 }
             }
         }

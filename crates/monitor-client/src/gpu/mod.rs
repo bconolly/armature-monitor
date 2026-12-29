@@ -15,7 +15,9 @@ use crate::roster::rows;
 use anim::{FrameAnim, Tracker};
 use monitor_core::persona::{persona_for, Persona};
 use monitor_core::scene::{layout, AgentState, Scene};
-use monitor_core::Snapshot;
+use monitor_core::{ActivityKind, Snapshot};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 /// The most crabs drawn. The snapshot holds up to this many agent records and as many
 /// activity-only names, so the roster can hold twice this; the cap keeps per-frame work bounded.
@@ -36,11 +38,14 @@ pub enum Unavailable {
     NoDevice,
 }
 
-/// One crab to draw: the agent's look and whether it is awake.
+/// One crab to draw: the agent's look, whether it is awake and what it is doing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CrabSpec {
     pub look: Persona,
     pub state: AgentState,
+    /// Stays with the agent however the scene is ordered. A hash, so no name leaves the roster.
+    pub key: u64,
+    pub kind: ActivityKind,
 }
 
 /// How long after its latest edit an awake agent still counts as writing.
@@ -57,8 +62,20 @@ fn is_writing(snap: &Snapshot, name: &str) -> bool {
     })
 }
 
-/// The crabs for a snapshot, at most [`MAX_AGENTS`], in roster order. Only the persona and
-/// state leave here: names never reach the renderer.
+fn key_of(name: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    name.hash(&mut h);
+    h.finish()
+}
+
+/// What `name` shows; idle for a sleeper or an agent not yet seen.
+fn kind_of(snap: &Snapshot, name: &str) -> ActivityKind {
+    let seen = snap.activity.iter().find(|a| a.name == name);
+    seen.and_then(|a| a.kind()).unwrap_or_default()
+}
+
+/// The crabs for a snapshot, at most [`MAX_AGENTS`], in roster order. Names never reach the
+/// renderer: only the persona, state, kind and a hash of the name leave here.
 pub fn crab_specs(snap: &Snapshot) -> Vec<CrabSpec> {
     rows(snap)
         .iter()
@@ -70,6 +87,8 @@ pub fn crab_specs(snap: &Snapshot) -> Vec<CrabSpec> {
                 "working" | "reviewing" => AgentState::Working,
                 _ => AgentState::Asleep,
             },
+            key: key_of(&r.name),
+            kind: kind_of(snap, &r.name),
         })
         .collect()
 }
@@ -189,7 +208,7 @@ impl<R: Renderer> Stage<R> {
     pub fn set_specs_at(&mut self, specs: Vec<CrabSpec>, now_ms: f64) {
         self.specs = specs;
         self.now_ms = now_ms;
-        self.tracker.update(&self.states(), now_ms);
+        self.tracker.update(shown(&self.specs), now_ms);
         self.redraw();
     }
 
@@ -209,25 +228,17 @@ impl<R: Renderer> Stage<R> {
         self.renderer.is_some()
             && self
                 .tracker
-                .animating(&self.states(), self.now_ms, self.reduced)
+                .animating(shown(&self.specs), self.now_ms, self.reduced)
     }
 
     pub fn renderer(&self) -> Option<&R> {
         self.renderer.as_ref()
     }
 
-    fn states(&self) -> Vec<AgentState> {
-        self.specs
-            .iter()
-            .take(MAX_AGENTS)
-            .map(|s| s.state)
-            .collect()
-    }
-
     fn redraw(&mut self) {
         let anim = self
             .tracker
-            .sample(&self.states(), self.now_ms, self.reduced);
+            .sample(shown(&self.specs), self.now_ms, self.reduced);
         if let Some(r) = self.renderer.as_mut() {
             r.frame(&FrameView::build_at(
                 CANVAS_W as f32,
@@ -237,6 +248,11 @@ impl<R: Renderer> Stage<R> {
             ));
         }
     }
+}
+
+/// The crabs that are drawn. Borrows only the list, so the tracker can be updated beside it.
+fn shown(specs: &[CrabSpec]) -> &[CrabSpec] {
+    &specs[..specs.len().min(MAX_AGENTS)]
 }
 
 /// Shows the banner in `host`, as text. The canvas is never created on this path.
@@ -323,13 +339,19 @@ mod tests {
         assert!(!dom.tags().iter().any(|t| t == "canvas"));
     }
 
+    fn spec(name: &str, state: AgentState) -> CrabSpec {
+        CrabSpec {
+            look: persona_for(name),
+            state,
+            key: key_of(name),
+            kind: ActivityKind::Idle,
+        }
+    }
+
     #[test]
     fn noop_renderer_records_each_frame() {
         let mut r = NoopRenderer::default();
-        let spec = CrabSpec {
-            look: persona_for("developer"),
-            state: AgentState::Working,
-        };
+        let spec = spec("developer", AgentState::Working);
         let a = FrameView::build(800.0, 600.0, &[spec]);
         r.frame(&a);
         r.frame(&FrameView::build(800.0, 600.0, &[]));
@@ -340,10 +362,7 @@ mod tests {
 
     #[test]
     fn stage_draws_the_latest_crabs_once_a_renderer_attaches() {
-        let spec = CrabSpec {
-            look: persona_for("judge"),
-            state: AgentState::Working,
-        };
+        let spec = spec("judge", AgentState::Working);
         let mut stage = Stage::<NoopRenderer>::default();
         stage.set_specs(vec![spec]);
         assert!(stage.renderer().is_none());
@@ -386,13 +405,7 @@ mod tests {
             .collect();
         assert_eq!(rows(&s).len(), 2 * MAX_AGENTS, "roster alone is not capped");
         assert_eq!(crab_specs(&s).len(), MAX_AGENTS);
-        let many = vec![
-            CrabSpec {
-                look: persona_for(""),
-                state: AgentState::Asleep
-            };
-            500
-        ];
+        let many = vec![spec("", AgentState::Asleep); 500];
         assert_eq!(
             FrameView::build(800.0, 600.0, &many).instances.len(),
             MAX_AGENTS
@@ -490,6 +503,25 @@ mod tests {
     }
 
     #[test]
+    fn a_crab_carries_its_agents_kind_under_a_key_of_its_own() {
+        let mut s = snap_with_agents(2);
+        s.apply(&Event::Tick { now_ms: 1_000 });
+        let name = s.agents[1].name.clone();
+        s.apply(&Event::Activity {
+            agent: name,
+            ts_ms: 1_000,
+            kind: ActivityKind::Running,
+            detail: None,
+            tool: None,
+        });
+        let v = crab_specs(&s);
+        assert_eq!(v[0].kind, ActivityKind::Idle);
+        assert_eq!(v[1].kind, ActivityKind::Running);
+        assert_ne!(v[0].key, v[1].key);
+        assert_eq!(v, crab_specs(&s), "keys are stable");
+    }
+
+    #[test]
     fn one_crab_per_agent_below_the_cap() {
         assert_eq!(crab_specs(&snap_with_agents(5)).len(), 5);
         assert!(crab_specs(&Snapshot::default()).is_empty());
@@ -498,7 +530,7 @@ mod tests {
     proptest! {
         #[test]
         fn frame_never_has_more_than_the_cap(n in 0usize..200) {
-            let spec = CrabSpec { look: persona_for(""), state: AgentState::Working };
+            let spec = spec("", AgentState::Working);
             let v = FrameView::build(640.0, 480.0, &vec![spec; n]);
             prop_assert_eq!(v.instances.len(), n.min(MAX_AGENTS));
             prop_assert_eq!(v.scene.crabs.len(), n.min(MAX_AGENTS));
