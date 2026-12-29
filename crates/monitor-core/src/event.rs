@@ -397,7 +397,7 @@ impl Snapshot {
             self.now_ms,
             self.active_window_ms,
         );
-        self.activity[i].observe(doing, self.now_ms);
+        self.activity[i].observe(doing, ts_ms, self.now_ms, self.active_window_ms);
     }
 }
 
@@ -858,6 +858,26 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_record_does_not_change_an_awake_agents_kind() {
+        let mut s = at(100_000);
+        s.apply(&doing("developer", 100_000, ActivityKind::Running, None));
+        s.apply(&doing("developer", 1_000, ActivityKind::Error, None));
+        s.apply(&Event::Tick { now_ms: 101_000 });
+        s.apply(&Event::Tick { now_ms: 110_000 });
+        assert_eq!(kind_of(&s), Some(ActivityKind::Running));
+    }
+
+    #[test]
+    fn a_record_stamped_just_before_the_newest_one_still_counts() {
+        let mut s = at(100_000);
+        s.apply(&doing("developer", 100_000, ActivityKind::Thinking, None));
+        s.apply(&doing("developer", 99_000, ActivityKind::Error, None));
+        s.apply(&Event::Tick { now_ms: 101_000 });
+        s.apply(&Event::Tick { now_ms: 103_000 });
+        assert_eq!(kind_of(&s), Some(ActivityKind::Error));
+    }
+
+    #[test]
     fn only_the_main_agent_waits_for_the_owner() {
         let mut s = at(1_000);
         s.apply(&doing("main", 1_000, ActivityKind::Waiting, None));
@@ -926,6 +946,31 @@ mod tests {
                     }),
                 (0u64..200_000).prop_map(|now_ms| Event::Tick { now_ms }),
             ]
+        }
+
+        /// Few names and times close together, so agents are usually awake.
+        fn arb_awake_event() -> impl Strategy<Value = Event> {
+            let who = prop::sample::select(vec!["main", "developer", "code-reviewer"]);
+            prop_oneof![
+                3 => (who, 0u64..20_000, arb_kind(), arb_detail()).prop_map(
+                    |(agent, ts_ms, kind, detail)| Event::Activity {
+                        agent: agent.into(),
+                        ts_ms,
+                        kind,
+                        detail,
+                    }
+                ),
+                1 => (0u64..20_000).prop_map(|now_ms| Event::Tick { now_ms }),
+            ]
+        }
+
+        fn awake_snapshot(events: &[Event]) -> Snapshot {
+            let mut s = Snapshot::default();
+            s.apply(&Event::Tick { now_ms: 10_000 });
+            for e in events {
+                s.apply(e);
+            }
+            s
         }
 
         // Small id pools force collisions so upsert and de-dup paths run.
@@ -1271,6 +1316,33 @@ mod tests {
                 let mut twice = once.clone();
                 twice.apply(&e);
                 prop_assert_eq!(once, twice);
+            }
+
+            #[test]
+            fn apply_is_idempotent_while_agents_are_awake(
+                events in proptest::collection::vec(arb_awake_event(), 0..40),
+                e in arb_awake_event(),
+            ) {
+                let mut once = awake_snapshot(&events);
+                once.apply(&e);
+                let mut twice = once.clone();
+                twice.apply(&e);
+                prop_assert_eq!(once, twice);
+            }
+
+            #[test]
+            fn a_record_older_than_the_window_changes_no_kind(
+                events in proptest::collection::vec(arb_awake_event(), 0..40),
+                age in 1u64..100_000, kind in arb_kind(),
+            ) {
+                let mut s = awake_snapshot(&events);
+                // Far enough on that a record can be older than the window.
+                s.apply(&Event::Tick { now_ms: 200_000 });
+                s.apply(&seen("developer", 200_000));
+                let ts_ms = 200_000 - s.active_window_ms - age.min(100_000);
+                let before = s.activity.clone();
+                s.apply(&Event::Activity { agent: "developer".into(), ts_ms, kind, detail: None });
+                prop_assert_eq!(s.activity, before);
             }
 
             #[test]
