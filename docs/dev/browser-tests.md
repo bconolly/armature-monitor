@@ -29,6 +29,6 @@ Use it from a test with `mod common;`, as `tests/browser_smoke.rs` does.
 ## Findings
 
 - The page makes one request that returns 404 (`/favicon.ico`), which Chrome logs as a console error. The smoke test filters it by URL. Serving a favicon or a `<link rel="icon" href="data:,">` would remove the need; logged for the main session.
-- Normal Chrome cannot start inside a macOS Seatbelt sandbox. When `SANDBOX_RUNTIME` is set on macOS the harness runs the pinned `chrome-headless-shell` instead, as one process with software WebGPU (`plan_launch`), and fails if it is not installed. An explicit `CHROME` still wins and gets the same flags. Setup is in the README.
+- Normal Chrome cannot start inside a macOS Seatbelt sandbox. When `SANDBOX_RUNTIME` is set on macOS the harness runs the pinned `chrome-headless-shell` instead, as one process with software WebGPU (`plan_launch`), and fails if it is not installed. In one process there is no separate renderer sandbox, so containment there relies on the Bash sandbox. An explicit `CHROME` still wins and gets the same flags. Setup is in the README.
 - Parallel runs are fine: each test has its own Chrome profile and debugging port.
 - GitHub-hosted Ubuntu runners include Chrome, so the smoke test will run in CI, with the sandbox on.
