@@ -1,9 +1,9 @@
 //! The agent roster: one row per agent with its state as real text.
 
 use crate::Dom;
-use monitor_core::announce::{editing, editing_source, label, Announcer, Entry, State};
+use monitor_core::announce::{editing, editing_source, label, Announcer, Entry};
 use monitor_core::persona::persona_for;
-use monitor_core::{Activity, AgentActivity, AgentStatus, Snapshot};
+use monitor_core::{Activity, ActivityKind, AgentActivity, AgentStatus, Snapshot};
 
 pub const LIST_ID: &str = "roster";
 /// The polite live region. The list above is the per-agent label (name, state
@@ -16,6 +16,8 @@ pub struct Row {
     pub state: &'static str,
     /// Role line: what an awake agent is doing. Asleep and done agents have none.
     pub detail: Option<String>,
+    /// What an awake agent is doing.
+    pub kind: Option<ActivityKind>,
     /// The activity in words, as [`label`] gives it.
     pub activity: Option<String>,
     /// The file being edited, for the announcement; the list does not show it.
@@ -38,10 +40,14 @@ fn role_line(name: &str, tool: Option<&str>) -> String {
     tool.map_or_else(|| persona_for(name).role.into(), |t| format!("using {t}"))
 }
 
-/// The activity words of an agent's row; `held` is its activity entry.
-fn words(held: Option<&AgentActivity>, file: Option<&str>) -> Option<String> {
-    let held = held?;
-    label(held.kind()?, held.detail(), file)
+/// What an agent is doing and that in words; `held` is its activity entry.
+fn doing(
+    held: Option<&AgentActivity>,
+    file: Option<&str>,
+) -> (Option<ActivityKind>, Option<String>) {
+    let kind = held.and_then(AgentActivity::kind);
+    let words = held.zip(kind).and_then(|(h, k)| label(k, h.detail(), file));
+    (kind, words)
 }
 
 /// Agents with a record come first, then agents known only from transcript
@@ -55,11 +61,13 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
         let held = entry.and_then(|x| x.last_tool.as_deref());
         let detail = awake.then(|| role_line(&a.name, a.last_tool.as_deref().or(held)));
         let file = editing(snap, &a.name).map(String::from);
+        let (kind, activity) = doing(entry.filter(|_| awake), file.as_deref());
         Row {
             name: a.name.clone(),
             state,
             detail,
-            activity: words(entry.filter(|_| awake), file.as_deref()),
+            kind,
+            activity,
             file,
             source: editing_source(snap, &a.name),
         }
@@ -70,12 +78,14 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
         .filter(|x| !snap.agents.iter().any(|a| a.name == x.name))
         .map(|x| {
             let file = editing(snap, &x.name).map(String::from);
+            let (kind, activity) = doing(Some(x), file.as_deref());
             Row {
                 name: x.name.clone(),
                 state: state_text(None, x.state),
                 detail: (x.state != Activity::Asleep)
                     .then(|| role_line(&x.name, x.last_tool.as_deref())),
-                activity: words(Some(x), file.as_deref()),
+                kind,
+                activity,
                 file,
                 source: editing_source(snap, &x.name),
             }
@@ -83,24 +93,15 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
     known.chain(seen).collect()
 }
 
-fn announce_state(text: &str) -> State {
-    match text {
-        "working" => State::Working,
-        "reviewing" => State::Reviewing,
-        "done" => State::Done,
-        _ => State::Asleep,
-    }
-}
-
-/// Announces state changes, and the file an agent starts editing, in `region`,
-/// one child per line. The region is left untouched
-/// when nothing changed, so an unchanged snapshot is silent.
+/// Announces changes of activity, as [`Announcer`] chooses them, in `region`,
+/// one child per line. The region is left untouched when there is nothing to
+/// say. Only the kind and the edited file go to the announcer, never the detail.
 pub fn announce<D: Dom>(dom: &D, region: &D::Node, announcer: &mut Announcer, rows: &[Row]) {
     let entries: Vec<Entry> = rows
         .iter()
         .map(|r| Entry {
             name: r.name.clone(),
-            state: announce_state(r.state),
+            kind: r.kind,
             file: r.file.clone(),
             source: r.source,
         })
@@ -277,11 +278,12 @@ mod tests {
         assert_eq!(rows(&s)[0].detail.as_deref(), Some("using Bash"));
     }
 
-    fn row(name: &str, state: &'static str) -> Row {
+    fn row(name: &str, kind: ActivityKind) -> Row {
         Row {
             name: name.into(),
-            state,
+            state: "working",
             detail: None,
+            kind: Some(kind),
             activity: None,
             file: None,
             source: None,
@@ -373,19 +375,21 @@ mod tests {
     }
 
     #[test]
-    fn the_live_region_changes_only_on_a_state_change_and_as_text() {
+    fn the_live_region_changes_only_when_there_is_something_to_say_and_as_text() {
         let dom = FakeDom::with_containers();
         let region = dom.by_id(LIVE_ID).unwrap();
         let mut a = Announcer::default();
-        announce(&dom, &region, &mut a, &[row("<b>dev</b>", "asleep")]);
+        let idle = [row("<b>dev</b>", ActivityKind::Idle)];
+        let waiting = [row("<b>dev</b>", ActivityKind::Waiting)];
+        announce(&dom, &region, &mut a, &idle);
         assert!(dom.children_of(region).is_empty(), "baseline is silent");
-        announce(&dom, &region, &mut a, &[row("<b>dev</b>", "working")]);
+        announce(&dom, &region, &mut a, &waiting);
         let kids = dom.children_of(region);
         assert_eq!(kids.len(), 1);
-        assert_eq!(dom.texts()[kids[0]], "<b>dev</b> started working");
+        assert_eq!(dom.texts()[kids[0]], "<b>dev</b> is waiting for you");
         let before = dom.nodes.borrow().len();
-        announce(&dom, &region, &mut a, &[row("<b>dev</b>", "working")]);
-        assert_eq!(dom.nodes.borrow().len(), before, "same state, no new nodes");
+        announce(&dom, &region, &mut a, &waiting);
+        assert_eq!(dom.nodes.borrow().len(), before, "same kind, no new nodes");
         assert_eq!(dom.children_of(region).len(), 1, "old line kept");
         assert!(dom.tags().iter().all(|t| t != "script" && t != "b"));
     }
@@ -494,6 +498,7 @@ mod tests {
             name: "dev".into(),
             state: "working",
             detail: Some("using Edit".into()),
+            kind: None,
             activity: None,
             file: None,
             source: None,

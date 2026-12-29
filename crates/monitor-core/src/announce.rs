@@ -19,18 +19,11 @@ pub const PATH_CAP: usize = 80;
 /// Entries read per update; the roster can hold twice [`MAX_AGENTS`].
 const MAX_ENTRIES: usize = 2 * MAX_AGENTS;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum State {
-    Working,
-    Reviewing,
-    Asleep,
-    Done,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub name: String,
-    pub state: State,
+    /// What an awake agent is doing; `None` for a sleeping or finished one.
+    pub kind: Option<ActivityKind>,
     /// The file a working agent is editing, as [`editing`] gives it.
     pub file: Option<String>,
     /// [`crate::EditSource::label`] of that edit, spoken after the path.
@@ -85,26 +78,75 @@ pub fn label(kind: ActivityKind, detail: Option<&str>, file: Option<&str>) -> Op
 }
 
 /// What is remembered of an agent between updates.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Seen {
+    /// The whole name: the clipped one is only for speech.
     name: String,
-    state: State,
-    /// A file has been spoken, or was already open at the baseline, during
-    /// this working stint.
-    file_said: bool,
+    kind: Option<ActivityKind>,
+    /// The source of the edited file already taken up while awake.
+    edit_source: Option<Option<&'static str>>,
+    /// The last edit line spoken, until the agent turns to other work.
+    edit_line: Option<String>,
 }
 
-/// Remembers the last state of each agent.
+fn announced(kind: ActivityKind) -> bool {
+    use ActivityKind::{Delegating, Editing, Error, Waiting};
+    matches!(kind, Editing | Delegating | Error | Waiting)
+}
+
+impl Seen {
+    fn baseline(e: &Entry) -> Self {
+        Self {
+            name: e.name.clone(),
+            kind: e.kind,
+            edit_source: e.file.as_ref().map(|_| e.source),
+            ..Self::default()
+        }
+    }
+
+    /// Takes in one update and gives the line there now is to say, if any.
+    fn take(&mut self, e: &Entry) -> Option<String> {
+        use ActivityKind::{Editing, Idle};
+        let changed = self.kind != e.kind;
+        self.kind = e.kind;
+        let Some(kind) = e.kind else {
+            (self.edit_source, self.edit_line) = (None, None);
+            return None;
+        };
+        let quiet_or_editing = matches!(kind, Idle | Editing);
+        if !quiet_or_editing {
+            self.edit_line = None;
+        }
+        // A file can arrive after its kind, or with no editing kind at all.
+        let new_file = quiet_or_editing && e.file.is_some() && self.edit_source != Some(e.source);
+        if e.file.is_some() && (new_file || (changed && kind == Editing)) {
+            self.edit_source = Some(e.source);
+        }
+        let spoken = if new_file {
+            Editing
+        } else if changed && announced(kind) {
+            kind
+        } else {
+            return None;
+        };
+        let said = line(spoken, &clip(&e.name), e);
+        if spoken == Editing {
+            if self.edit_line.as_ref() == Some(&said) {
+                return None;
+            }
+            self.edit_line = Some(said.clone());
+        }
+        Some(said)
+    }
+}
+
+/// Remembers what each agent was doing and speaks only of changes into
+/// editing, delegating, error and waiting.
 ///
-/// A working agent gaining a file counts as one more change ("started
-/// editing"), because the server sends the activity before the edit. It happens
-/// once per working stint: later files are silent, so an agent hopping between
-/// files cannot flood the screen reader.
+/// A file that changes while its agent stays editing is silent.
 ///
 /// The first update only records a baseline and announces nothing, so loading
-/// the page does not read out the whole roster. After that an agent not seen
-/// before counts as `Asleep`: it is announced when it first appears awake or
-/// done, and stays silent when it appears asleep.
+/// the page does not read out the whole roster.
 #[derive(Debug, Default)]
 pub struct Announcer {
     last: Option<Vec<Seen>>,
@@ -128,36 +170,29 @@ fn spoken_path(path: &str) -> Option<String> {
     (!tail.is_empty()).then(|| tail.to_string())
 }
 
-fn line(e: &Entry) -> String {
-    let name = clip(&e.name);
-    let what = match (e.state, e.file.as_deref()) {
-        (State::Working, Some(path)) => {
-            return match e.source {
-                Some(label) => format!("{name} started editing {path} ({label})"),
-                None => format!("{name} started editing {path}"),
-            }
-        }
-        (State::Working, None) => "started working",
-        (State::Reviewing, _) => "started reviewing",
-        (State::Asleep, _) => "went to sleep",
-        (State::Done, _) => "is done",
-    };
-    format!("{name} {what}")
+/// `name` is already clipped and `e` already made speakable.
+fn line(kind: ActivityKind, name: &str, e: &Entry) -> String {
+    use ActivityKind::{Delegating, Error, Waiting};
+    match (kind, e.file.as_deref(), e.source) {
+        (Delegating, ..) => format!("{name} started delegating"),
+        (Error, ..) => format!("{name}: tool failed"),
+        (Waiting, ..) => format!("{name} is waiting for you"),
+        (_, Some(path), Some(label)) => format!("{name} started editing {path} ({label})"),
+        (_, Some(path), None) => format!("{name} started editing {path}"),
+        (_, None, _) => format!("{name} started editing"),
+    }
 }
 
-/// First `MAX_ENTRIES` entries, one per whole name (the clipped one is only for
-/// speech), paths made speakable.
-/// Only a working agent keeps a file.
+/// First `MAX_ENTRIES` entries, one per name, paths made speakable. Only an
+/// awake agent keeps a file.
 fn normalise(now: &[Entry]) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::new();
     for e in now.iter().take(MAX_ENTRIES) {
         if !out.iter().any(|o| o.name == e.name) {
-            let file = e.file.as_deref().filter(|_| e.state == State::Working);
+            let file = e.file.as_deref().filter(|_| e.kind.is_some());
             out.push(Entry {
-                name: e.name.clone(),
-                state: e.state,
                 file: file.and_then(spoken_path),
-                source: e.source,
+                ..e.clone()
             });
         }
     }
@@ -165,40 +200,35 @@ fn normalise(now: &[Entry]) -> Vec<Entry> {
 }
 
 impl Announcer {
-    /// Lines to announce for this update, in roster order: one per agent whose
-    /// state changed or that has just started on its first file, and when more
-    /// than `MAX_LINES` did, the first `MAX_LINES - 1` plus a count of the rest.
+    /// Lines to announce for this update, in roster order: at most one per
+    /// agent, and when more than `MAX_LINES` are due, the first `MAX_LINES - 1`
+    /// plus a count of the rest.
     pub fn observe(&mut self, now: &[Entry]) -> Vec<String> {
         let now = normalise(now);
-        let prev = self.last.take();
-        let mut next = Vec::with_capacity(now.len());
-        let mut changed: Vec<&Entry> = Vec::new();
-        for e in &now {
-            let before = prev.iter().flatten().find(|p| p.name == e.name);
-            let same = before.map_or(State::Asleep, |p| p.state) == e.state;
-            let said = same && before.is_some_and(|p| p.file_said);
-            if !same || (e.file.is_some() && !said) {
-                changed.push(e);
-            }
-            next.push(Seen {
-                name: e.name.clone(),
-                state: e.state,
-                file_said: said || e.file.is_some(),
-            });
-        }
-        self.last = Some(next);
-        if prev.is_none() {
+        let Some(mut prev) = self.last.take() else {
+            self.last = Some(now.iter().map(Seen::baseline).collect());
             return Vec::new();
+        };
+        let mut due = Vec::new();
+        let next = now.iter().map(|e| {
+            let found = prev.iter().position(|p| p.name == e.name);
+            let mut seen = found.map_or_else(
+                || Seen {
+                    name: e.name.clone(),
+                    ..Seen::default()
+                },
+                |i| prev.swap_remove(i),
+            );
+            due.extend(seen.take(e));
+            seen
+        });
+        self.last = Some(next.collect());
+        if due.len() > MAX_LINES {
+            let rest = due.len() - (MAX_LINES - 1);
+            due.truncate(MAX_LINES - 1);
+            due.push(format!("{rest} more agents changed state"));
         }
-        if changed.len() <= MAX_LINES {
-            return changed.into_iter().map(line).collect();
-        }
-        let mut out: Vec<String> = changed[..MAX_LINES - 1].iter().map(|e| line(e)).collect();
-        out.push(format!(
-            "{} more agents changed state",
-            changed.len() - (MAX_LINES - 1)
-        ));
-        out
+        due
     }
 }
 
@@ -208,10 +238,12 @@ mod tests {
     use crate::redact::visible::tests::{leaks, noisy};
     use proptest::prelude::*;
 
-    fn e(name: &str, state: State) -> Entry {
+    use ActivityKind::{Delegating, Editing, Error, Idle, Reading, Waiting};
+
+    fn e(name: &str, kind: impl Into<Option<ActivityKind>>) -> Entry {
         Entry {
             name: name.into(),
-            state,
+            kind: kind.into(),
             file: None,
             source: None,
         }
@@ -220,7 +252,7 @@ mod tests {
     fn editing_file(name: &str, path: &str) -> Entry {
         Entry {
             file: Some(path.into()),
-            ..e(name, State::Working)
+            ..e(name, Editing)
         }
     }
 
@@ -260,30 +292,40 @@ mod tests {
             ["dev started editing src/parser.rs"]
         );
         assert_eq!(said("parser.rs"), ["dev started editing parser.rs"]);
-        assert_eq!(said(""), ["dev started working"]);
+        assert_eq!(said(""), ["dev started editing"]);
     }
 
     #[test]
-    fn the_first_file_of_a_working_stint_is_announced_once_and_later_files_are_silent() {
+    fn each_change_into_editing_is_announced_once_however_often_the_same_file_repeats() {
         let mut a = Announcer::default();
         a.observe(&[]);
-        assert_eq!(
-            a.observe(&[e("dev", State::Working)]),
-            ["dev started working"]
-        );
+        let idle = |path| Entry {
+            kind: Some(Idle),
+            ..editing_file("dev", path)
+        };
         assert_eq!(
             a.observe(&[editing_file("dev", "src/a.rs")]),
             ["dev started editing src/a.rs"]
         );
-        for next in ["src/a.rs", "src/b.rs", "src/a.rs"] {
-            assert!(a.observe(&[editing_file("dev", next)]).is_empty());
-        }
-        assert!(a.observe(&[e("dev", State::Working)]).is_empty());
-        assert!(a.observe(&[editing_file("dev", "src/c.rs")]).is_empty());
-        a.observe(&[e("dev", State::Asleep)]);
+        // Files hopping while it stays editing, or the same file between tools: silent.
+        assert!(a.observe(&[editing_file("dev", "src/b.rs")]).is_empty());
+        assert!(a.observe(&[idle("src/a.rs")]).is_empty());
+        assert!(a.observe(&[editing_file("dev", "src/a.rs")]).is_empty());
+        assert!(a.observe(&[idle("src/b.rs")]).is_empty());
         assert_eq!(
-            a.observe(&[editing_file("dev", "src/c.rs")]),
-            ["dev started editing src/c.rs"]
+            a.observe(&[editing_file("dev", "src/b.rs")]),
+            ["dev started editing src/b.rs"]
+        );
+        // After other work, the same file is news again.
+        assert!(a.observe(&[e("dev", Reading)]).is_empty());
+        assert_eq!(
+            a.observe(&[editing_file("dev", "src/b.rs")]),
+            ["dev started editing src/b.rs"]
+        );
+        a.observe(&[e("dev", None)]);
+        assert_eq!(
+            a.observe(&[editing_file("dev", "src/b.rs")]),
+            ["dev started editing src/b.rs"]
         );
     }
 
@@ -322,8 +364,8 @@ mod tests {
         let mut a = Announcer::default();
         a.observe(&[]);
         assert_eq!(
-            a.observe(&[e("de\u{202e}v", State::Working)]),
-            ["dev started working"]
+            a.observe(&[e("de\u{202e}v", Waiting)]),
+            ["dev is waiting for you"]
         );
     }
 
@@ -372,8 +414,9 @@ mod tests {
     #[test]
     fn a_hook_edit_is_announced_as_one() {
         let mut a = Announcer::default();
-        a.observe(&[e("dev", State::Working)]);
+        a.observe(&[e("dev", Idle)]);
         let hooked = Entry {
+            kind: Some(Idle),
             source: Some("hook edit"),
             ..editing_file("dev", "src/a.rs")
         };
@@ -386,19 +429,7 @@ mod tests {
     #[test]
     fn first_update_is_a_silent_baseline() {
         let mut a = Announcer::default();
-        assert!(a.observe(&[e("dev", State::Working)]).is_empty());
-    }
-
-    #[test]
-    fn same_state_twice_announces_nothing_and_a_change_announces_once() {
-        let mut a = Announcer::default();
-        a.observe(&[e("dev", State::Asleep)]);
-        assert_eq!(
-            a.observe(&[e("dev", State::Working)]),
-            ["dev started working"]
-        );
-        assert!(a.observe(&[e("dev", State::Working)]).is_empty());
-        assert_eq!(a.observe(&[e("dev", State::Done)]), ["dev is done"]);
+        assert!(a.observe(&[e("dev", Waiting)]).is_empty());
     }
 
     #[test]
@@ -406,24 +437,19 @@ mod tests {
         let mut a = Announcer::default();
         a.observe(&[]);
         assert_eq!(
-            a.observe(&[e("rev", State::Reviewing), e("idle", State::Asleep)]),
-            ["rev started reviewing"]
+            a.observe(&[e("rev", Delegating), e("idle", None)]),
+            ["rev started delegating"]
         );
     }
 
     #[test]
     fn a_burst_is_coalesced_into_a_bounded_summary() {
         let mut a = Announcer::default();
-        let asleep: Vec<_> = (0..10)
-            .map(|i| e(&format!("a{i}"), State::Asleep))
-            .collect();
-        let awake: Vec<_> = (0..10)
-            .map(|i| e(&format!("a{i}"), State::Working))
-            .collect();
-        a.observe(&asleep);
-        let got = a.observe(&awake);
+        let of = |kind| -> Vec<Entry> { (0..10).map(|i| e(&format!("a{i}"), kind)).collect() };
+        a.observe(&of(Idle));
+        let got = a.observe(&of(Waiting));
         assert_eq!(got.len(), MAX_LINES);
-        assert_eq!(got[0], "a0 started working");
+        assert_eq!(got[0], "a0 is waiting for you");
         assert_eq!(got[MAX_LINES - 1], "7 more agents changed state");
     }
 
@@ -432,10 +458,19 @@ mod tests {
         let long = "x".repeat(500);
         let mut a = Announcer::default();
         a.observe(&[]);
-        let got = a.observe(&[e(&long, State::Working), e(&long, State::Done)]);
+        let got = a.observe(&[e(&long, Waiting), e(&long, Error)]);
         assert_eq!(got.len(), 1);
         assert!(got[0].starts_with(&"x".repeat(NAME_CAP)));
-        assert!(got[0].chars().count() < NAME_CAP + 20);
+        assert!(got[0].chars().count() < NAME_CAP + 30);
+    }
+
+    #[test]
+    fn two_agents_whose_names_differ_only_past_the_cap_are_both_announced() {
+        let (one, two) = ("x".repeat(NAME_CAP) + "1", "x".repeat(NAME_CAP) + "2");
+        let mut a = Announcer::default();
+        a.observe(&[e(&one, Idle), e(&two, Idle)]);
+        assert_eq!(a.observe(&[e(&one, Idle), e(&two, Waiting)]).len(), 1);
+        assert_eq!(a.observe(&[e(&one, Waiting), e(&two, Waiting)]).len(), 1);
     }
 
     #[test]
@@ -495,42 +530,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn two_agents_whose_names_differ_only_past_the_cap_are_both_announced() {
-        let (one, two) = ("x".repeat(NAME_CAP) + "1", "x".repeat(NAME_CAP) + "2");
-        let mut a = Announcer::default();
-        a.observe(&[e(&one, State::Asleep), e(&two, State::Asleep)]);
-        let got = a.observe(&[e(&one, State::Asleep), e(&two, State::Working)]);
-        assert_eq!(got.len(), 1);
-        let got = a.observe(&[e(&one, State::Working), e(&two, State::Working)]);
-        assert_eq!(got.len(), 1);
+    fn held() -> impl Strategy<Value = Option<ActivityKind>> {
+        prop::option::of(kind())
     }
 
-    fn state() -> impl Strategy<Value = State> {
-        prop_oneof![
-            Just(State::Working),
-            Just(State::Reviewing),
-            Just(State::Asleep),
-            Just(State::Done)
-        ]
+    fn entry(name: &'static str) -> impl Strategy<Value = Entry> {
+        let source = prop::option::of(Just("hook edit"));
+        (name, held(), prop::option::of(".{0,100}"), source).prop_map(
+            |(name, kind, file, source)| Entry {
+                name,
+                kind,
+                file,
+                source,
+            },
+        )
     }
 
     fn entries() -> impl Strategy<Value = Vec<Entry>> {
-        prop::collection::vec(
-            (
-                ".{0,100}",
-                state(),
-                prop::option::of(".{0,100}"),
-                prop::option::of(Just("hook edit")),
-            )
-                .prop_map(|(name, state, file, source)| Entry {
-                    name,
-                    state,
-                    file,
-                    source,
-                }),
-            0..100,
-        )
+        prop::collection::vec(entry(".{0,100}"), 0..100)
     }
 
     proptest! {
@@ -553,13 +570,14 @@ mod tests {
         }
 
         #[test]
-        fn a_changed_state_is_announced_and_none_without_a_change(
-            name in "[a-z-]{1,12}", from in state(), to in state()
+        fn a_line_follows_only_a_change_into_one_of_the_four_kinds(
+            name in "[a-z-]{1,12}", from in held(), to in held()
         ) {
             let mut a = Announcer::default();
             a.observe(&[e(&name, from)]);
             let got = a.observe(&[e(&name, to)]);
-            prop_assert_eq!(got.len(), usize::from(from != to));
+            let into = from != to && matches!(to, Some(Editing | Delegating | Error | Waiting));
+            prop_assert_eq!(got.len(), usize::from(into));
         }
 
         #[test]
@@ -613,19 +631,19 @@ mod tests {
             a.observe(&[]);
             for line in a.observe(&[editing_file(&name, &path)]) {
                 prop_assert!(!line.chars().any(unspeakable), "{:?}", line);
-                prop_assert!(line.chars().count() <= NAME_CAP + PATH_CAP + 20);
+                prop_assert!(line.chars().count() <= NAME_CAP + PATH_CAP + 40);
             }
         }
 
         #[test]
-        fn a_working_stint_speaks_at_most_twice_however_the_files_change(
+        fn an_agent_that_stays_editing_speaks_at_most_twice_however_the_files_change(
             files in prop::collection::vec(prop::option::of("[a-c]"), 1..30)
         ) {
             let mut a = Announcer::default();
             a.observe(&[]);
             let total: usize = files
                 .into_iter()
-                .map(|file| a.observe(&[Entry { file, ..e("dev", State::Working) }]).len())
+                .map(|file| a.observe(&[Entry { file, ..e("dev", Editing) }]).len())
                 .sum();
             prop_assert!((1..=2).contains(&total));
         }
