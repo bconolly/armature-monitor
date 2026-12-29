@@ -240,7 +240,7 @@ async fn serve(mut socket: impl Peer, state: StateHandle, _slot: OwnedSemaphoreP
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::state::{spawn_state_with, StateHandle};
+    use crate::app::state::{spawn_state_with, State, StateHandle};
     use axum::extract::ws::Message as Frame;
     use futures_util::{SinkExt, StreamExt};
     use monitor_core::{Edit, Event};
@@ -340,6 +340,57 @@ mod tests {
             new: "x".into(),
             ts_ms: 1,
         })
+    }
+
+    /// AC-52 and AC-53 at the wire: what the browser is sent for planted transcript lines,
+    /// as deltas and as the snapshot a late viewer gets.
+    #[test]
+    fn delta_and_snapshot_frames_carry_the_allowed_detail_and_no_planted_secret() {
+        // Built from pieces so no secret-shaped literal sits in the source.
+        let secret = ["sk", "_live_", &"X".repeat(24)].concat();
+        let ts = "2026-01-01T10:00:00.000Z";
+        let line = |ty: &str, block: Value| {
+            let v = json!({"type":ty,"timestamp":ts,"message":{"content":[block]}});
+            format!("{v}\n").into_bytes()
+        };
+        let lines = [
+            line(
+                "assistant",
+                json!({"type":"thinking","thinking":format!("THOUGHT {secret}")}),
+            ),
+            line(
+                "assistant",
+                json!({"type":"tool_use","id":format!("t {secret}"),"name":"Bash",
+                    "input":{"command":format!("make {secret}\nSECOND"),"description":"OTHER"}}),
+            ),
+            line(
+                "user",
+                json!({"type":"tool_result","tool_use_id":format!("t {secret}"),
+                    "content":format!("OUTPUT {secret}")}),
+            ),
+        ];
+        let mut state = State::new(30_000);
+        let mut sub = state.subscribe();
+        state.tick(monitor_core::ingest::extract::parse_ts(ts).unwrap());
+        let mut ingest = monitor_core::ingest::Ingest::new();
+        let mut frames = Vec::new();
+        for l in lines {
+            state.observed(ingest.feed(&l));
+        }
+        while let Ok(d) = sub.rx.try_recv() {
+            frames.extend(delta_frame(d.seq, &d.event));
+        }
+        let deltas = frames.concat();
+        frames.extend(snapshot_frame(&state.subscribe()));
+        let snapshot = frames.last().unwrap();
+        assert!(deltas.contains(r#""detail":"make [REDACTED]""#), "{deltas}");
+        assert!(
+            snapshot.contains(r#""detail":"make [REDACTED]""#),
+            "{snapshot}"
+        );
+        for hidden in [secret.as_str(), "THOUGHT", "SECOND", "OTHER", "OUTPUT"] {
+            assert!(frames.iter().all(|f| !f.contains(hidden)), "{hidden}");
+        }
     }
 
     #[tokio::test]

@@ -434,5 +434,117 @@ mod tests {
             feed(result_line(&id, false), &mut s);
             assert_eq!(open(&s), None);
         }
+
+        /// Every place a transcript line can carry text, each holding the planted secret
+        /// beside a marker that names the place.
+        fn planted(tool: &str, secret: &str) -> Vec<Value> {
+            let at = |place: &str| format!("{place} {secret}");
+            let input: serde_json::Map<String, Value> = [
+                "file_path",
+                "pattern",
+                "command",
+                "path",
+                "glob",
+                "description",
+                "prompt",
+                "content",
+                "old_string",
+                "new_string",
+                "url",
+                "query",
+            ]
+            .iter()
+            .map(|k| (k.to_string(), json!(at(&format!("IN_{k}")))))
+            .collect();
+            let mut two_line = input.clone();
+            two_line.insert(
+                "command".into(),
+                json!(format!("{}\nSECOND_LINE", at("IN_command"))),
+            );
+            vec![
+                line(
+                    "assistant",
+                    json!([{"type":"thinking","thinking":at("THOUGHT"),"signature":at("SIG")}]),
+                ),
+                line("assistant", json!([{"type":"text","text":at("REPLY")}])),
+                use_line(tool, &at("USE_ID"), Value::Object(two_line)),
+                json!({"type":"user","timestamp":T,
+                    "message":{"content":[{"type":"tool_result","tool_use_id":at("USE_ID"),
+                        "is_error":true,"content":at("RESULT")}]},
+                    "toolUseResult":{"stdout":at("STDOUT"),"originalFile":at("FILE")}}),
+                line("user", json!(at("PROMPT"))),
+            ]
+        }
+
+        #[test]
+        fn only_the_allowed_field_is_forwarded_and_no_planted_secret_is() {
+            let secret = fake_secret();
+            for tool in [
+                "Read", "Grep", "Glob", "Bash", "Edit", "Write", "Agent", "WebFetch",
+            ] {
+                let mut ex = Extractor::new();
+                let mut s = Snapshot::default();
+                s.apply(&Event::Tick {
+                    now_ms: crate::ingest::extract::parse_ts(T).unwrap(),
+                });
+                let (mut kinds, mut queued) = (String::new(), 0);
+                for v in planted(tool, &secret) {
+                    for e in ex.line(v.to_string().as_bytes()) {
+                        s.apply(&e);
+                        if let Event::Activity {
+                            detail, tool: link, ..
+                        } = &e
+                        {
+                            let text = detail.as_ref().map_or("", |d| d.as_str());
+                            assert!(!format!("{text}{link:?}").contains(&secret), "{tool}");
+                            kinds.push_str(text);
+                        }
+                    }
+                    // Shown, latest, queued and open are all in here.
+                    let state = &s.activity[0].kind_state.as_ref().unwrap();
+                    queued += usize::from(state.queued.is_some());
+                    let json = serde_json::to_string(state).unwrap();
+                    assert!(!json.contains(&secret), "{tool} {json}");
+                    for hidden in [
+                        "THOUGHT",
+                        "SIG ",
+                        "REPLY",
+                        "RESULT",
+                        "STDOUT",
+                        "FILE ",
+                        "PROMPT",
+                        "SECOND_LINE",
+                    ] {
+                        assert!(!json.contains(hidden), "{tool} {hidden} {json}");
+                    }
+                }
+                assert!(queued > 0, "the check never saw a queued activity");
+                let allowed = match tool {
+                    "Read" => "IN_file_path [REDACTED]",
+                    "Grep" | "Glob" => "IN_pattern [REDACTED]",
+                    "Bash" => "IN_command [REDACTED]",
+                    _ => "",
+                };
+                assert_eq!(kinds, allowed, "{tool}");
+            }
+        }
+
+        proptest! {
+            #[test]
+            fn detail_comes_only_with_the_four_tools_and_only_with_a_link(
+                name in prop::sample::select(vec![
+                    "Read", "Grep", "Glob", "Bash", "Edit", "Write", "MultiEdit", "Agent", "mcp__a__b",
+                ]),
+                text in "\\PC{0,120}",
+                id in "\\PC{0,200}",
+            ) {
+                let input = json!({"file_path":text,"pattern":text,"command":text});
+                let (kind, detail, tool) = seen(&use_line(name, &id, input));
+                prop_assert!(detail.is_none() || kind.carries_detail(), "{}", name);
+                if let Some(ToolLink::Use(kept)) = tool {
+                    prop_assert!(kept.len() <= MAX_ID_CHARS && !leaks(&kept));
+                }
+            }
+        }
     }
 }

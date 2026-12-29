@@ -98,9 +98,31 @@ Rule for T9: handle `user` and `assistant`, ignore every other `type` including 
 | `MultiEdit` | `file_path`, `edits`: array of `{old_string, new_string}` (and possibly `replace_all`). **Unverified**: no real `MultiEdit` line was present. Shape is taken from the tool's published schema. Treat any other shape as unrecognised, never panic. |
 | `NotebookEdit` | Not handled in S1. Ignore. |
 | `Agent` | `subagent_type` (string), `description`, `prompt`, optional `run_in_background`, `model`. Spawns a subagent. |
-| `Bash`, `Read`, `Grep`, `Glob`, `SubagentHandback`, others | Counts as activity only. Never forward `command` or other inputs. |
+| `Bash`, `Read`, `Grep`, `Glob` | `Bash` `command`, `Read` `file_path`, `Grep` and `Glob` `pattern` may show as activity detail (below). No other input is forwarded. |
+| `SubagentHandback`, others | Counts as activity only. Never forward any input. |
 
 All `input` field values are untrusted text: cap each at 16 KiB and redact before serialising. `file_path` is checked against the denied-path list before any content is emitted. A write to a denied path emits the edit with no old or new text (fixture: a `Write` to `/home/dev/project/.env`).
+
+### Activity kind and detail
+
+`ingest/detail.rs` reads one line's blocks and gives the kind, at most one tool link and at most one detail.
+
+| Line | Signal |
+|---|---|
+| `assistant` `thinking` block | Thinking, from the block's presence only |
+| `assistant` `tool_use` block | The kind of the tool `name`; `id` links to the result |
+| `assistant` `stop_reason` `end_turn` | Main agent: waiting. Subagent: idle |
+| `user` `tool_result` block | `tool_use_id` finishes that tool; `is_error: true` is an error |
+
+Ids are redacted and capped the same way on both sides; an empty one, or one over 128 bytes after that, gives no link.
+
+Detail is redacted on the raw text, then capped at 80 characters:
+
+- `Read`: `file_path`. A path on the deny list shows `a protected file`.
+- `Grep`, `Glob`: `pattern`.
+- `Bash`: the whole `command` is redacted, then its first line is kept.
+
+A field longer than the redactor can see (16 KiB) gives no detail.
 
 ### `user`
 
