@@ -693,7 +693,14 @@ fn on_frame(net: &Rc<Net>, text: &str) {
             redraw(&net.dom, snap, &net.code_panel, None);
             if let Some(region) = net.dom.by_id(crate::roster::LIVE_ID) {
                 let rows = crate::roster::rows(snap);
-                crate::roster::announce(&*net.dom, &region, &mut net.announcer.borrow_mut(), &rows);
+                let now_ms = js_sys::Date::now() as u64;
+                crate::roster::announce(
+                    &*net.dom,
+                    &region,
+                    &mut net.announcer.borrow_mut(),
+                    &rows,
+                    now_ms,
+                );
             }
             gpu::device::update(&net.stage, gpu::crab_specs(snap));
             dispatch(&net.gate_page, Input::State(snap.gate));

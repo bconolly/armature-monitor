@@ -1,11 +1,13 @@
-//! Screen-reader announcements for agent state changes. Pure, no IO.
+//! Words for what agents are doing: the roster labels and the screen-reader
+//! announcements. Pure, no IO; the caller passes the time in.
 //!
-//! Inputs are the names, states and edit paths already on the snapshot, all
-//! redacted and capped when the server ingested them, so this module never
+//! Inputs are the names, kinds, details and edit paths already on the snapshot,
+//! all redacted and capped when the server ingested them, so this module never
 //! sees raw transcript text. As the last step before speech, invisible
 //! characters are dropped again and the result redacted again, so a source
 //! that skipped ingest cannot put either into the live region. Names and paths
 //! are cut to [`NAME_CAP`] and [`PATH_CAP`] so one long value cannot flood it.
+//! An announcement is never given a detail string, so it cannot speak one.
 
 use crate::redact::redact_line;
 use crate::{Activity, ActivityKind, Edit, Snapshot, MAX_AGENTS};
@@ -16,6 +18,10 @@ pub const NAME_CAP: usize = 64;
 pub const MAX_LINES: usize = 4;
 /// Longest file path spoken, in characters.
 pub const PATH_CAP: usize = 80;
+/// Shortest time between two batches of lines.
+pub const GAP_MS: u64 = 2_000;
+/// An edit line waits this long: the path arrives just after the activity.
+pub const SETTLE_MS: u64 = 500;
 /// Entries read per update; the roster can hold twice [`MAX_AGENTS`].
 const MAX_ENTRIES: usize = 2 * MAX_AGENTS;
 
@@ -77,6 +83,19 @@ pub fn label(kind: ActivityKind, detail: Option<&str>, file: Option<&str>) -> Op
     Some(object.map_or_else(|| bare.into(), |o| format!("{verb} {o}")))
 }
 
+/// An activity not yet spoken.
+#[derive(Debug, Clone, Copy)]
+struct Pending {
+    kind: ActivityKind,
+    since_ms: u64,
+}
+
+impl Pending {
+    fn ready(self, now_ms: u64) -> bool {
+        self.kind != ActivityKind::Editing || now_ms.saturating_sub(self.since_ms) >= SETTLE_MS
+    }
+}
+
 /// What is remembered of an agent between updates.
 #[derive(Debug, Default)]
 struct Seen {
@@ -87,6 +106,7 @@ struct Seen {
     edit_source: Option<Option<&'static str>>,
     /// The last edit line spoken, until the agent turns to other work.
     edit_line: Option<String>,
+    pending: Option<Pending>,
 }
 
 fn announced(kind: ActivityKind) -> bool {
@@ -104,33 +124,51 @@ impl Seen {
         }
     }
 
-    /// Takes in one update and gives the line there now is to say, if any.
-    fn take(&mut self, e: &Entry) -> Option<String> {
+    /// Takes in one update, noting what there is now to say.
+    fn take(&mut self, e: &Entry, now_ms: u64) {
         use ActivityKind::{Editing, Idle};
         let changed = self.kind != e.kind;
         self.kind = e.kind;
         let Some(kind) = e.kind else {
-            (self.edit_source, self.edit_line) = (None, None);
-            return None;
+            (self.edit_source, self.edit_line, self.pending) = (None, None, None);
+            return;
         };
         let quiet_or_editing = matches!(kind, Idle | Editing);
         if !quiet_or_editing {
             self.edit_line = None;
         }
+        if changed && announced(kind) {
+            self.pend(kind, now_ms);
+        }
         // A file can arrive after its kind, or with no editing kind at all.
         let new_file = quiet_or_editing && e.file.is_some() && self.edit_source != Some(e.source);
+        if new_file {
+            self.pend(Editing, now_ms);
+        }
         if e.file.is_some() && (new_file || (changed && kind == Editing)) {
             self.edit_source = Some(e.source);
         }
-        let spoken = if new_file {
-            Editing
-        } else if changed && announced(kind) {
-            kind
-        } else {
-            return None;
-        };
-        let said = line(spoken, &clip(&e.name), e);
-        if spoken == Editing {
+    }
+
+    /// The newest activity wins, except that a failure not yet spoken stays.
+    fn pend(&mut self, kind: ActivityKind, now_ms: u64) {
+        let keep = self
+            .pending
+            .is_some_and(|p| p.kind == kind || p.kind == ActivityKind::Error);
+        if !keep {
+            self.pending = Some(Pending {
+                kind,
+                since_ms: now_ms,
+            });
+        }
+    }
+
+    /// The line now due for this agent, if any.
+    fn speak(&mut self, e: &Entry, now_ms: u64) -> Option<String> {
+        let kind = self.pending.filter(|p| p.ready(now_ms))?.kind;
+        self.pending = None;
+        let said = line(kind, &clip(&e.name), e);
+        if kind == ActivityKind::Editing {
             if self.edit_line.as_ref() == Some(&said) {
                 return None;
             }
@@ -143,13 +181,17 @@ impl Seen {
 /// Remembers what each agent was doing and speaks only of changes into
 /// editing, delegating, error and waiting.
 ///
-/// A file that changes while its agent stays editing is silent.
+/// Lines go out in batches at least [`GAP_MS`] apart, holding one line per
+/// agent, so a burst of updates cannot flood the screen reader and no agent is
+/// spoken of twice within that time. A file that changes while its agent stays
+/// editing is silent.
 ///
 /// The first update only records a baseline and announces nothing, so loading
 /// the page does not read out the whole roster.
 #[derive(Debug, Default)]
 pub struct Announcer {
     last: Option<Vec<Seen>>,
+    spoke_ms: Option<u64>,
 }
 
 fn clip(name: &str) -> String {
@@ -200,15 +242,20 @@ fn normalise(now: &[Entry]) -> Vec<Entry> {
 }
 
 impl Announcer {
-    /// Lines to announce for this update, in roster order: at most one per
-    /// agent, and when more than `MAX_LINES` are due, the first `MAX_LINES - 1`
-    /// plus a count of the rest.
-    pub fn observe(&mut self, now: &[Entry]) -> Vec<String> {
+    /// Lines to announce at `now_ms`, in roster order: at most one per agent,
+    /// and when more than `MAX_LINES` are due, the first `MAX_LINES - 1` plus a
+    /// count of the rest. Nothing is returned within [`GAP_MS`] of the last lines.
+    pub fn observe(&mut self, now: &[Entry], now_ms: u64) -> Vec<String> {
         let now = normalise(now);
         let Some(mut prev) = self.last.take() else {
             self.last = Some(now.iter().map(Seen::baseline).collect());
             return Vec::new();
         };
+        // A clock set back does not hold speech until it catches up.
+        let open = self
+            .spoke_ms
+            .and_then(|t| now_ms.checked_sub(t))
+            .is_none_or(|gone| gone >= GAP_MS);
         let mut due = Vec::new();
         let next = now.iter().map(|e| {
             let found = prev.iter().position(|p| p.name == e.name);
@@ -219,10 +266,16 @@ impl Announcer {
                 },
                 |i| prev.swap_remove(i),
             );
-            due.extend(seen.take(e));
+            seen.take(e, now_ms);
+            if open {
+                due.extend(seen.speak(e, now_ms));
+            }
             seen
         });
         self.last = Some(next.collect());
+        if !due.is_empty() {
+            self.spoke_ms = Some(now_ms);
+        }
         if due.len() > MAX_LINES {
             let rest = due.len() - (MAX_LINES - 1);
             due.truncate(MAX_LINES - 1);
@@ -271,8 +324,25 @@ mod tests {
             .expect("an edit")
     }
 
+    /// An announcer on a fake clock. Each update is spaced well past the gap,
+    /// and looked at again once an edit line has settled.
+    #[derive(Default)]
+    struct Fake {
+        a: Announcer,
+        t: u64,
+    }
+
+    impl Fake {
+        fn observe(&mut self, now: &[Entry]) -> Vec<String> {
+            self.t += 10 * GAP_MS;
+            let mut got = self.a.observe(now, self.t);
+            got.extend(self.a.observe(now, self.t + SETTLE_MS));
+            got
+        }
+    }
+
     fn said(path: &str) -> Vec<String> {
-        let mut a = Announcer::default();
+        let mut a = Fake::default();
         a.observe(&[]);
         a.observe(&[editing_file("dev", path)])
     }
@@ -297,7 +367,7 @@ mod tests {
 
     #[test]
     fn each_change_into_editing_is_announced_once_however_often_the_same_file_repeats() {
-        let mut a = Announcer::default();
+        let mut a = Fake::default();
         a.observe(&[]);
         let idle = |path| Entry {
             kind: Some(Idle),
@@ -330,8 +400,87 @@ mod tests {
     }
 
     #[test]
-    fn a_file_already_being_edited_at_page_load_stays_silent() {
+    fn an_edit_path_that_arrives_just_after_the_kind_is_in_the_one_line() {
         let mut a = Announcer::default();
+        a.observe(&[], 0);
+        assert!(a.observe(&[e("dev", Editing)], 10).is_empty(), "settling");
+        let file = [editing_file("dev", "src/a.rs")];
+        assert!(a.observe(&file, 20).is_empty());
+        assert_eq!(
+            a.observe(&file, 10 + SETTLE_MS),
+            ["dev started editing src/a.rs"]
+        );
+    }
+
+    #[test]
+    fn a_burst_across_updates_is_one_batch_no_sooner_than_the_gap() {
+        let mut a = Announcer::default();
+        a.observe(&[], 0);
+        assert_eq!(
+            a.observe(&[e("dev", Waiting), e("rev", Idle)], 100),
+            ["dev is waiting for you"]
+        );
+        let now = [e("dev", Delegating), e("rev", Error)];
+        assert!(a.observe(&now, 200).is_empty());
+        let later = [e("dev", Error), e("rev", Delegating)];
+        assert!(a.observe(&later, 100 + GAP_MS - 1).is_empty());
+        // One line each, the latest, except that a failure is not talked over.
+        assert_eq!(
+            a.observe(&later, 100 + GAP_MS),
+            ["dev: tool failed", "rev: tool failed"]
+        );
+        assert!(a.observe(&later, 100 + 3 * GAP_MS).is_empty());
+    }
+
+    #[test]
+    fn a_line_still_waiting_when_its_agent_falls_asleep_is_dropped() {
+        let mut a = Announcer::default();
+        a.observe(&[], 0);
+        a.observe(&[e("dev", Error)], 1);
+        a.observe(&[e("dev", Delegating)], 2);
+        a.observe(&[e("dev", None)], 3);
+        assert!(a.observe(&[e("dev", None)], 10 * GAP_MS).is_empty());
+    }
+
+    #[test]
+    fn only_changes_into_the_four_kinds_are_announced() {
+        use ActivityKind::{Running, Searching, Thinking};
+        for quiet in [Idle, Thinking, Reading, Searching, Running] {
+            let mut a = Fake::default();
+            a.observe(&[e("dev", None)]);
+            assert!(a.observe(&[e("dev", quiet)]).is_empty(), "{quiet:?}");
+        }
+        for (kind, line) in [
+            (Editing, "dev started editing"),
+            (Delegating, "dev started delegating"),
+            (Error, "dev: tool failed"),
+            (Waiting, "dev is waiting for you"),
+        ] {
+            let mut a = Fake::default();
+            a.observe(&[e("dev", Idle)]);
+            assert_eq!(a.observe(&[e("dev", kind)]), [line]);
+            assert!(a.observe(&[e("dev", kind)]).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_hook_edit_after_an_announced_transcript_edit_is_not_silent() {
+        let mut a = Fake::default();
+        a.observe(&[]);
+        a.observe(&[editing_file("dev", "src/a.rs")]);
+        let hooked = Entry {
+            source: Some("hook edit"),
+            ..editing_file("dev", "src/a.rs")
+        };
+        assert_eq!(
+            a.observe(&[hooked]),
+            ["dev started editing src/a.rs (hook edit)"]
+        );
+    }
+
+    #[test]
+    fn a_file_already_being_edited_at_page_load_stays_silent() {
+        let mut a = Fake::default();
         a.observe(&[editing_file("dev", "src/a.rs")]);
         assert!(a.observe(&[editing_file("dev", "src/b.rs")]).is_empty());
     }
@@ -361,7 +510,7 @@ mod tests {
 
     #[test]
     fn invisible_characters_in_a_name_are_dropped() {
-        let mut a = Announcer::default();
+        let mut a = Fake::default();
         a.observe(&[]);
         assert_eq!(
             a.observe(&[e("de\u{202e}v", Waiting)]),
@@ -413,7 +562,7 @@ mod tests {
 
     #[test]
     fn a_hook_edit_is_announced_as_one() {
-        let mut a = Announcer::default();
+        let mut a = Fake::default();
         a.observe(&[e("dev", Idle)]);
         let hooked = Entry {
             kind: Some(Idle),
@@ -428,13 +577,13 @@ mod tests {
 
     #[test]
     fn first_update_is_a_silent_baseline() {
-        let mut a = Announcer::default();
+        let mut a = Fake::default();
         assert!(a.observe(&[e("dev", Waiting)]).is_empty());
     }
 
     #[test]
     fn a_new_agent_after_the_baseline_counts_as_asleep_before() {
-        let mut a = Announcer::default();
+        let mut a = Fake::default();
         a.observe(&[]);
         assert_eq!(
             a.observe(&[e("rev", Delegating), e("idle", None)]),
@@ -444,7 +593,7 @@ mod tests {
 
     #[test]
     fn a_burst_is_coalesced_into_a_bounded_summary() {
-        let mut a = Announcer::default();
+        let mut a = Fake::default();
         let of = |kind| -> Vec<Entry> { (0..10).map(|i| e(&format!("a{i}"), kind)).collect() };
         a.observe(&of(Idle));
         let got = a.observe(&of(Waiting));
@@ -456,7 +605,7 @@ mod tests {
     #[test]
     fn long_names_are_clipped_and_duplicates_collapse() {
         let long = "x".repeat(500);
-        let mut a = Announcer::default();
+        let mut a = Fake::default();
         a.observe(&[]);
         let got = a.observe(&[e(&long, Waiting), e(&long, Error)]);
         assert_eq!(got.len(), 1);
@@ -467,7 +616,7 @@ mod tests {
     #[test]
     fn two_agents_whose_names_differ_only_past_the_cap_are_both_announced() {
         let (one, two) = ("x".repeat(NAME_CAP) + "1", "x".repeat(NAME_CAP) + "2");
-        let mut a = Announcer::default();
+        let mut a = Fake::default();
         a.observe(&[e(&one, Idle), e(&two, Idle)]);
         assert_eq!(a.observe(&[e(&one, Idle), e(&two, Waiting)]).len(), 1);
         assert_eq!(a.observe(&[e(&one, Waiting), e(&two, Waiting)]).len(), 1);
@@ -553,7 +702,7 @@ mod tests {
     proptest! {
         #[test]
         fn an_unchanged_roster_never_announces(first in entries()) {
-            let mut a = Announcer::default();
+            let mut a = Fake::default();
             a.observe(&first);
             prop_assert!(a.observe(&first).is_empty());
             prop_assert!(a.observe(&first).is_empty());
@@ -561,10 +710,10 @@ mod tests {
 
         #[test]
         fn total_bounded_and_deterministic(seq in prop::collection::vec(entries(), 0..6)) {
-            let (mut a, mut b) = (Announcer::default(), Announcer::default());
+            let (mut a, mut b) = (Fake::default(), Fake::default());
             for now in &seq {
                 let got = a.observe(now);
-                prop_assert!(got.len() <= MAX_LINES);
+                prop_assert!(got.len() <= 2 * MAX_LINES);
                 prop_assert_eq!(&got, &b.observe(now));
             }
         }
@@ -573,11 +722,28 @@ mod tests {
         fn a_line_follows_only_a_change_into_one_of_the_four_kinds(
             name in "[a-z-]{1,12}", from in held(), to in held()
         ) {
-            let mut a = Announcer::default();
+            let mut a = Fake::default();
             a.observe(&[e(&name, from)]);
             let got = a.observe(&[e(&name, to)]);
             let into = from != to && matches!(to, Some(Editing | Delegating | Error | Waiting));
             prop_assert_eq!(got.len(), usize::from(into));
+        }
+
+        #[test]
+        fn one_agent_is_never_spoken_of_twice_within_the_gap(
+            steps in prop::collection::vec(
+                (prop::collection::vec(entry("[ab]"), 0..3), 0u64..1_500), 1..60)
+        ) {
+            let mut a = Announcer::default();
+            let (mut now, mut spoke) = (0u64, [None::<u64>; 2]);
+            for (entries, dt) in steps {
+                now += dt;
+                for line in a.observe(&entries, now) {
+                    let who = usize::from(line.starts_with('b'));
+                    prop_assert!(spoke[who].is_none_or(|t| now - t >= GAP_MS), "{}", line);
+                    spoke[who] = Some(now);
+                }
+            }
         }
 
         #[test]
@@ -601,7 +767,7 @@ mod tests {
 
         #[test]
         fn no_shape_beside_a_removed_character_is_announced(text in noisy()) {
-            let mut a = Announcer::default();
+            let mut a = Fake::default();
             a.observe(&[]);
             // Straight in, and as ingest would forward it.
             for path in [text.clone(), ingested(&text)] {
@@ -627,7 +793,7 @@ mod tests {
         fn any_name_and_path_are_announced_bounded_and_printable(
             name in any::<String>(), path in any::<String>()
         ) {
-            let mut a = Announcer::default();
+            let mut a = Fake::default();
             a.observe(&[]);
             for line in a.observe(&[editing_file(&name, &path)]) {
                 prop_assert!(!line.chars().any(unspeakable), "{:?}", line);
@@ -639,7 +805,7 @@ mod tests {
         fn an_agent_that_stays_editing_speaks_at_most_twice_however_the_files_change(
             files in prop::collection::vec(prop::option::of("[a-c]"), 1..30)
         ) {
-            let mut a = Announcer::default();
+            let mut a = Fake::default();
             a.observe(&[]);
             let total: usize = files
                 .into_iter()

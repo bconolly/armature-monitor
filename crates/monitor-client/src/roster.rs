@@ -96,7 +96,13 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
 /// Announces changes of activity, as [`Announcer`] chooses them, in `region`,
 /// one child per line. The region is left untouched when there is nothing to
 /// say. Only the kind and the edited file go to the announcer, never the detail.
-pub fn announce<D: Dom>(dom: &D, region: &D::Node, announcer: &mut Announcer, rows: &[Row]) {
+pub fn announce<D: Dom>(
+    dom: &D,
+    region: &D::Node,
+    announcer: &mut Announcer,
+    rows: &[Row],
+    now_ms: u64,
+) {
     let entries: Vec<Entry> = rows
         .iter()
         .map(|r| Entry {
@@ -106,7 +112,7 @@ pub fn announce<D: Dom>(dom: &D, region: &D::Node, announcer: &mut Announcer, ro
             source: r.source,
         })
         .collect();
-    let lines = announcer.observe(&entries);
+    let lines = announcer.observe(&entries, now_ms);
     if lines.is_empty() {
         return;
     }
@@ -142,9 +148,11 @@ pub fn render<D: Dom>(dom: &D, list: &D::Node, rows: &[Row]) {
 mod tests {
     use super::*;
     use crate::fake::FakeDom;
+    use monitor_core::announce::{GAP_MS, SETTLE_MS};
     use monitor_core::ingest::detail::Detail;
     use monitor_core::ingest::extract::MAIN_AGENT;
     use monitor_core::{Activity, ActivityKind, AgentActivity, AgentState, AgentStatus, Event};
+    use proptest::prelude::*;
 
     fn agent(name: &str, status: AgentStatus, tool: Option<&str>) -> AgentState {
         AgentState {
@@ -305,7 +313,7 @@ mod tests {
         let dom = FakeDom::with_containers();
         let region = dom.by_id(LIVE_ID).unwrap();
         let mut a = Announcer::default();
-        announce(&dom, &region, &mut a, &rows(&s));
+        announce(&dom, &region, &mut a, &rows(&s), 0);
         s.apply(&Event::Edit(Edit {
             source: EditSource::Hook,
             id: "h1".into(),
@@ -315,7 +323,8 @@ mod tests {
             new: Default::default(),
             ts_ms: 1_000,
         }));
-        announce(&dom, &region, &mut a, &rows(&s));
+        announce(&dom, &region, &mut a, &rows(&s), 1);
+        announce(&dom, &region, &mut a, &rows(&s), 1 + SETTLE_MS);
         let said = dom.child_texts(region);
         assert_eq!(said, ["dev started editing src/a.rs (hook edit)"]);
     }
@@ -338,7 +347,7 @@ mod tests {
         let dom = FakeDom::with_containers();
         let region = dom.by_id(LIVE_ID).unwrap();
         let mut a = Announcer::default();
-        announce(&dom, &region, &mut a, &rows(&s));
+        announce(&dom, &region, &mut a, &rows(&s), 0);
         for (id, name) in [("1", "dev"), ("2", "known")] {
             s.apply(&Event::Edit(Edit {
                 source: monitor_core::EditSource::Transcript,
@@ -354,7 +363,8 @@ mod tests {
         assert!(r
             .iter()
             .all(|x| x.file.as_deref() == Some("/work/src/<b>.rs")));
-        announce(&dom, &region, &mut a, &r);
+        announce(&dom, &region, &mut a, &r, 1);
+        announce(&dom, &region, &mut a, &r, 1 + SETTLE_MS);
         let said = dom.child_texts(region);
         assert_eq!(
             said,
@@ -373,17 +383,98 @@ mod tests {
         let mut a = Announcer::default();
         let idle = [row("<b>dev</b>", ActivityKind::Idle)];
         let waiting = [row("<b>dev</b>", ActivityKind::Waiting)];
-        announce(&dom, &region, &mut a, &idle);
+        announce(&dom, &region, &mut a, &idle, 0);
         assert!(dom.children_of(region).is_empty(), "baseline is silent");
-        announce(&dom, &region, &mut a, &waiting);
+        announce(&dom, &region, &mut a, &waiting, 1);
         let kids = dom.children_of(region);
         assert_eq!(kids.len(), 1);
         assert_eq!(dom.texts()[kids[0]], "<b>dev</b> is waiting for you");
         let before = dom.nodes.borrow().len();
-        announce(&dom, &region, &mut a, &waiting);
+        announce(&dom, &region, &mut a, &waiting, 10 * GAP_MS);
         assert_eq!(dom.nodes.borrow().len(), before, "same kind, no new nodes");
         assert_eq!(dom.children_of(region).len(), 1, "old line kept");
         assert!(dom.tags().iter().all(|t| t != "script" && t != "b"));
+    }
+
+    /// Feeds the events `(agent, kind, milliseconds since the last)`, each with a
+    /// detail, and returns each line with the time it reached the live region.
+    fn heard(events: &[(usize, ActivityKind, u64)]) -> Vec<(u64, String)> {
+        let dom = FakeDom::with_containers();
+        let region = dom.by_id(LIVE_ID).unwrap();
+        let (mut s, mut a) = (Snapshot::default(), Announcer::default());
+        let (mut now, mut got, mut nodes) = (1_000, Vec::new(), 0);
+        s.apply(&Event::Tick { now_ms: now });
+        announce(&dom, &region, &mut a, &rows(&s), now);
+        for &(who, kind, step_ms) in events {
+            now += step_ms;
+            s.apply(&Event::Tick { now_ms: now });
+            s.apply(&Event::Activity {
+                agent: ["main", "developer"][who].into(),
+                ts_ms: now,
+                kind,
+                detail: Detail::new("cargo test SECRETWORD src/read.rs"),
+                tool: None,
+            });
+            announce(&dom, &region, &mut a, &rows(&s), now);
+            if dom.nodes.borrow().len() != nodes {
+                nodes = dom.nodes.borrow().len();
+                got.extend(dom.child_texts(region).into_iter().map(|l| (now, l)));
+            }
+        }
+        got
+    }
+
+    const KINDS: [ActivityKind; 9] = [
+        ActivityKind::Idle,
+        ActivityKind::Thinking,
+        ActivityKind::Waiting,
+        ActivityKind::Reading,
+        ActivityKind::Searching,
+        ActivityKind::Running,
+        ActivityKind::Editing,
+        ActivityKind::Delegating,
+        ActivityKind::Error,
+    ];
+
+    /// Each line names one of the two agents and one of the four activities.
+    fn assert_spoken_well(got: &[(u64, String)]) {
+        let mut last = [None; 2];
+        for (at, line) in got {
+            let allowed = [
+                "main started editing",
+                "main started delegating",
+                "main: tool failed",
+                "main is waiting for you",
+                "developer started editing",
+                "developer started delegating",
+                "developer: tool failed",
+            ];
+            assert!(allowed.contains(&line.as_str()), "{line}");
+            let who = usize::from(line.starts_with("developer"));
+            assert!(last[who].is_none_or(|t| at - t >= GAP_MS), "{got:?}");
+            last[who] = Some(*at);
+        }
+    }
+
+    #[test]
+    fn a_rapid_event_stream_is_announced_sparingly_and_without_any_detail() {
+        // Ten events a second for two minutes, each agent's kind moving on every 2 s.
+        let events: Vec<_> = (0..1_200)
+            .map(|i| (i % 2, KINDS[(i / 20 + i % 2) % 9], 100))
+            .collect();
+        let got = heard(&events);
+        assert_spoken_well(&got);
+        assert!(got.len() >= 8, "{got:?}");
+    }
+
+    proptest! {
+        #[test]
+        fn no_event_stream_speaks_a_detail_or_one_agent_twice_within_the_gap(
+            events in prop::collection::vec(
+                (0usize..2, prop::sample::select(KINDS.to_vec()), 0u64..2_500), 1..60)
+        ) {
+            assert_spoken_well(&heard(&events));
+        }
     }
 
     /// The words of each row of the list drawn for `dev` showing `kind`.
