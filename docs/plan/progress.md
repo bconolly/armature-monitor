@@ -125,3 +125,4 @@
 | BUG-10-fix2 | done | 2 | base: 4fdb298f1e534e7d4120193499a9d4f153749ea0, cause: T52, head: 7461cb53b23ecbb2ee2c6a45a04fbf51c00167ee, code: PASS, sec: PASS, 1 deferred, closed: code-1@2f, sec-1@1d, sec-2@2f |
 | FIX-11 | done | 1 | base: df97edd6656cc7dc4f279535121cc25d6908146d, head: a20605ec9878c173e838de5e1c6f5d885e12e2c9, code: PASS, sec: PASS, 4 deferred, closed: code-1@1d, code-2@1d, sec-1@1d, sec-2@1d |
 | FIX-12 | done | 1 | base: 0067b289429e6bde8385ba5021933072491d801c, head: b41970cf465d8553fcd267e0ffc86f2845e70bea, code: PASS, sec: PASS, 8 deferred, closed: code-1@1d, code-2@1d, code-3@1d, sec-1@1d, sec-2@1d, sec-3@1d, sec-4@1d, sec-5@1d |
+| FIX-13 | done | 2 | base: 5c4e6875ef015758a24ddb355ebc897d1ffdfa68, head: 46a93092242cc56fbf9a970b6bb5ee52fd10490f, code: PASS, sec: PASS, 3 deferred, closed: code-1@2f, code-2@2f, code-3@2d, sec-1@2f, sec-2@2f, sec-3@1d, sec-4@2f, sec-5@2f, sec-6@1d |
