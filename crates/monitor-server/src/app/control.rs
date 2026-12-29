@@ -445,10 +445,7 @@ mod tests {
     async fn open_over_the_real_socket_replies_with_a_fixed_line_only() {
         use crate::ports::InstanceRegistry;
         use std::io::{Read, Write};
-        let base = tempfile::Builder::new()
-            .prefix("t")
-            .tempdir_in("/tmp")
-            .unwrap();
+        let base = crate::short_dir::short_folder("t");
         let reg = UnixRegistry::new(base.path()).unwrap();
         let r = rig();
         let claim = reg.claim(&r.key).unwrap();

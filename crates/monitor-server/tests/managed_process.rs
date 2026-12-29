@@ -3,6 +3,9 @@
 //! `open` in place of the browser. Everything lives in a temp directory, never
 //! in the owner's run directory.
 
+#[path = "common/short_dir.rs"]
+mod short_dir;
+
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
@@ -34,11 +37,7 @@ struct Site {
 impl Site {
     fn new() -> Site {
         // Short: a Unix socket path may not pass 103 bytes.
-        let dir = tempfile::Builder::new()
-            .prefix("p")
-            .tempdir_in("/tmp")
-            .unwrap()
-            .keep();
+        let dir = short_dir::short_folder("p").keep();
         let dir = std::fs::canonicalize(dir).unwrap();
         let project = dir.join("proj");
         std::fs::create_dir(&project).unwrap();

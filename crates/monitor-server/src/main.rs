@@ -3,6 +3,9 @@ mod app;
 mod cli;
 mod http;
 mod ports;
+#[cfg(test)]
+#[path = "../tests/common/short_dir.rs"]
+mod short_dir;
 
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -84,6 +87,36 @@ async fn serve_managed(cli: &cli::Cli, session: monitor_core::plugin::SessionId)
         Err(why) => {
             eprintln!("armature-monitor: {why}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+// Here and not beside the helper, so the integration tests that include it do not run
+// these again.
+#[cfg(test)]
+mod short_dir_tests {
+    use super::short_dir::short_base;
+    use proptest::prelude::*;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn the_short_folder_follows_the_sandbox() {
+        let temp = Path::new("/tmp/claude-501");
+        assert_eq!(short_base(true, temp), temp);
+        assert_eq!(short_base(false, temp), Path::new("/tmp"));
+    }
+
+    proptest! {
+        #[test]
+        fn the_short_base_is_the_temp_path_only_when_sandboxed(
+            sandboxed in any::<bool>(),
+            temp in any::<Vec<u8>>(),
+        ) {
+            let temp = PathBuf::from(OsString::from_vec(temp));
+            let want = if sandboxed { temp.clone() } else { PathBuf::from("/tmp") };
+            prop_assert_eq!(short_base(sandboxed, &temp), want);
         }
     }
 }

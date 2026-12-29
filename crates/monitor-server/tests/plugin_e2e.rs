@@ -8,6 +8,8 @@
 //! the temp run directory and execs the real monitor binary. Everything after that is real.
 
 mod plugin_support;
+#[path = "common/short_dir.rs"]
+mod short_dir;
 
 use plugin_support::*;
 use std::io::{Read, Write};
@@ -46,11 +48,7 @@ impl Site {
             return None;
         }
         // Short: a Unix socket path may not pass 103 bytes.
-        let root = tempfile::Builder::new()
-            .prefix("e")
-            .tempdir_in("/tmp")
-            .unwrap()
-            .keep();
+        let root = short_dir::short_folder("e").keep();
         let root = std::fs::canonicalize(root).unwrap();
         for d in ["tmp", "bin"] {
             std::fs::create_dir(root.join(d)).unwrap();

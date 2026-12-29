@@ -520,10 +520,7 @@ mod tests {
 
     fn base() -> tempfile::TempDir {
         // Short, because a socket path may not pass 103 bytes.
-        tempfile::Builder::new()
-            .prefix("m")
-            .tempdir_in("/tmp")
-            .unwrap()
+        crate::short_dir::short_folder("m")
     }
 
     fn sid(s: &str) -> SessionId {
