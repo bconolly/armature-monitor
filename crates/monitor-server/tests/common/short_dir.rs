@@ -13,11 +13,15 @@ pub fn short_base(sandboxed: bool, temp: &Path) -> PathBuf {
     }
 }
 
+/// Whether the tests run inside the Bash sandbox.
+pub fn sandboxed() -> bool {
+    std::env::var_os("SANDBOX_RUNTIME").is_some()
+}
+
 /// A new folder with this prefix, short enough to hold a Unix socket.
 pub fn short_folder(prefix: &str) -> tempfile::TempDir {
-    let sandboxed = std::env::var_os("SANDBOX_RUNTIME").is_some();
     tempfile::Builder::new()
         .prefix(prefix)
-        .tempdir_in(short_base(sandboxed, &std::env::temp_dir()))
+        .tempdir_in(short_base(sandboxed(), &std::env::temp_dir()))
         .unwrap()
 }
