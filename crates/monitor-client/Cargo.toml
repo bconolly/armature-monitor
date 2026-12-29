@@ -2,6 +2,7 @@
 name = "monitor-client"
 version = "0.1.0"
 edition = "2021"
+publish = false # not published to crates.io; cargo-deny treats it as private
 
 [lib]
 # cdylib is what wasm-bindgen consumes; rlib lets native tests link the logic.
