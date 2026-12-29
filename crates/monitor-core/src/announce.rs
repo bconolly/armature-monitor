@@ -129,11 +129,12 @@ fn spoken_path(path: &str) -> Option<String> {
 }
 
 fn line(e: &Entry) -> String {
+    let name = clip(&e.name);
     let what = match (e.state, e.file.as_deref()) {
         (State::Working, Some(path)) => {
             return match e.source {
-                Some(label) => format!("{} started editing {path} ({label})", e.name),
-                None => format!("{} started editing {path}", e.name),
+                Some(label) => format!("{name} started editing {path} ({label})"),
+                None => format!("{name} started editing {path}"),
             }
         }
         (State::Working, None) => "started working",
@@ -141,19 +142,19 @@ fn line(e: &Entry) -> String {
         (State::Asleep, _) => "went to sleep",
         (State::Done, _) => "is done",
     };
-    format!("{} {what}", e.name)
+    format!("{name} {what}")
 }
 
-/// First `MAX_ENTRIES` entries, one per name, names and paths made speakable.
+/// First `MAX_ENTRIES` entries, one per whole name (the clipped one is only for
+/// speech), paths made speakable.
 /// Only a working agent keeps a file.
 fn normalise(now: &[Entry]) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::new();
     for e in now.iter().take(MAX_ENTRIES) {
-        let name = clip(&e.name);
-        if !out.iter().any(|o| o.name == name) {
+        if !out.iter().any(|o| o.name == e.name) {
             let file = e.file.as_deref().filter(|_| e.state == State::Working);
             out.push(Entry {
-                name,
+                name: e.name.clone(),
                 state: e.state,
                 file: file.and_then(spoken_path),
                 source: e.source,
@@ -494,6 +495,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn two_agents_whose_names_differ_only_past_the_cap_are_both_announced() {
+        let (one, two) = ("x".repeat(NAME_CAP) + "1", "x".repeat(NAME_CAP) + "2");
+        let mut a = Announcer::default();
+        a.observe(&[e(&one, State::Asleep), e(&two, State::Asleep)]);
+        let got = a.observe(&[e(&one, State::Asleep), e(&two, State::Working)]);
+        assert_eq!(got.len(), 1);
+        let got = a.observe(&[e(&one, State::Working), e(&two, State::Working)]);
+        assert_eq!(got.len(), 1);
+    }
+
     fn state() -> impl Strategy<Value = State> {
         prop_oneof![
             Just(State::Working),
@@ -505,14 +517,18 @@ mod tests {
 
     fn entries() -> impl Strategy<Value = Vec<Entry>> {
         prop::collection::vec(
-            (".{0,100}", state(), prop::option::of(".{0,100}")).prop_map(|(name, state, file)| {
-                Entry {
+            (
+                ".{0,100}",
+                state(),
+                prop::option::of(".{0,100}"),
+                prop::option::of(Just("hook edit")),
+            )
+                .prop_map(|(name, state, file, source)| Entry {
                     name,
                     state,
                     file,
-                    source: None,
-                }
-            }),
+                    source,
+                }),
             0..100,
         )
     }
