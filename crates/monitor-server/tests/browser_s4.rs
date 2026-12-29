@@ -70,7 +70,7 @@ async fn scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_
     keep_busy(&rig, &WORKERS);
     rig.append_text("developer is working");
     // The live region holds only the latest change, so read it as the workers wake.
-    page.wait_for_js("[...document.querySelectorAll('#announcer p')].some(p => / started (working|reviewing|editing src\\/scene\\.rs)$/.test(p.innerText))")
+    page.wait_for_js("[...document.querySelectorAll('#announcer p')].some(p => / started editing src\\/scene\\.rs$/.test(p.innerText))")
         .await;
     let announced = page
         .eval("[...document.querySelectorAll('#announcer p')].map(p => p.innerText)")
@@ -193,12 +193,7 @@ async fn scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_
         .eval("document.getElementById('announcer').getAttribute('aria-live')")
         .await;
     assert_eq!(live, json!("polite"));
-    let line = |l: &String| {
-        [" started working", " started reviewing", " went to sleep"]
-            .iter()
-            .any(|tail| l.ends_with(tail))
-            || l == "developer started editing src/scene.rs"
-    };
+    let line = |l: &String| l == "developer started editing src/scene.rs";
     assert!(announced.iter().all(line), "{announced:?}");
     assert!(
         announced.iter().any(|l| l.contains(" started ")),
@@ -369,7 +364,7 @@ async fn the_live_region_names_the_edited_file_redacted_and_once_per_stint() {
         "window.__said.some(([t]) => t === 'developer started editing src/parser.rs')",
     )
     .await;
-    // A second file in the same stint says nothing; the designer's line below marks that the
+    // A second file while still editing says nothing; the designer's line below marks that the
     // page has taken it in. Its path has a bidi override, markup, and a secret split by a
     // zero-width space. The secret is built from pieces so none sits in the source.
     rig.append_edit_by(DEV_ID, "src/other.rs", "x", "y");
@@ -380,9 +375,7 @@ async fn the_live_region_names_the_edited_file_redacted_and_once_per_stint() {
     assert_eq!(
         page.eval("window.__said").await,
         json!([
-            ["developer started working", 0],
             ["developer started editing src/parser.rs", 0],
-            ["designer started working", 0],
             ["designer started editing [REDACTED]/<b>.rs", 0],
         ])
     );
