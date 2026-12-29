@@ -123,3 +123,153 @@ fn replay_refuses_the_claude_config_dir_and_keeps_its_files() {
     }
     assert_eq!(std::fs::read_to_string(&transcript).unwrap(), "keep me\n");
 }
+
+/// The pin the download script must hold.
+const SHELL_SHA256: &str = "8f64b835cbc04ab0a6f6cf014fcf5b1acd97bc386045e96d5e3d8fddc9714a54";
+
+/// A throwaway repository holding the real download script, with stand-ins for the tools it
+/// calls so nothing is ever downloaded.
+struct ShellRepo {
+    dir: tempfile::TempDir,
+}
+
+impl ShellRepo {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let script =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/get-test-chrome.sh");
+        std::fs::create_dir_all(dir.path().join("scripts")).unwrap();
+        std::fs::create_dir_all(dir.path().join("bin")).unwrap();
+        std::fs::copy(script, dir.path().join("scripts/get-test-chrome.sh")).unwrap();
+        let repo = ShellRepo { dir };
+        // A test that reaches the network is a bug, so curl fails unless a test replaces it.
+        repo.tool("curl", "exit 7");
+        repo
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn tool(&self, name: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.path("bin").join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        let path = std::env::var("PATH").unwrap();
+        Command::new("bash")
+            .arg(self.path("scripts/get-test-chrome.sh"))
+            .args(args)
+            .current_dir(self.dir.path())
+            .env("PATH", format!("{}:{path}", self.path("bin").display()))
+            .output()
+            .unwrap()
+    }
+
+    /// Everything the script left under `target/`.
+    fn left_in_target(&self) -> Vec<std::ffi::OsString> {
+        let Ok(entries) = std::fs::read_dir(self.path("target")) else {
+            return Vec::new();
+        };
+        entries.map(|e| e.unwrap().file_name()).collect()
+    }
+
+    /// A zip whose hash passes, through a stand-in `shasum`, and an `unzip` running `unpack`
+    /// with the destination folder in `$4`.
+    fn accepted_zip(&self, unpack: &str) {
+        std::fs::write(self.path("shell.zip"), "stand-in").unwrap();
+        self.tool("shasum", &format!("echo '{SHELL_SHA256}  -'"));
+        self.tool("unzip", unpack);
+    }
+}
+
+const UNPACK: &str = "mkdir -p \"$4/chrome-headless-shell-mac-arm64\"
+touch \"$4/chrome-headless-shell-mac-arm64/chrome-headless-shell\"
+chmod +x \"$4/chrome-headless-shell-mac-arm64/chrome-headless-shell\"";
+
+fn stderr(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn a_shell_zip_with_the_wrong_hash_is_refused_before_unzip_and_leaves_nothing() {
+    let repo = ShellRepo::new();
+    std::fs::write(repo.path("shell.zip"), "not the pinned archive").unwrap();
+    repo.tool("unzip", "touch unzip-ran");
+
+    let out = repo.run(&["shell.zip"]);
+
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("SHA-256"), "{}", stderr(&out));
+    assert!(!repo.path("unzip-ran").exists());
+    assert!(
+        repo.left_in_target().is_empty(),
+        "{:?}",
+        repo.left_in_target()
+    );
+}
+
+#[test]
+fn the_shell_download_is_https_only_and_a_wrong_one_installs_nothing() {
+    let repo = ShellRepo::new();
+    repo.tool(
+        "curl",
+        "echo \"$*\" >curl-args\nwhile [ \"$1\" != --output ]; do shift; done\necho junk >\"$2\"",
+    );
+
+    let out = repo.run(&[]);
+
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("SHA-256"), "{}", stderr(&out));
+    assert!(
+        repo.left_in_target().is_empty(),
+        "{:?}",
+        repo.left_in_target()
+    );
+    let args = std::fs::read_to_string(repo.path("curl-args")).unwrap();
+    for want in [
+        "--proto =https",
+        "--proto-redir =https",
+        "-- https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/mac-arm64/",
+    ] {
+        assert!(args.contains(want), "{want}: {args}");
+    }
+}
+
+#[test]
+fn a_shell_archive_that_fails_to_unpack_leaves_nothing() {
+    let repo = ShellRepo::new();
+    repo.accepted_zip(&format!("{UNPACK}\nexit 1"));
+
+    let out = repo.run(&["shell.zip"]);
+
+    assert!(!out.status.success());
+    assert!(
+        repo.left_in_target().is_empty(),
+        "{:?}",
+        repo.left_in_target()
+    );
+}
+
+#[test]
+fn a_checked_shell_archive_is_installed_once() {
+    let repo = ShellRepo::new();
+    repo.accepted_zip(UNPACK);
+
+    let out = repo.run(&["shell.zip"]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let printed = String::from_utf8(repo.run(&["--print-path"]).stdout).unwrap();
+    assert!(PathBuf::from(printed.trim_end()).is_file(), "{printed}");
+    assert_eq!(
+        repo.left_in_target(),
+        ["chrome-headless-shell-159.0.8154.112"]
+    );
+    // Installed already: no download, which the failing stand-in curl would show.
+    let again = repo.run(&[]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert!(String::from_utf8_lossy(&again.stdout).contains("already installed"));
+}
