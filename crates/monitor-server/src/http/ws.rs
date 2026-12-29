@@ -368,27 +368,46 @@ mod tests {
                 json!({"type":"tool_result","tool_use_id":format!("t {secret}"),
                     "content":format!("OUTPUT {secret}")}),
             ),
+            line(
+                "assistant",
+                json!({"type":"tool_use","id":"r","name":"Read",
+                    "input":{"file_path":"/p/DENIED/.env","content":"OTHER"}}),
+            ),
+            line(
+                "assistant",
+                json!({"type":"tool_use","id":"g","name":"Grep",
+                    "input":{"pattern":format!("find {secret}"),"path":"OTHER"}}),
+            ),
         ];
         let mut state = State::new(30_000);
         let mut sub = state.subscribe();
         state.tick(monitor_core::ingest::extract::parse_ts(ts).unwrap());
         let mut ingest = monitor_core::ingest::Ingest::new();
         let mut frames = Vec::new();
-        for l in lines {
-            state.observed(ingest.feed(&l));
+        // The snapshot keeps the newest activity, so one is taken after each line.
+        let mut snapshots = String::new();
+        for l in &lines {
+            state.observed(ingest.feed(l));
+            snapshots.extend(snapshot_frame(&state.subscribe()));
         }
         while let Ok(d) = sub.rx.try_recv() {
             frames.extend(delta_frame(d.seq, &d.event));
         }
         let deltas = frames.concat();
-        frames.extend(snapshot_frame(&state.subscribe()));
-        let snapshot = frames.last().unwrap();
-        assert!(deltas.contains(r#""detail":"make [REDACTED]""#), "{deltas}");
-        assert!(
-            snapshot.contains(r#""detail":"make [REDACTED]""#),
-            "{snapshot}"
-        );
-        for hidden in [secret.as_str(), "THOUGHT", "SECOND", "OTHER", "OUTPUT"] {
+        for allowed in ["make [REDACTED]", "a protected file", "find [REDACTED]"] {
+            let want = format!(r#""detail":"{allowed}""#);
+            assert!(deltas.contains(&want), "{want} {deltas}");
+            assert!(snapshots.contains(&want), "{want} {snapshots}");
+        }
+        frames.push(snapshots);
+        for hidden in [
+            secret.as_str(),
+            "THOUGHT",
+            "SECOND",
+            "OTHER",
+            "OUTPUT",
+            "DENIED",
+        ] {
             assert!(frames.iter().all(|f| !f.contains(hidden)), "{hidden}");
         }
     }
