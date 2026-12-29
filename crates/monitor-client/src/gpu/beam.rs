@@ -101,8 +101,10 @@ pub fn segments(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gpu::anim::BeamAnim;
+    use crate::gpu::anim::{BeamAnim, LinkAnim};
+    use monitor_core::palette::SPAWN_LINK;
     use monitor_core::persona::NAMED;
+    use monitor_core::props::link;
     use monitor_core::scene::layout;
 
     fn scene(states: &[AgentState]) -> Scene {
@@ -151,6 +153,37 @@ mod tests {
         let s = scene(&[AgentState::Writing, AgentState::Writing]);
         let v = segments(&s, &NAMED, 960.0, 360.0, &FrameAnim::settled());
         assert_eq!(to_bytes(&v).len(), 2 * STRIDE);
+    }
+
+    #[test]
+    fn a_link_is_a_dashed_line_between_the_two_crabs_even_when_still() {
+        let s = scene(&[AgentState::Working, AgentState::Working]);
+        let anim = FrameAnim {
+            reduced: true,
+            links: vec![LinkAnim {
+                parent: 0,
+                child: 1,
+                phase: 0.0,
+            }],
+            ..FrameAnim::default()
+        };
+        let v = segments(&s, &NAMED, 960.0, 360.0, &anim);
+        assert_eq!(v.len(), 1);
+        let want = link(&s.crabs[0], &s.crabs[1]);
+        assert_eq!(v[0].line[0], want.from.0 / 960.0 * 2.0 - 1.0);
+        assert_eq!(v[0].line[2], want.to.0 / 960.0 * 2.0 - 1.0);
+        assert!(v[0].dashes[0] >= 1.0);
+        let Rgb(r, g, b) = SPAWN_LINK;
+        assert_eq!(v[0].colour[..3], [r, g, b].map(|c| f32::from(c) / 255.0));
+        let gone = FrameAnim {
+            links: vec![LinkAnim {
+                parent: 7,
+                child: 1,
+                phase: 0.0,
+            }],
+            ..FrameAnim::default()
+        };
+        assert!(segments(&s, &NAMED, 960.0, 360.0, &gone).is_empty());
     }
 
     proptest::proptest! {

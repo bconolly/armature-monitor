@@ -8,12 +8,14 @@ pub mod beam;
 pub mod crab;
 #[cfg(target_arch = "wasm32")]
 pub mod device;
+pub mod prop;
 pub mod shaders;
 pub mod shelf;
 
 use crate::roster::rows;
 use anim::{FrameAnim, Tracker};
 use monitor_core::persona::{persona_for, Persona};
+use monitor_core::props::shown_kind;
 use monitor_core::scene::{layout, AgentState, Scene};
 use monitor_core::{ActivityKind, Snapshot};
 use std::collections::hash_map::DefaultHasher;
@@ -48,18 +50,15 @@ pub struct CrabSpec {
     pub kind: ActivityKind,
 }
 
-/// How long after its latest edit an awake agent still counts as writing.
-const WRITING_WINDOW_MS: u64 = 5_000;
-
-/// True when `name` has an edit within [`WRITING_WINDOW_MS`] of the snapshot clock. Without a
-/// clock nothing is writing: a beam needs a time to end by.
-fn is_writing(snap: &Snapshot, name: &str) -> bool {
-    let Some(now) = snap.now_ms else {
-        return false;
-    };
-    snap.recent_edits.iter().any(|e| {
-        e.agent.as_deref() == Some(name) && now.saturating_sub(e.ts_ms) <= WRITING_WINDOW_MS
-    })
+/// How long ago `name` last edited. `None` without an edit or a snapshot clock: a beam needs a
+/// time to end by.
+fn edit_age(snap: &Snapshot, name: &str) -> Option<u64> {
+    let now = snap.now_ms?;
+    let by_name = snap.recent_edits.iter();
+    by_name
+        .filter(|e| e.agent.as_deref() == Some(name))
+        .map(|e| now.saturating_sub(e.ts_ms))
+        .min()
 }
 
 fn key_of(name: &str) -> u64 {
@@ -68,10 +67,11 @@ fn key_of(name: &str) -> u64 {
     h.finish()
 }
 
-/// What `name` shows; idle for a sleeper or an agent not yet seen.
+/// What an awake `name` shows.
 fn kind_of(snap: &Snapshot, name: &str) -> ActivityKind {
     let seen = snap.activity.iter().find(|a| a.name == name);
-    seen.and_then(|a| a.kind()).unwrap_or_default()
+    let signal = seen.and_then(|a| a.kind_state.as_ref());
+    shown_kind(signal.map(|k| k.shown.kind), edit_age(snap, name))
 }
 
 /// The crabs for a snapshot, at most [`MAX_AGENTS`], in roster order. Names never reach the
@@ -80,15 +80,21 @@ pub fn crab_specs(snap: &Snapshot) -> Vec<CrabSpec> {
     rows(snap)
         .iter()
         .take(MAX_AGENTS)
-        .map(|r| CrabSpec {
-            look: persona_for(&r.name),
-            state: match r.state {
-                "working" | "reviewing" if is_writing(snap, &r.name) => AgentState::Writing,
-                "working" | "reviewing" => AgentState::Working,
-                _ => AgentState::Asleep,
-            },
-            key: key_of(&r.name),
-            kind: kind_of(snap, &r.name),
+        .map(|r| {
+            let kind = match r.state {
+                "working" | "reviewing" => Some(kind_of(snap, &r.name)),
+                _ => None,
+            };
+            CrabSpec {
+                look: persona_for(&r.name),
+                state: match kind {
+                    Some(ActivityKind::Editing) => AgentState::Writing,
+                    Some(_) => AgentState::Working,
+                    None => AgentState::Asleep,
+                },
+                key: key_of(&r.name),
+                kind: kind.unwrap_or_default(),
+            }
         })
         .collect()
 }
@@ -102,6 +108,8 @@ pub struct FrameView {
     pub instances: Vec<crab::Instance>,
     /// One per writing crab, so never more than [`MAX_AGENTS`].
     pub beams: Vec<beam::Segment>,
+    /// At most one per crab.
+    pub props: Vec<prop::Instance>,
     pub shelf: shelf::Quad,
 }
 
@@ -114,7 +122,9 @@ impl FrameView {
     pub fn build_at(width: f32, height: f32, specs: &[CrabSpec], anim: &FrameAnim) -> Self {
         let states: Vec<AgentState> = specs.iter().take(MAX_AGENTS).map(|s| s.state).collect();
         let looks: Vec<Persona> = specs.iter().take(MAX_AGENTS).map(|s| s.look).collect();
+        let kinds: Vec<ActivityKind> = specs.iter().take(MAX_AGENTS).map(|s| s.kind).collect();
         let scene = layout(width, height, (width, 0.0), &states);
+        let props = prop::instances(&scene, &kinds, width, height, anim);
         let instances = crab::instances_at(&scene, &looks, width, height, anim);
         let beams = beam::segments(&scene, &looks, width, height, anim);
         let shelf = shelf::quad(&scene, width, height);
@@ -124,6 +134,7 @@ impl FrameView {
             scene,
             instances,
             beams,
+            props,
             shelf,
         }
     }
@@ -500,6 +511,56 @@ mod tests {
         assert_eq!(late[4], Working, "the edit is older than the window");
         let no_clock = states_of(&AGENTS, &acts(), edits, None);
         assert_eq!(no_clock[4], Working);
+    }
+
+    #[test]
+    fn a_beam_follows_the_editing_kind_and_nothing_else() {
+        use ActivityKind::*;
+        for kind in [
+            Idle, Thinking, Waiting, Reading, Searching, Running, Editing, Delegating, Error,
+        ] {
+            let mut s = snap_with_agents(1);
+            s.apply(&Event::Tick { now_ms: 1_000 });
+            s.apply(&Event::Activity {
+                agent: "agent-0".into(),
+                ts_ms: 1_000,
+                kind,
+                detail: None,
+                tool: None,
+            });
+            s.recent_edits = vec![edit("agent-0", 1_000)];
+            let v = FrameView::build(960.0, 360.0, &crab_specs(&s));
+            assert_eq!(v.beams.len(), usize::from(kind == Editing), "{kind:?}");
+        }
+    }
+
+    fn record(s: &mut Snapshot, agent: &str, ts_ms: u64, kind: ActivityKind) {
+        s.apply(&Event::Tick { now_ms: ts_ms });
+        s.apply(&Event::Activity {
+            agent: agent.into(),
+            ts_ms,
+            kind,
+            detail: None,
+            tool: None,
+        });
+    }
+
+    #[test]
+    fn a_spawn_seen_in_the_event_stream_is_linked_to_its_parent_until_it_is_six_seconds_old() {
+        let mut s = Snapshot::default();
+        let mut stage = Stage::<NoopRenderer>::default();
+        stage.attach(NoopRenderer::default());
+        let mut show = |s: &Snapshot, at: f64| {
+            stage.set_specs_at(crab_specs(s), at);
+            let frame = stage.renderer().unwrap().frames.last().unwrap();
+            (frame.beams.len(), frame.props.len())
+        };
+        record(&mut s, "main", 1_000, ActivityKind::Delegating);
+        assert_eq!(show(&s, 0.0), (0, 1), "the parent and its hatchling");
+        record(&mut s, "developer", 2_000, ActivityKind::Running);
+        assert_eq!(show(&s, 1_000.0), (1, 2), "the link, and a terminal");
+        assert_eq!(show(&s, 6_999.0).0, 1);
+        assert_eq!(show(&s, 7_000.0).0, 0);
     }
 
     #[test]

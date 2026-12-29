@@ -26,6 +26,14 @@ const SETTLED_BEAM: BeamAnim = BeamAnim {
     phase: 0.0,
 };
 
+/// The link from the crab that spawned another, both by scene order, and where its dashes are.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LinkAnim {
+    pub parent: usize,
+    pub child: usize,
+    pub phase: f32,
+}
+
 /// The animation values for one frame. Missing entries read as settled, so a frame built without
 /// a tracker (and every frame under reduced motion) shows the end state.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -35,6 +43,8 @@ pub struct FrameAnim {
     /// Where each crab is in its loop, in scene order.
     pub poses: Vec<Pose>,
     pub beams: Vec<BeamAnim>,
+    /// Spawns young enough to still show who they came from.
+    pub links: Vec<LinkAnim>,
 }
 
 impl FrameAnim {
@@ -160,6 +170,7 @@ impl Tracker {
             crabs,
             poses,
             beams,
+            links: Vec::new(),
         }
     }
 
@@ -172,8 +183,10 @@ impl Tracker {
 
 #[cfg(test)]
 mod tests {
+    use super::super::key_of;
     use super::*;
     use monitor_core::anim::{rest_pose, FLOW_PERIOD_MS};
+    use monitor_core::ingest::extract::MAIN_AGENT;
     use monitor_core::persona::persona_for;
     use monitor_core::ActivityKind;
     use proptest::prelude::*;
@@ -186,6 +199,81 @@ mod tests {
             .enumerate()
             .map(|(i, s)| crab(i as u64, *s, ActivityKind::Idle))
             .collect()
+    }
+
+    #[test]
+    fn crabs_with_different_keys_do_not_bob_as_one() {
+        let specs = crabs(&[Working, Working]);
+        let frame = Tracker::default().sample(&specs, 1_000.0, false);
+        assert_ne!(frame.pose(0).bob_px, frame.pose(1).bob_px);
+    }
+
+    /// A delegating parent, key 1, and the crab of key 2 in `state`.
+    fn family(state: AgentState) -> [CrabSpec; 2] {
+        [
+            crab(1, Working, ActivityKind::Delegating),
+            crab(2, state, ActivityKind::Idle),
+        ]
+    }
+
+    fn links(t: &Tracker, specs: &[CrabSpec], now_ms: f64, reduced: bool) -> Vec<(usize, usize)> {
+        let frame = t.sample(specs, now_ms, reduced);
+        frame.links.iter().map(|l| (l.parent, l.child)).collect()
+    }
+
+    #[test]
+    fn a_crab_that_wakes_while_another_delegates_is_linked_to_it_for_six_seconds() {
+        for before in [&family(Asleep)[..], &family(Asleep)[..1]] {
+            let mut t = Tracker::default();
+            t.update(before, 0.0);
+            let after = family(Working);
+            t.update(&after, 1_000.0);
+            assert_eq!(links(&t, &after, 1_000.0, false), [(0, 1)]);
+            t.update(&after, 6_999.0);
+            assert_eq!(
+                links(&t, &after, 6_999.0, true),
+                [(0, 1)],
+                "drawn when still too"
+            );
+            t.update(&after, 7_000.0);
+            assert!(links(&t, &after, 7_000.0, false).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_parent_that_shows_delegating_late_is_still_linked() {
+        let mut t = Tracker::default();
+        let mut specs = family(Working);
+        specs[0].kind = ActivityKind::Thinking;
+        t.update(&specs[..1], 0.0);
+        t.update(&specs, 1_000.0);
+        assert!(links(&t, &specs, 1_000.0, false).is_empty());
+        specs[0].kind = ActivityKind::Delegating;
+        t.update(&specs, 2_000.0);
+        assert_eq!(links(&t, &specs, 2_000.0, false), [(0, 1)]);
+    }
+
+    #[test]
+    fn no_link_on_the_first_look_for_the_main_agent_or_for_a_crab_already_awake() {
+        let specs = family(Working);
+        let mut t = Tracker::default();
+        t.update(&specs, 0.0);
+        assert!(links(&t, &specs, 0.0, false).is_empty(), "first look");
+        t.update(&specs, 1_000.0);
+        assert!(
+            links(&t, &specs, 1_000.0, false).is_empty(),
+            "already awake"
+        );
+
+        let mut main = family(Working);
+        main[1].key = key_of(MAIN_AGENT);
+        let mut t = Tracker::default();
+        t.update(&main[..1], 0.0);
+        t.update(&main, 1_000.0);
+        assert!(
+            links(&t, &main, 1_000.0, false).is_empty(),
+            "main is never spawned"
+        );
     }
 
     fn crab(key: u64, state: AgentState, kind: ActivityKind) -> CrabSpec {

@@ -4,8 +4,9 @@
 //! becomes an [`Unavailable`] and the page shows its banner.
 
 use super::{
-    acquire, beam, crab, shaders, shelf, FrameView, Renderer, Stage, Unavailable, MAX_AGENTS,
+    acquire, beam, crab, prop, shaders, shelf, FrameView, Renderer, Stage, Unavailable, MAX_AGENTS,
 };
+use monitor_core::anim::frame_due;
 use monitor_core::palette::STAGE_BG;
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{prelude::Closure, JsCast};
@@ -32,6 +33,8 @@ pub struct WgpuRenderer {
     beams: wgpu::Buffer,
     shelf_pipeline: wgpu::RenderPipeline,
     shelf: wgpu::Buffer,
+    prop_pipeline: wgpu::RenderPipeline,
+    props: wgpu::Buffer,
 }
 
 pub fn navigator_gpu_present() -> bool {
@@ -69,7 +72,7 @@ impl WgpuRenderer {
             .get_default_config(&adapter, width, height)
             .ok_or(Unavailable::NoDevice)?;
         surface.configure(&device, &config);
-        let crab_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4];
+        let crab_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4];
         let beam_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
         let pipeline = pipeline_for(
             &device,
@@ -95,6 +98,14 @@ impl WgpuRenderer {
             shelf::STRIDE,
             &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4],
         );
+        let prop_pipeline = pipeline_for(
+            &device,
+            config.format,
+            "prop",
+            &shaders::prop(),
+            prop::STRIDE,
+            &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4],
+        );
         let buffer = |label, count: usize, stride: usize| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -103,6 +114,7 @@ impl WgpuRenderer {
                 mapped_at_creation: false,
             })
         };
+        let props = buffer("props", MAX_AGENTS, prop::STRIDE);
         let (instances, beams, shelf) = (
             buffer("crab instances", MAX_AGENTS, crab::STRIDE),
             buffer("beams", MAX_AGENTS, beam::STRIDE),
@@ -118,6 +130,8 @@ impl WgpuRenderer {
             beams,
             shelf_pipeline,
             shelf,
+            prop_pipeline,
+            props,
         })
     }
 }
@@ -174,13 +188,17 @@ impl Renderer for WgpuRenderer {
         let bytes = crab::to_bytes(&view.instances);
         let beam_count = view.beams.len().min(MAX_AGENTS);
         let beam_bytes = beam::to_bytes(&view.beams[..beam_count]);
-        // Writes are skipped when empty; both buffers hold MAX_AGENTS entries and the view is
+        let prop_bytes = prop::to_bytes(&view.props);
+        // Writes are skipped when empty; these buffers hold MAX_AGENTS entries and the view is
         // capped to that, so a write never overruns.
         if !bytes.is_empty() {
             self.queue.write_buffer(&self.instances, 0, &bytes);
         }
         if !beam_bytes.is_empty() {
             self.queue.write_buffer(&self.beams, 0, &beam_bytes);
+        }
+        if !prop_bytes.is_empty() {
+            self.queue.write_buffer(&self.props, 0, &prop_bytes);
         }
         self.queue
             .write_buffer(&self.shelf, 0, &view.shelf.to_bytes());
@@ -224,6 +242,11 @@ impl Renderer for WgpuRenderer {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_vertex_buffer(0, self.instances.slice(..bytes.len() as u64));
                 pass.draw(0..4, 0..view.instances.len() as u32);
+            }
+            if !view.props.is_empty() {
+                pass.set_pipeline(&self.prop_pipeline);
+                pass.set_vertex_buffer(0, self.props.slice(..prop_bytes.len() as u64));
+                pass.draw(0..4, 0..view.props.len() as u32);
             }
         }
         self.queue.submit([encoder.finish()]);
@@ -273,7 +296,13 @@ pub fn kick(stage: &Rc<RefCell<Stage<WgpuRenderer>>>) {
     }
     let slot: FrameCallback = Rc::new(RefCell::new(None));
     let (stage, again) = (stage.clone(), slot.clone());
+    let mut drawn = None;
     *slot.borrow_mut() = Some(Closure::new(move |t: f64| {
+        if !frame_due(drawn, t) {
+            request_frame(again.borrow().as_ref());
+            return;
+        }
+        drawn = Some(t);
         let more = {
             let mut s = stage.borrow_mut();
             s.set_reduced(reduced_motion());
