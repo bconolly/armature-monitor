@@ -1,12 +1,32 @@
 //! The WGSL sources as the device hands them to the browser. One definition, so the
 //! native test that validates them checks exactly what ships.
 
+use monitor_core::palette::{Rgb, PROP_TOKENS};
+
 /// The crab shader with the accessory shapes appended to it.
 pub const CRAB: &str = concat!(
+    include_str!("../../shaders/common.wgsl"),
     include_str!("../../shaders/crab.wgsl"),
     include_str!("../../shaders/accessory.wgsl"),
     include_str!("../../shaders/accessory_extra.wgsl")
 );
+
+/// The prop shader, with its colours taken from the palette so they are written once.
+pub fn prop() -> String {
+    let colours: String = PROP_TOKENS
+        .iter()
+        .map(|(name, Rgb(r, g, b))| {
+            let name = name.replace('-', "_").to_ascii_uppercase();
+            format!("const {name}: vec3<f32> = vec3<f32>({r}.0, {g}.0, {b}.0) / 255.0;\n")
+        })
+        .collect();
+    [
+        colours.as_str(),
+        include_str!("../../shaders/common.wgsl"),
+        include_str!("../../shaders/prop.wgsl"),
+    ]
+    .concat()
+}
 
 pub const BEAM: &str = include_str!("../../shaders/beam.wgsl");
 
@@ -41,6 +61,19 @@ mod tests {
     #[test]
     fn the_crab_shader_with_accessories_parses_and_validates() {
         validate("crab+accessories", CRAB);
+    }
+
+    #[test]
+    fn the_crab_shader_pads_its_quad_by_the_art_margin_the_layout_keeps_clear() {
+        let want = format!("const PAD: f32 = {};", monitor_core::props::ART_PAD);
+        assert!(CRAB.contains(&want), "{want}");
+    }
+
+    #[test]
+    fn the_prop_shader_parses_and_validates_with_the_palette_colours() {
+        let src = prop();
+        assert!(src.contains("const PROP_RIM: vec3<f32> = vec3<f32>(195.0, 209.0, 220.0)"));
+        validate("prop", &src);
     }
 
     #[test]
