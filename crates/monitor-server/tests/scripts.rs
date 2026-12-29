@@ -131,6 +131,8 @@ const SHELL_SHA256: &str = "8f64b835cbc04ab0a6f6cf014fcf5b1acd97bc386045e96d5e3d
 /// calls so nothing is ever downloaded.
 struct ShellRepo {
     dir: tempfile::TempDir,
+    /// The script's `TMPDIR`, outside the repository.
+    tmp: tempfile::TempDir,
 }
 
 impl ShellRepo {
@@ -140,8 +142,14 @@ impl ShellRepo {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/get-test-chrome.sh");
         std::fs::create_dir_all(dir.path().join("scripts")).unwrap();
         std::fs::create_dir_all(dir.path().join("bin")).unwrap();
-        std::fs::copy(script, dir.path().join("scripts/get-test-chrome.sh")).unwrap();
-        let repo = ShellRepo { dir };
+        std::fs::copy(&script, dir.path().join("scripts/get-test-chrome.sh")).unwrap();
+        std::fs::copy(
+            script.with_file_name("pinned-download.sh"),
+            dir.path().join("scripts/pinned-download.sh"),
+        )
+        .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = ShellRepo { dir, tmp };
         // A test that reaches the network is a bug, so curl fails unless a test replaces it.
         repo.tool("curl", "exit 7");
         repo
@@ -165,6 +173,10 @@ impl ShellRepo {
             .args(args)
             .current_dir(self.dir.path())
             .env("PATH", format!("{}:{path}", self.path("bin").display()))
+            .env("TMPDIR", self.tmp.path())
+            // The other script's test override, which must not reach this download.
+            .env("ARMATURE_MONITOR_TEST_MODE", "1")
+            .env("ARMATURE_MONITOR_TEST_RELEASE_BASE", "http://127.0.0.1:1")
             .output()
             .unwrap()
     }
@@ -177,11 +189,18 @@ impl ShellRepo {
         entries.map(|e| e.unwrap().file_name()).collect()
     }
 
-    /// A zip whose hash passes, through a stand-in `shasum`, and an `unzip` running `unpack`
+    /// The names left in the script's temp folder.
+    fn left_in_tmp(&self) -> usize {
+        std::fs::read_dir(self.tmp.path()).unwrap().count()
+    }
+
+    /// A zip whose hash passes, through stand-in hash tools, and an `unzip` running `unpack`
     /// with the destination folder in `$4`.
     fn accepted_zip(&self, unpack: &str) {
         std::fs::write(self.path("shell.zip"), "stand-in").unwrap();
-        self.tool("shasum", &format!("echo '{SHELL_SHA256}  -'"));
+        for name in ["sha256sum", "shasum"] {
+            self.tool(name, &format!("echo '{SHELL_SHA256}  -'"));
+        }
         self.tool("unzip", unpack);
     }
 }
@@ -272,4 +291,99 @@ fn a_checked_shell_archive_is_installed_once() {
     let again = repo.run(&[]);
     assert!(again.status.success(), "{}", stderr(&again));
     assert!(String::from_utf8_lossy(&again.stdout).contains("already installed"));
+}
+
+#[test]
+fn a_shell_archive_is_unpacked_outside_the_project_and_renamed_in_from_target() {
+    let repo = ShellRepo::new();
+    repo.accepted_zip(&format!("echo \"$4\" >unzip-dest\n{UNPACK}"));
+    repo.tool("mv", "echo \"$1\" >mv-source\nexec /bin/mv \"$@\"");
+
+    let out = repo.run(&["shell.zip"]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let root = std::fs::canonicalize(repo.dir.path()).unwrap();
+    let read = |name: &str| std::fs::read_to_string(repo.path(name)).unwrap();
+    // Sandboxed commands can write in the project, so nothing is checked or unpacked there.
+    let unpacked = PathBuf::from(read("unzip-dest").trim_end());
+    assert!(!unpacked.starts_with(&root), "{}", unpacked.display());
+    // The final rename starts inside target/, so it cannot cross a filesystem.
+    let source = PathBuf::from(read("mv-source").trim_end());
+    assert!(
+        source.starts_with(root.join("target")),
+        "{}",
+        source.display()
+    );
+    assert_eq!(repo.left_in_tmp(), 0);
+}
+
+#[test]
+fn a_shell_install_that_fails_while_copying_into_target_leaves_nothing() {
+    let repo = ShellRepo::new();
+    repo.accepted_zip(UNPACK);
+    repo.tool(
+        "cp",
+        "[ \"$1\" = -R ] && { mkdir -p \"$3/partial\"; exit 1; }\nexec /bin/cp \"$@\"",
+    );
+
+    let out = repo.run(&["shell.zip"]);
+
+    assert!(!out.status.success());
+    assert!(
+        repo.left_in_target().is_empty(),
+        "{:?}",
+        repo.left_in_target()
+    );
+    assert_eq!(repo.left_in_tmp(), 0);
+}
+
+#[test]
+fn the_shell_download_fails_closed_without_the_shared_guard() {
+    let repo = ShellRepo::new();
+    repo.accepted_zip(UNPACK);
+    let _ = std::fs::remove_file(repo.path("scripts/pinned-download.sh"));
+
+    let out = repo.run(&["shell.zip"]);
+
+    assert!(!out.status.success(), "installed without the guard");
+    assert!(
+        stderr(&out).contains("pinned-download.sh"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        repo.left_in_target().is_empty(),
+        "{:?}",
+        repo.left_in_target()
+    );
+}
+
+#[test]
+fn the_release_pin_check_fails_closed_without_the_shared_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/check-release-pin.sh");
+    let copy = dir.path().join("check-release-pin.sh");
+    std::fs::copy(script, &copy).unwrap();
+    // A placeholder pin needs no download, so it would pass if the guard were not required.
+    let zeros = "0".repeat(64);
+    let lock = dir.path().join("release.lock");
+    std::fs::write(
+        &lock,
+        format!("version=0.0.0\nsha256={zeros}\nurl=https://github.com/o/armature-monitor/releases/download/v0.0.0/armature-monitor-aarch64-apple-darwin\n"),
+    )
+    .unwrap();
+
+    let out = Command::new("bash")
+        .arg(&copy)
+        .arg("--lock")
+        .arg(&lock)
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(1), "passed without the guard");
+    assert_eq!(
+        stderr(&out),
+        "release-pin: cannot load pinned-download.sh\n"
+    );
 }

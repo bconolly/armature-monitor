@@ -32,6 +32,11 @@ fail() {
 	exit 1
 }
 
+# Next to this script, never relative to the caller's working directory.
+here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || fail "cannot find the script directory"
+[ -f "$here/pinned-download.sh" ] || fail "cannot load pinned-download.sh"
+. "$here/pinned-download.sh" || fail "cannot load pinned-download.sh"
+
 require_real=0
 lockfile=""
 repo=""
@@ -54,11 +59,7 @@ while [ $# -gt 0 ]; do
 	esac
 	shift
 done
-if [ -z "$lockfile" ]; then
-	# Next to this script, never relative to the caller's working directory.
-	here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || fail "cannot find the script directory"
-	lockfile="$here/../plugin/release.lock"
-fi
+[ -n "$lockfile" ] || lockfile="$here/../plugin/release.lock"
 [ -f "$lockfile" ] || fail "release.lock is missing"
 
 version=""
@@ -138,23 +139,17 @@ trap 'exit 1' HUP INT TERM
 
 get() { # get <url> <out> <max bytes>
 	if [ "$secure" = 1 ]; then
-		curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location \
-			--max-filesize "$3" --max-time "$max_time" --output "$2" -- "$1" </dev/null
+		https_get "$1" "$2" "$3" "$max_time"
 	else
 		curl -q --proto '=http' --fail --silent --show-error \
 			--max-filesize "$3" --max-time "$max_time" --output "$2" -- "$1" </dev/null
 	fi
 }
-hash_of() {
-	local h
-	if command -v sha256sum >/dev/null 2>&1; then h=$(sha256sum -- "$1"); else h=$(shasum -a 256 -- "$1"); fi
-	printf '%s' "${h%% *}"
-}
 
 get "$url" "$tmpd/asset" "$max_bytes" 2>/dev/null || fail "cannot download the pinned asset"
 get "$url.sha256" "$tmpd/asset.sha256" 1024 2>/dev/null || fail "cannot download the .sha256 file"
 
-got=$(hash_of "$tmpd/asset")
+got=$(sha256_of "$tmpd/asset")
 [ "$got" = "$want" ] || fail "asset SHA-256 does not match release.lock"
 
 sumfile=$(cat -- "$tmpd/asset.sha256")
