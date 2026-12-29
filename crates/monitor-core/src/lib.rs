@@ -18,6 +18,7 @@ pub mod palette;
 pub mod persona;
 pub mod plan;
 mod progress;
+pub mod props;
 pub mod redact;
 pub mod scene;
 

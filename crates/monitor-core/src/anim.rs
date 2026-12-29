@@ -21,6 +21,16 @@ const WAIT_GAZE_Y: f32 = 2.0 / ART;
 /// How far the hop arc rises above the straight path, as a share of the crab's size.
 const HOP_ARC: f32 = 0.12;
 
+/// The shortest gap between two loop frames: under two 60 Hz refreshes, so every other one is
+/// drawn despite jitter.
+const FRAME_GAP_MS: f64 = 30.0;
+
+/// True when a loop frame at `now_ms` should be drawn. The loops are slow, so about thirty
+/// frames a second show them and spare the GPU and the battery.
+pub fn frame_due(last_ms: Option<f64>, now_ms: f64) -> bool {
+    last_ms.is_none_or(|last| !(0.0..FRAME_GAP_MS).contains(&(now_ms - last)))
+}
+
 /// The animations that run once and settle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Curve {
@@ -340,6 +350,14 @@ mod tests {
             hop_offset(0.5, 120.0, 80.0) < 60.0,
             "the arc rises above the straight line"
         );
+    }
+
+    #[test]
+    fn frames_are_drawn_about_thirty_times_a_second() {
+        assert!(frame_due(None, 0.0));
+        assert!(!frame_due(Some(100.0), 116.7), "the next display refresh");
+        assert!(frame_due(Some(100.0), 133.3), "the one after");
+        assert!(frame_due(Some(100.0), 50.0), "a clock that went back");
     }
 
     #[test]

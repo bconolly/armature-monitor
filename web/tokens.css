@@ -1,5 +1,7 @@
 /* Colour tokens that carry a contrast rule. crates/monitor-core/tests/contrast_tokens.rs
-   reads this file and checks every text pair at 4.5:1 and every boundary at 3:1. */
+   reads this file and checks every text pair at 4.5:1 and every boundary at 3:1.
+   From --prop-rim on, the colours are the crab scene's: the shaders take them from
+   monitor-core's palette, and the test holds these tokens to it. */
 :root {
   --page-bg: #ffffff;
   --page-fg: #000000;
@@ -35,4 +37,12 @@
   --focus-ring: #3b7ddd;
   --banner-bg: #fff1cc;
   --banner-border: #8a5d12;
+  --prop-rim: #c3d1dc;
+  --prop-paper: #f4efe6;
+  --prop-ink: #14202b;
+  --prop-screen: #0b141c;
+  --prop-code: #58c9a8;
+  --prop-accent: #f0b44f;
+  --prop-alert: #ff8a75;
+  --spawn-link: #ff9ccf;
 }

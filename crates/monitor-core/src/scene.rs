@@ -3,6 +3,8 @@
 //! The viewport splits vertically into the stage (working crabs, top 60%), a bench band
 //! and, below it, the shelf whose top is where sleepers rest.
 
+use crate::props::FIGURE_SPAN;
+
 /// What an agent is doing in the current window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentState {
@@ -93,7 +95,7 @@ pub fn layout(width: f32, height: f32, code_anchor: (f32, f32), agents: &[AgentS
     let (cell_w, cell_h) = (w / cols, stage_h / rows);
 
     // One unit for both states keeps asleep strictly smaller than working at any viewport.
-    let mut unit = (cell_w.min(cell_h)).min(bench_h / ASLEEP_SCALE);
+    let mut unit = ((cell_w / FIGURE_SPAN).min(cell_h)).min(bench_h / ASLEEP_SCALE);
     if asleep > 0 {
         unit = unit.min(w / asleep as f32 / ASLEEP_SCALE);
     }
@@ -237,6 +239,10 @@ mod tests {
                 for v in [c.left, c.bottom, c.size, c.scale, c.top(), c.right()] {
                     prop_assert!(v.is_finite());
                 }
+                // Within a pixel's rounding of the stage, or on the shelf.
+                if c.state != Asleep {
+                    prop_assert!(c.top() >= -0.01 && c.bottom <= h * STAGE_BOTTOM + 0.01, "{c:?}");
+                }
                 prop_assert!(c.size > 0.0);
             }
             for (i, a) in s.crabs.iter().enumerate() {
@@ -297,7 +303,14 @@ mod tests {
             let b = layout(w, h, (ax, ay), &agents);
             prop_assert_eq!(&a, &b);
             for c in &a.crabs {
-                prop_assert!(c.left.is_finite() && c.bottom.is_finite() && c.size.is_finite());
+                for v in [c.left, c.bottom, c.size, c.top(), c.right()] {
+                    prop_assert!(v.is_finite());
+                }
+            }
+            for beam in &a.beams {
+                for v in [beam.from.0, beam.from.1, beam.to.0, beam.to.1] {
+                    prop_assert!(v.is_finite());
+                }
             }
         }
     }
