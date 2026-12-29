@@ -221,6 +221,7 @@ mod tests {
             ts_ms,
             kind: Default::default(),
             detail: None,
+            tool: None,
         }
     }
 

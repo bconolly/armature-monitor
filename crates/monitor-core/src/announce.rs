@@ -322,6 +322,7 @@ mod tests {
             ts_ms,
             kind: Default::default(),
             detail: None,
+            tool: None,
         };
         let mut s = Snapshot::default();
         s.apply(&Event::Tick { now_ms: 100_000 });

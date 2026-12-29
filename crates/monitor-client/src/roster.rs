@@ -270,6 +270,7 @@ mod tests {
             ts_ms: 1_000,
             kind: Default::default(),
             detail: None,
+            tool: None,
         });
         let dom = FakeDom::with_containers();
         let region = dom.by_id(LIVE_ID).unwrap();
@@ -304,6 +305,7 @@ mod tests {
                 ts_ms: 1_000,
                 kind: Default::default(),
                 detail: None,
+                tool: None,
             });
         }
         s.apply(&Event::Agent(agent("known", AgentStatus::Active, None)));

@@ -1,5 +1,6 @@
 //! What an awake agent is doing, derived from its transcript or hook signals. Pure, no IO.
 
+use crate::ingest::extract::MAX_ID_CHARS;
 use serde::{Deserialize, Serialize};
 
 /// Shortest time a kind stays shown, so a tool that returns at once is still seen.
@@ -75,6 +76,14 @@ fn tool_kind(tool: &str) -> ActivityKind {
     }
 }
 
+/// Ties a tool to its result by the id the record gives. The id is untrusted: it is
+/// only ever compared, and is dropped when longer than an id can be.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolLink {
+    Use(String),
+    Result(String),
+}
+
 /// A kind and the text shown with it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -82,6 +91,9 @@ pub struct Observation {
     pub kind: ActivityKind,
     #[serde(default)]
     pub detail: Option<String>,
+    /// Read when the signal is taken in, never kept with a shown kind.
+    #[serde(skip)]
+    pub tool: Option<ToolLink>,
 }
 
 /// The shown activity of one awake agent and what waits behind it.
@@ -95,6 +107,9 @@ pub struct KindState {
     pub latest: Observation,
     /// An activity that began during a hold and has not been shown yet.
     pub queued: Option<Observation>,
+    /// Id of the newest tool whose result has not arrived.
+    #[serde(default)]
+    pub open: Option<String>,
 }
 
 /// Next state. `observed` is a new signal, `None` a clock tick; `now_ms` is the last
@@ -119,12 +134,25 @@ impl Observation {
         Self {
             kind: self.kind,
             detail: self.detail.clone().filter(|_| self.kind.carries_detail()),
+            tool: self.tool.clone().filter(|t| t.id().len() <= MAX_ID_CHARS),
+        }
+    }
+}
+
+impl ToolLink {
+    fn id(&self) -> &str {
+        match self {
+            Self::Use(id) | Self::Result(id) => id,
         }
     }
 }
 
 impl KindState {
-    fn first(obs: Observation) -> Self {
+    fn first(mut obs: Observation) -> Self {
+        let open = match obs.tool.take() {
+            Some(ToolLink::Use(id)) => Some(id),
+            _ => None,
+        };
         let latest = if obs.kind == ActivityKind::Error {
             Observation::default()
         } else {
@@ -135,13 +163,40 @@ impl KindState {
             since_ms: None,
             latest,
             queued: None,
+            open,
         }
     }
 
-    fn observe(&mut self, obs: Observation, now_ms: Option<u64>) {
+    /// Keeps track of the newest running tool. `false` when the signal says nothing
+    /// about what the agent is doing: it must not end that tool.
+    fn follow_tool(&mut self, kind: ActivityKind, tool: Option<ToolLink>) -> bool {
+        match tool {
+            Some(ToolLink::Use(id)) => self.open = Some(id),
+            Some(ToolLink::Result(id)) => {
+                if self.open.as_ref().is_none_or(|open| *open == id) {
+                    self.open = None;
+                } else {
+                    // Another tool's failure is still worth showing.
+                    return kind == ActivityKind::Error;
+                }
+            }
+            // A line with no signal, while a tool is still running.
+            None if kind == ActivityKind::Idle && self.open.is_some() => return false,
+            None => self.open = None,
+        }
+        true
+    }
+
+    fn observe(&mut self, mut obs: Observation, now_ms: Option<u64>) {
+        if !self.follow_tool(obs.kind, obs.tool.take()) {
+            return;
+        }
         if obs.kind == ActivityKind::Error {
-            // A failed tool leaves the agent between tools once the error has been shown.
-            self.latest = Observation::default();
+            // A failed tool leaves the agent between tools once the error has been
+            // shown, unless a different tool is still running.
+            if self.open.is_none() {
+                self.latest = Observation::default();
+            }
             if self.shown.kind == ActivityKind::Error {
                 self.since_ms = None;
                 return;
@@ -196,13 +251,31 @@ mod tests {
     use ActivityKind::*;
 
     fn obs(kind: ActivityKind) -> Observation {
-        Observation { kind, detail: None }
+        Observation {
+            kind,
+            ..Default::default()
+        }
     }
 
     fn detailed(kind: ActivityKind, detail: &str) -> Observation {
         Observation {
             kind,
             detail: Some(detail.into()),
+            tool: None,
+        }
+    }
+
+    fn used(kind: ActivityKind, id: &str) -> Observation {
+        Observation {
+            tool: Some(ToolLink::Use(id.into())),
+            ..obs(kind)
+        }
+    }
+
+    fn result(kind: ActivityKind, id: &str) -> Observation {
+        Observation {
+            tool: Some(ToolLink::Result(id.into())),
+            ..obs(kind)
         }
     }
 
@@ -400,6 +473,77 @@ mod tests {
     }
 
     #[test]
+    fn only_the_newest_open_tools_result_ends_its_kind() {
+        let mut f = Fake::default();
+        f.see(used(Reading, "a"));
+        f.tick(0);
+        f.see(used(Running, "b"));
+        f.tick(HOLD_MS);
+        f.see(result(Idle, "a"));
+        assert_eq!(f.tick(10_000), Running);
+        assert_eq!(f.see(result(Idle, "b")), Idle);
+    }
+
+    #[test]
+    fn a_line_with_no_signal_leaves_a_running_tool_shown() {
+        let mut f = Fake::default();
+        f.see(used(Running, "b"));
+        f.tick(0);
+        f.see(obs(Idle));
+        assert_eq!(f.tick(10_000), Running);
+    }
+
+    #[test]
+    fn a_newer_signal_ends_a_running_tool() {
+        for newer in [
+            obs(Thinking),
+            used(Editing, "c"),
+            obs(Waiting),
+            used(Idle, "c"),
+        ] {
+            let mut f = Fake::default();
+            f.see(used(Running, "b"));
+            f.tick(0);
+            let want = newer.kind;
+            f.see(newer);
+            assert_eq!(f.tick(10_000), want);
+        }
+    }
+
+    #[test]
+    fn another_tools_failure_shows_then_returns_to_the_running_one() {
+        let mut f = Fake::default();
+        f.see(used(Reading, "a"));
+        f.see(used(Running, "b"));
+        f.tick(0);
+        f.tick(HOLD_MS);
+        f.tick(2 * HOLD_MS);
+        assert_eq!(f.see(result(Error, "a")), Error);
+        f.tick(4_000);
+        assert_eq!(f.tick(4_000 + ERROR_HOLD_MS), Running);
+    }
+
+    #[test]
+    fn the_running_tools_own_failure_ends_it() {
+        let mut f = Fake::default();
+        f.see(used(Running, "b"));
+        f.tick(0);
+        f.tick(HOLD_MS);
+        f.see(result(Error, "b"));
+        f.tick(2_000);
+        assert_eq!(f.tick(2_000 + ERROR_HOLD_MS), Idle);
+    }
+
+    #[test]
+    fn an_id_longer_than_the_bound_is_not_kept() {
+        let mut f = Fake::default();
+        f.see(used(Running, &"x".repeat(MAX_ID_CHARS)));
+        assert!(f.state.as_ref().unwrap().open.is_some());
+        f.see(used(Running, &"x".repeat(MAX_ID_CHARS + 1)));
+        assert_eq!(f.state.as_ref().unwrap().open, None);
+    }
+
+    #[test]
     fn detail_is_dropped_for_kinds_that_may_not_carry_it() {
         for kind in [
             Idle, Thinking, Waiting, Editing, Delegating, Error, Reading, Searching, Running,
@@ -423,9 +567,16 @@ mod tests {
             prop::sample::select(KINDS.to_vec())
         }
 
+        fn arb_link() -> impl Strategy<Value = Option<ToolLink>> {
+            proptest::option::of(prop_oneof![
+                "[abc]".prop_map(ToolLink::Use),
+                "[abc]".prop_map(ToolLink::Result),
+            ])
+        }
+
         fn arb_obs() -> impl Strategy<Value = Observation> {
-            (arb_kind(), proptest::option::of("[ab]"))
-                .prop_map(|(kind, detail)| Observation { kind, detail })
+            (arb_kind(), proptest::option::of("[ab]"), arb_link())
+                .prop_map(|(kind, detail, tool)| Observation { kind, detail, tool })
         }
 
         /// A signal, or the clock moving on by some milliseconds.
@@ -518,6 +669,26 @@ mod tests {
                 prop_assert_eq!(&s.shown, &s.latest);
                 prop_assert_eq!(s.queued, None);
                 prop_assert!(s.shown.kind != Error);
+            }
+
+            #[test]
+            fn a_result_for_another_tool_changes_nothing(
+                seen in prop::collection::vec(arb_step(), 0..40), kind in arb_kind(),
+            ) {
+                let mut f = Fake::default();
+                f.see(used(Running, "open"));
+                for step in seen {
+                    match step {
+                        Ok(o) => f.see(o),
+                        Err(dt) => f.tick(f.now + dt),
+                    };
+                }
+                let other = result(if kind == Error { Idle } else { kind }, "other");
+                let before = f.state.clone();
+                if before.as_ref().is_some_and(|s| s.open.is_some()) {
+                    f.see(other);
+                    prop_assert_eq!(f.state, before);
+                }
             }
 
             #[test]

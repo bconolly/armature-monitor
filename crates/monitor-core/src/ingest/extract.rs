@@ -352,6 +352,7 @@ impl Extractor {
             ts_ms,
             kind: Default::default(),
             detail: None,
+            tool: None,
         }];
         if ty == Some("assistant") {
             for b in blocks.iter().filter(|b| b["type"] == "tool_use") {
@@ -661,6 +662,7 @@ mod tests {
                 ts_ms: parse_ts(T).unwrap(),
                 kind: Default::default(),
                 detail: None,
+                tool: None,
             }]
         );
     }

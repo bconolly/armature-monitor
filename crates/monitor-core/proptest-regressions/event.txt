@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 5b8b10d1deb3f70a2ae572ceb8f826d504bb21da469871fc35eb0c6baac4d223 # shrinks to e = Edit { id: "e0", path: "", agent: None, old: "", new: "0", ts_ms: 0 }
+cc 480e77a1e7130f7054ae42a4c77be6f4563ebc08486501fdbc9a2138794c44a9 # shrinks to evs = [Activity { agent: "n4", ts_ms: 94260, kind: Idle, detail: None, tool: None }, Tick { now_ms: 57118 }, Activity { agent: "n4", ts_ms: 0, kind: Idle, detail: None, tool: None }]

@@ -31,6 +31,7 @@ pub fn map(body: &[u8], now_ms: u64) -> Result<Vec<Event>, NotAnObject> {
         ts_ms: now_ms,
         kind: Default::default(),
         detail: None,
+        tool: None,
     }];
     let event = v["hook_event_name"].as_str().unwrap_or("");
     if !matches!(event, "PreToolUse" | "PostToolUse") {
@@ -93,7 +94,8 @@ mod tests {
                     agent: "main".into(),
                     ts_ms: 5_000,
                     kind: Default::default(),
-                    detail: None
+                    detail: None,
+                    tool: None,
                 },
                 Event::Tool {
                     agent: "main".into(),
@@ -192,7 +194,8 @@ mod tests {
                 agent: "main".into(),
                 ts_ms: 5_000,
                 kind: Default::default(),
-                detail: None
+                detail: None,
+                tool: None,
             }]
         );
     }

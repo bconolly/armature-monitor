@@ -2,7 +2,7 @@ use crate::activity::{
     Activity, ActivityInput, AgentActivity, NameLimiter, DEFAULT_ACTIVE_WINDOW_MS, MAX_AGENTS,
     MAX_SKEW_MS,
 };
-use crate::activity_kind::{ActivityKind, Observation};
+use crate::activity_kind::{ActivityKind, Observation, ToolLink};
 use crate::gate::GateState;
 use crate::ingest::extract::MAIN_AGENT;
 use crate::lane::LaneSlice;
@@ -117,6 +117,9 @@ pub enum Event {
         kind: ActivityKind,
         #[serde(default)]
         detail: Option<String>,
+        /// The tool this record starts or finishes.
+        #[serde(default)]
+        tool: Option<ToolLink>,
     },
     /// The agent named `agent` used the tool `name`: a plain identifier, never tool input.
     Tool {
@@ -149,11 +152,13 @@ impl Event {
                 ts_ms,
                 kind,
                 detail,
+                tool,
             } => Self::Activity {
                 agent,
                 ts_ms: ts_ms.min(limit),
                 kind,
                 detail,
+                tool,
             },
             Self::Edit(mut e) => {
                 e.ts_ms = e.ts_ms.min(limit);
@@ -259,14 +264,19 @@ impl Snapshot {
                 ts_ms,
                 kind,
                 detail,
+                tool,
             } => {
                 // Only the main agent hands a finished turn back to the owner.
                 let kind = match kind {
                     ActivityKind::Waiting if agent != MAIN_AGENT => ActivityKind::Idle,
                     other => *other,
                 };
-                let detail = detail.clone();
-                self.observe(agent, *ts_ms, &Observation { kind, detail });
+                let doing = Observation {
+                    kind,
+                    detail: detail.clone(),
+                    tool: tool.clone(),
+                };
+                self.observe(agent, *ts_ms, &doing);
             }
             Event::Tool { agent, name } => {
                 // Only an agent already seen and awake shows a tool.
@@ -453,6 +463,7 @@ mod tests {
             ts_ms: 1_000,
             kind: Default::default(),
             detail: None,
+            tool: None,
         });
         s.apply(&tool("Edit"));
         assert_eq!(s.activity[0].last_tool.as_deref(), Some("Edit"));
@@ -639,6 +650,7 @@ mod tests {
                     ts_ms: 5,
                     kind: Default::default(),
                     detail: None,
+                    tool: None,
                 },
                 "activity",
             ),
@@ -668,6 +680,7 @@ mod tests {
             ts_ms: 1,
             kind: Default::default(),
             detail: None,
+            tool: None,
         });
         s.apply(&Event::Edit(edit("e")));
         let good = serde_json::to_value(&s).unwrap();
@@ -695,6 +708,7 @@ mod tests {
             ts_ms,
             kind: Default::default(),
             detail: None,
+            tool: None,
         }
     }
 
@@ -810,6 +824,17 @@ mod tests {
             ts_ms,
             kind,
             detail: detail.map(Into::into),
+            tool: None,
+        }
+    }
+
+    fn linked(kind: ActivityKind, tool: ToolLink) -> Event {
+        Event::Activity {
+            agent: "main".into(),
+            ts_ms: 1_000,
+            kind,
+            detail: None,
+            tool: Some(tool),
         }
     }
 
@@ -858,6 +883,21 @@ mod tests {
     }
 
     #[test]
+    fn a_parallel_tools_result_leaves_the_newest_one_shown() {
+        use ActivityKind::*;
+        let mut s = at(1_000);
+        s.apply(&linked(Reading, ToolLink::Use("a".into())));
+        s.apply(&linked(Running, ToolLink::Use("b".into())));
+        s.apply(&linked(Idle, ToolLink::Result("a".into())));
+        for now_ms in [2_000, 4_000, 6_000, 8_000] {
+            s.apply(&Event::Tick { now_ms });
+        }
+        assert_eq!(kind_of(&s), Some(Running));
+        s.apply(&linked(Idle, ToolLink::Result("b".into())));
+        assert_eq!(kind_of(&s), Some(Idle));
+    }
+
+    #[test]
     fn a_stale_record_does_not_change_an_awake_agents_kind() {
         let mut s = at(100_000);
         s.apply(&doing("developer", 100_000, ActivityKind::Running, None));
@@ -865,6 +905,17 @@ mod tests {
         s.apply(&Event::Tick { now_ms: 101_000 });
         s.apply(&Event::Tick { now_ms: 110_000 });
         assert_eq!(kind_of(&s), Some(ActivityKind::Running));
+    }
+
+    #[test]
+    fn an_agent_woken_by_a_stale_record_still_has_one_kind() {
+        let mut s = at(1_000);
+        // Too far ahead to wake; the next tick holds it to within the skew.
+        s.apply(&doing("developer", 90_000, ActivityKind::Running, None));
+        s.apply(&Event::Tick { now_ms: 50_000 });
+        s.apply(&doing("developer", 0, ActivityKind::Error, None));
+        assert_eq!(kind_of(&s), Some(ActivityKind::Idle));
+        assert!(s.activity[0].kind_state.is_some());
     }
 
     #[test]
@@ -930,6 +981,13 @@ mod tests {
             proptest::option::of("[ab]{0,3}")
         }
 
+        fn arb_link() -> impl Strategy<Value = Option<ToolLink>> {
+            proptest::option::of(prop_oneof![
+                "[abc]".prop_map(ToolLink::Use),
+                "[abc]".prop_map(ToolLink::Result),
+            ])
+        }
+
         fn arb_activity_event() -> impl Strategy<Value = Event> {
             prop_oneof![
                 (
@@ -937,12 +995,16 @@ mod tests {
                     0u64..200_000,
                     arb_kind(),
                     arb_detail(),
+                    arb_link(),
                 )
-                    .prop_map(|(agent, ts_ms, kind, detail)| Event::Activity {
-                        agent,
-                        ts_ms,
-                        kind,
-                        detail,
+                    .prop_map(|(agent, ts_ms, kind, detail, tool)| {
+                        Event::Activity {
+                            agent,
+                            ts_ms,
+                            kind,
+                            detail,
+                            tool,
+                        }
                     }),
                 (0u64..200_000).prop_map(|now_ms| Event::Tick { now_ms }),
             ]
@@ -952,12 +1014,13 @@ mod tests {
         fn arb_awake_event() -> impl Strategy<Value = Event> {
             let who = prop::sample::select(vec!["main", "developer", "code-reviewer"]);
             prop_oneof![
-                3 => (who, 0u64..20_000, arb_kind(), arb_detail()).prop_map(
-                    |(agent, ts_ms, kind, detail)| Event::Activity {
+                3 => (who, 0u64..20_000, arb_kind(), arb_detail(), arb_link()).prop_map(
+                    |(agent, ts_ms, kind, detail, tool)| Event::Activity {
                         agent: agent.into(),
                         ts_ms,
                         kind,
                         detail,
+                        tool,
                     }
                 ),
                 1 => (0u64..20_000).prop_map(|now_ms| Event::Tick { now_ms }),
@@ -1134,7 +1197,7 @@ mod tests {
                     Event::Edit(Edit { source, ts_ms, ..e })
                 }),
                 1 => (name(), 0u64..100_000)
-                    .prop_map(|(agent, ts_ms)| Event::Activity { agent, ts_ms, kind: Default::default(), detail: None }),
+                    .prop_map(|(agent, ts_ms)| Event::Activity { agent, ts_ms, kind: Default::default(), detail: None, tool: None }),
             ];
             proptest::collection::vec(item, 0..120).prop_map(|mut v| {
                 let mut n = 0;
@@ -1341,7 +1404,7 @@ mod tests {
                 s.apply(&seen("developer", 200_000));
                 let ts_ms = 200_000 - s.active_window_ms - age.min(100_000);
                 let before = s.activity.clone();
-                s.apply(&Event::Activity { agent: "developer".into(), ts_ms, kind, detail: None });
+                s.apply(&Event::Activity { agent: "developer".into(), ts_ms, kind, detail: None, tool: None });
                 prop_assert_eq!(s.activity, before);
             }
 

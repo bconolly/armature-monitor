@@ -153,9 +153,19 @@ impl AgentActivity {
         now_ms: Option<u64>,
         window_ms: u64,
     ) {
-        if self.state != Activity::Asleep && is_fresh(ts_ms, now_ms, window_ms) {
-            self.kind_state = derive_kind(self.kind_state.as_ref(), Some(doing), now_ms);
+        if self.state == Activity::Asleep {
+            return;
         }
+        let plain = Observation::default();
+        let doing = if is_fresh(ts_ms, now_ms, window_ms) {
+            doing
+        } else if self.kind_state.is_none() {
+            // Woken by an earlier time than this one: awake agents always have a kind.
+            &plain
+        } else {
+            return;
+        };
+        self.kind_state = derive_kind(self.kind_state.as_ref(), Some(doing), now_ms);
     }
 
     /// The one kind an awake agent shows; `None` when it is asleep.
