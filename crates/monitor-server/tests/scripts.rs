@@ -189,6 +189,11 @@ impl ShellRepo {
         entries.map(|e| e.unwrap().file_name()).collect()
     }
 
+    fn assert_nothing_in_target(&self) {
+        let left = self.left_in_target();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
     /// The names left in the script's temp folder.
     fn left_in_tmp(&self) -> usize {
         std::fs::read_dir(self.tmp.path()).unwrap().count()
@@ -224,11 +229,7 @@ fn a_shell_zip_with_the_wrong_hash_is_refused_before_unzip_and_leaves_nothing() 
     assert!(!out.status.success());
     assert!(stderr(&out).contains("SHA-256"), "{}", stderr(&out));
     assert!(!repo.path("unzip-ran").exists());
-    assert!(
-        repo.left_in_target().is_empty(),
-        "{:?}",
-        repo.left_in_target()
-    );
+    repo.assert_nothing_in_target();
 }
 
 #[test]
@@ -243,11 +244,7 @@ fn the_shell_download_is_https_only_and_a_wrong_one_installs_nothing() {
 
     assert!(!out.status.success());
     assert!(stderr(&out).contains("SHA-256"), "{}", stderr(&out));
-    assert!(
-        repo.left_in_target().is_empty(),
-        "{:?}",
-        repo.left_in_target()
-    );
+    repo.assert_nothing_in_target();
     let args = std::fs::read_to_string(repo.path("curl-args")).unwrap();
     for want in [
         "--proto =https",
@@ -266,11 +263,7 @@ fn a_shell_archive_that_fails_to_unpack_leaves_nothing() {
     let out = repo.run(&["shell.zip"]);
 
     assert!(!out.status.success());
-    assert!(
-        repo.left_in_target().is_empty(),
-        "{:?}",
-        repo.left_in_target()
-    );
+    repo.assert_nothing_in_target();
 }
 
 #[test]
@@ -329,11 +322,7 @@ fn a_shell_install_that_fails_while_copying_into_target_leaves_nothing() {
     let out = repo.run(&["shell.zip"]);
 
     assert!(!out.status.success());
-    assert!(
-        repo.left_in_target().is_empty(),
-        "{:?}",
-        repo.left_in_target()
-    );
+    repo.assert_nothing_in_target();
     assert_eq!(repo.left_in_tmp(), 0);
 }
 
@@ -351,11 +340,7 @@ fn the_shell_download_fails_closed_without_the_shared_guard() {
         "{}",
         stderr(&out)
     );
-    assert!(
-        repo.left_in_target().is_empty(),
-        "{:?}",
-        repo.left_in_target()
-    );
+    repo.assert_nothing_in_target();
 }
 
 #[test]
