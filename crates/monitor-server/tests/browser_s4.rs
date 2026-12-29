@@ -474,8 +474,41 @@ fn shelf_solidity_is_judged_in_sampled_pixels() {
     assert!(err.contains("no shelf under sleeper 0"), "{err}");
 }
 
+/// How long the killed processes of the group get to stop running. They were measured at
+/// under 20 ms; the rest is room for a loaded machine. The wait ends as soon as they have.
+const GROUP_EXIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Members of process group `pgid` that are still running. A zombie has finished and only
+/// waits for its parent to collect it, which some machines' PID 1 takes seconds to do.
+fn running_in_group(pgid: u32) -> usize {
+    let out = std::process::Command::new("ps")
+        // One -o per column: BSD ps reads all that follows the first `=` as a header.
+        .args(["-A", "-o", "pgid=", "-o", "stat="])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "ps failed");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.trim().split_once(' '))
+        .filter(|(g, stat)| g.parse() == Ok(pgid) && !stat.trim().starts_with('Z'))
+        .count()
+}
+
+/// Polls `done` until it is true or the deadline passes.
+fn within_deadline(mut done: impl FnMut() -> bool) -> bool {
+    let end = std::time::Instant::now() + GROUP_EXIT_DEADLINE;
+    while !done() {
+        if std::time::Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    true
+}
+
 #[test]
 fn dropping_the_browser_kills_its_whole_process_group() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
     let browser = chrome_or_skip!();
     let pid = browser.pid();
     let alive = |pid: u32| {
@@ -488,6 +521,35 @@ fn dropping_the_browser_kills_its_whole_process_group() {
             .success()
     };
     assert!(alive(pid), "group {pid} should be running before the drop");
+    // Chrome's helpers exit on their own once the main process dies, so their going proves
+    // nothing about the group. This member only ends if the group itself is signalled.
+    let mut sentinel = std::process::Command::new("sleep")
+        .arg("60")
+        // A leftover one must not hold the test runner's output pipes open.
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(pid as i32)
+        .spawn()
+        .unwrap();
+    assert!(running_in_group(pid) >= 2, "ps does not see group {pid}");
     drop(browser);
-    assert!(!alive(pid), "group {pid} outlived the Browser");
+    let mut ended = None;
+    within_deadline(|| {
+        ended = sentinel.try_wait().unwrap();
+        ended.is_some()
+    });
+    if ended.is_none() {
+        sentinel.kill().unwrap();
+        sentinel.wait().unwrap();
+    }
+    assert_eq!(
+        ended.and_then(|s| s.signal()),
+        Some(9),
+        "group {pid} was not killed: a member kept running after the drop"
+    );
+    assert!(
+        within_deadline(|| running_in_group(pid) == 0),
+        "group {pid} still has running processes after {GROUP_EXIT_DEADLINE:?}"
+    );
 }
