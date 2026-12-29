@@ -77,7 +77,7 @@ pub fn label(kind: ActivityKind, detail: Option<&str>, file: Option<&str>) -> Op
         Error => ("tool failed", "tool failed"),
     };
     let object = match kind {
-        Editing => file.and_then(spoken_path),
+        Editing => file.and_then(|f| spoken_path(f, PATH_CAP)),
         _ => detail.filter(|_| kind.carries_detail()).map(str::to_owned),
     };
     Some(object.map_or_else(|| bare.into(), |o| format!("{verb} {o}")))
@@ -102,8 +102,9 @@ struct Seen {
     /// The whole name: the clipped one is only for speech.
     name: String,
     kind: Option<ActivityKind>,
-    /// The source of the edited file already taken up while awake.
-    edit_source: Option<Option<&'static str>>,
+    /// The sources of edited files already taken up while awake. Each is news
+    /// once: transcript and hook both report an edit, so they alternate.
+    edit_sources: Vec<Option<&'static str>>,
     /// The last edit line spoken, until the agent turns to other work.
     edit_line: Option<String>,
     pending: Option<Pending>,
@@ -119,7 +120,7 @@ impl Seen {
         Self {
             name: e.name.clone(),
             kind: e.kind,
-            edit_source: e.file.as_ref().map(|_| e.source),
+            edit_sources: e.file.iter().map(|_| e.source).collect(),
             ..Self::default()
         }
     }
@@ -130,7 +131,8 @@ impl Seen {
         let changed = self.kind != e.kind;
         self.kind = e.kind;
         let Some(kind) = e.kind else {
-            (self.edit_source, self.edit_line, self.pending) = (None, None, None);
+            self.edit_sources.clear();
+            (self.edit_line, self.pending) = (None, None);
             return;
         };
         let quiet_or_editing = matches!(kind, Idle | Editing);
@@ -141,12 +143,9 @@ impl Seen {
             self.pend(kind, now_ms);
         }
         // A file can arrive after its kind, or with no editing kind at all.
-        let new_file = quiet_or_editing && e.file.is_some() && self.edit_source != Some(e.source);
-        if new_file {
+        if quiet_or_editing && e.file.is_some() && !self.edit_sources.contains(&e.source) {
+            self.edit_sources.push(e.source);
             self.pend(Editing, now_ms);
-        }
-        if e.file.is_some() && (new_file || (changed && kind == Editing)) {
-            self.edit_source = Some(e.source);
         }
     }
 
@@ -198,15 +197,21 @@ fn clip(name: &str) -> String {
     redact_line(name).chars().take(NAME_CAP).collect()
 }
 
-/// The parent folder and file name of `path`, keeping the end when too long.
-fn spoken_path(path: &str) -> Option<String> {
+/// How a line marks an edit that was not from the transcript.
+fn source_suffix(label: Option<&str>) -> String {
+    label.map_or_else(String::new, |l| format!(" ({l})"))
+}
+
+/// The parent folder and file name of `path`, keeping the end when longer than
+/// `cap` characters.
+fn spoken_path(path: &str, cap: usize) -> Option<String> {
     // Redacted again, without invisible characters, before any cut.
     let clean = redact_line(path);
     let from = clean.rmatch_indices('/').nth(1).map_or(0, |(i, _)| i);
     let tail = clean[from..].trim_start_matches('/');
     let len = tail.chars().count();
-    if len > PATH_CAP {
-        let end: String = tail.chars().skip(len - (PATH_CAP - 1)).collect();
+    if len > cap {
+        let end: String = tail.chars().skip(len - cap.saturating_sub(1)).collect();
         return Some(format!("…{end}"));
     }
     (!tail.is_empty()).then(|| tail.to_string())
@@ -215,13 +220,15 @@ fn spoken_path(path: &str) -> Option<String> {
 /// `name` is already clipped and `e` already made speakable.
 fn line(kind: ActivityKind, name: &str, e: &Entry) -> String {
     use ActivityKind::{Delegating, Error, Waiting};
-    match (kind, e.file.as_deref(), e.source) {
-        (Delegating, ..) => format!("{name} started delegating"),
-        (Error, ..) => format!("{name}: tool failed"),
-        (Waiting, ..) => format!("{name} is waiting for you"),
-        (_, Some(path), Some(label)) => format!("{name} started editing {path} ({label})"),
-        (_, Some(path), None) => format!("{name} started editing {path}"),
-        (_, None, _) => format!("{name} started editing"),
+    match (kind, e.file.as_deref()) {
+        (Delegating, _) => format!("{name} started delegating"),
+        (Error, _) => format!("{name}: tool failed"),
+        (Waiting, _) => format!("{name} is waiting for you"),
+        (_, Some(path)) => {
+            let mark = source_suffix(e.source);
+            format!("{name} started editing {path}{mark}")
+        }
+        (_, None) => format!("{name} started editing"),
     }
 }
 
@@ -233,7 +240,11 @@ fn normalise(now: &[Entry]) -> Vec<Entry> {
         if !out.iter().any(|o| o.name == e.name) {
             let file = e.file.as_deref().filter(|_| e.kind.is_some());
             out.push(Entry {
-                file: file.and_then(spoken_path),
+                // The mark shares the path's room, so the line stays as short.
+                file: file.and_then(|f| {
+                    let mark = source_suffix(e.source).chars().count();
+                    spoken_path(f, PATH_CAP.saturating_sub(mark))
+                }),
                 ..e.clone()
             });
         }
@@ -479,6 +490,34 @@ mod tests {
     }
 
     #[test]
+    fn alternating_transcript_and_hook_edits_say_each_source_once() {
+        let mut a = Fake::default();
+        a.observe(&[]);
+        let plain = editing_file("dev", "src/a.rs");
+        let hooked = Entry {
+            source: Some("hook edit"),
+            ..plain.clone()
+        };
+        for kind in [Editing, Idle] {
+            a.observe(&[e("dev", None)]);
+            let of = |x: &Entry| {
+                [Entry {
+                    kind: Some(kind),
+                    ..x.clone()
+                }]
+            };
+            assert_eq!(a.observe(&of(&plain)), ["dev started editing src/a.rs"]);
+            assert_eq!(
+                a.observe(&of(&hooked)),
+                ["dev started editing src/a.rs (hook edit)"]
+            );
+            for again in [&plain, &hooked, &plain, &hooked] {
+                assert!(a.observe(&of(again)).is_empty(), "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_file_already_being_edited_at_page_load_stays_silent() {
         let mut a = Fake::default();
         a.observe(&[editing_file("dev", "src/a.rs")]);
@@ -610,7 +649,7 @@ mod tests {
         let got = a.observe(&[e(&long, Waiting), e(&long, Error)]);
         assert_eq!(got.len(), 1);
         assert!(got[0].starts_with(&"x".repeat(NAME_CAP)));
-        assert!(got[0].chars().count() < NAME_CAP + 30);
+        assert!(got[0].chars().count() < NAME_CAP + 20);
     }
 
     #[test]
@@ -657,10 +696,7 @@ mod tests {
     }
 
     fn kind() -> impl Strategy<Value = ActivityKind> {
-        use ActivityKind::*;
-        prop::sample::select(vec![
-            Idle, Thinking, Waiting, Reading, Searching, Running, Editing, Delegating, Error,
-        ])
+        prop::sample::select(ActivityKind::ALL.to_vec())
     }
 
     proptest! {
@@ -677,6 +713,11 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Any text, or text long enough to reach the spoken caps.
+    fn any_or_long() -> impl Strategy<Value = String> {
+        prop_oneof![any::<String>(), "[a-z ]{80,120}"]
     }
 
     fn held() -> impl Strategy<Value = Option<ActivityKind>> {
@@ -713,7 +754,7 @@ mod tests {
             let (mut a, mut b) = (Fake::default(), Fake::default());
             for now in &seq {
                 let got = a.observe(now);
-                prop_assert!(got.len() <= 2 * MAX_LINES);
+                prop_assert!(got.len() <= MAX_LINES);
                 prop_assert_eq!(&got, &b.observe(now));
             }
         }
@@ -791,27 +832,38 @@ mod tests {
 
         #[test]
         fn any_name_and_path_are_announced_bounded_and_printable(
-            name in any::<String>(), path in any::<String>()
+            name in any_or_long(), path in any_or_long(),
+            source in prop::sample::select(vec![None, Some("hook edit")])
         ) {
             let mut a = Fake::default();
             a.observe(&[]);
-            for line in a.observe(&[editing_file(&name, &path)]) {
+            for line in a.observe(&[Entry { source, ..editing_file(&name, &path) }]) {
                 prop_assert!(!line.chars().any(unspeakable), "{:?}", line);
-                prop_assert!(line.chars().count() <= NAME_CAP + PATH_CAP + 40);
+                prop_assert!(line.chars().count() <= NAME_CAP + PATH_CAP + 20);
             }
         }
 
         #[test]
-        fn an_agent_that_stays_editing_speaks_at_most_twice_however_the_files_change(
-            files in prop::collection::vec(prop::option::of("[a-c]"), 1..30)
+        fn an_agent_that_stays_editing_speaks_once_more_than_its_edit_sources_at_most(
+            files in prop::collection::vec(
+                (prop::option::of("[a-c]"), prop::sample::select(vec![None, Some("hook edit")])),
+                1..30)
         ) {
             let mut a = Fake::default();
             a.observe(&[]);
+            // One line for turning to editing, and one for each source of a file.
+            let sources: std::collections::HashSet<_> = files
+                .iter()
+                .filter_map(|(file, source)| file.as_ref().map(|_| *source))
+                .collect();
+            let most = 1 + sources.len().max(1);
             let total: usize = files
                 .into_iter()
-                .map(|file| a.observe(&[Entry { file, ..e("dev", Editing) }]).len())
+                .map(|(file, source)| {
+                    a.observe(&[Entry { file, source, ..e("dev", Editing) }]).len()
+                })
                 .sum();
-            prop_assert!((1..=2).contains(&total));
+            prop_assert!((1..=most).contains(&total), "{total} of {most}");
         }
     }
 }
