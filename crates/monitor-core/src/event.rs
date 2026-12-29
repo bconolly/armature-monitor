@@ -4,6 +4,7 @@ use crate::activity::{
 };
 use crate::activity_kind::{ActivityKind, Observation, ToolLink};
 use crate::gate::GateState;
+use crate::ingest::detail::Detail;
 use crate::ingest::extract::MAIN_AGENT;
 use crate::lane::LaneSlice;
 use crate::redact::Redacted;
@@ -32,9 +33,8 @@ pub struct AgentState {
     pub last_tool: Option<String>,
     #[serde(default)]
     pub kind: ActivityKind,
-    /// Redacted and capped by ingest before it gets here.
     #[serde(default)]
-    pub detail: Option<String>,
+    pub detail: Option<Detail>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,7 +116,7 @@ pub enum Event {
         #[serde(default)]
         kind: ActivityKind,
         #[serde(default)]
-        detail: Option<String>,
+        detail: Option<Detail>,
         /// The tool this record starts or finishes.
         #[serde(default)]
         tool: Option<ToolLink>,
@@ -823,7 +823,7 @@ mod tests {
             agent: agent.into(),
             ts_ms,
             kind,
-            detail: detail.map(Into::into),
+            detail: detail.and_then(Detail::new),
             tool: None,
         }
     }
@@ -941,7 +941,7 @@ mod tests {
     fn a_roster_entry_round_trips_its_kind_and_detail_and_may_omit_both() {
         let mut a = agent("a", AgentStatus::Active);
         a.kind = ActivityKind::Searching;
-        a.detail = Some("fn main".into());
+        a.detail = Detail::new("fn main");
         let j = serde_json::to_value(&a).unwrap();
         assert_eq!(j["kind"], "Searching");
         assert_eq!(j["detail"], "fn main");
@@ -977,8 +977,8 @@ mod tests {
             ])
         }
 
-        fn arb_detail() -> impl Strategy<Value = Option<String>> {
-            proptest::option::of("[ab]{0,3}")
+        fn arb_detail() -> impl Strategy<Value = Option<Detail>> {
+            proptest::option::of("[ab]{1,3}").prop_map(|t| t.and_then(|t| Detail::new(&t)))
         }
 
         fn arb_link() -> impl Strategy<Value = Option<ToolLink>> {

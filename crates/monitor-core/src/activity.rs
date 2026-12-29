@@ -178,7 +178,7 @@ impl AgentActivity {
     }
 
     pub fn detail(&self) -> Option<&str> {
-        self.kind_state.as_ref()?.shown.detail.as_deref()
+        Some(self.kind_state.as_ref()?.shown.detail.as_ref()?.as_str())
     }
 }
 

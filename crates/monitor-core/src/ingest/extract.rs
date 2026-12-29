@@ -149,6 +149,16 @@ pub fn parse_ts(s: &str) -> Option<u64> {
     Some(((days * 24 + h) * 60 + mi) * 60_000 + sec * 1000 + ms)
 }
 
+/// Whether the redactor can see all of `s`.
+pub(crate) fn scannable(s: &str) -> bool {
+    let visible: usize = s
+        .chars()
+        .filter(|c| !invisible(*c))
+        .map(char::len_utf8)
+        .sum();
+    visible <= MAX_FIELD_BYTES && s.len() <= MAX_SCANNED_BYTES
+}
+
 /// Invisible characters dropped and the whole text redacted
 /// ([`redact_line`]), then cut to `max` characters. The cut comes after the
 /// redaction so it can never leave a partial secret, and the result is cleaned
@@ -156,12 +166,7 @@ pub fn parse_ts(s: &str) -> Option<u64> {
 /// digits left of twelve). Text longer than the redactor can see is refused
 /// (`None`) rather than shown in part.
 pub(crate) fn cleaned(s: &str, max: usize) -> Option<String> {
-    let visible: usize = s
-        .chars()
-        .filter(|c| !invisible(*c))
-        .map(char::len_utf8)
-        .sum();
-    if visible > MAX_FIELD_BYTES || s.len() > MAX_SCANNED_BYTES {
+    if !scannable(s) {
         return None;
     }
     settle(s, MAX_CUT_PASSES, |t| {
@@ -182,6 +187,11 @@ fn settle(s: &str, passes: usize, step: impl Fn(&str) -> String) -> Option<Strin
         out = next;
     }
     None
+}
+
+/// Whether an id is short enough to keep.
+pub(crate) fn id_fits(id: &str) -> bool {
+    id.len() <= MAX_ID_CHARS
 }
 
 /// Tools that Claude Code and the Armature harness emit. A name outside this
@@ -379,7 +389,7 @@ impl Extractor {
                 ) else {
                     continue;
                 };
-                if id.len() <= MAX_ID_CHARS {
+                if id_fits(id) {
                     if self.pending.len() >= MAX_PENDING_SPAWNS {
                         self.pending.remove(0);
                     }

@@ -1,5 +1,8 @@
 //! What an awake agent is doing, derived from its transcript or hook signals. Pure, no IO.
 
+use crate::ingest::detail::Detail;
+use crate::ingest::extract::id_fits;
+#[cfg(test)]
 use crate::ingest::extract::MAX_ID_CHARS;
 use serde::{Deserialize, Serialize};
 
@@ -90,7 +93,7 @@ pub enum ToolLink {
 pub struct Observation {
     pub kind: ActivityKind,
     #[serde(default)]
-    pub detail: Option<String>,
+    pub detail: Option<Detail>,
     /// Read when the signal is taken in, never kept with a shown kind.
     #[serde(skip)]
     pub tool: Option<ToolLink>,
@@ -134,7 +137,7 @@ impl Observation {
         Self {
             kind: self.kind,
             detail: self.detail.clone().filter(|_| self.kind.carries_detail()),
-            tool: self.tool.clone().filter(|t| t.id().len() <= MAX_ID_CHARS),
+            tool: self.tool.clone().filter(|t| id_fits(t.id())),
         }
     }
 }
@@ -260,7 +263,7 @@ mod tests {
     fn detailed(kind: ActivityKind, detail: &str) -> Observation {
         Observation {
             kind,
-            detail: Some(detail.into()),
+            detail: Detail::new(detail),
             tool: None,
         }
     }
@@ -575,8 +578,10 @@ mod tests {
         }
 
         fn arb_obs() -> impl Strategy<Value = Observation> {
-            (arb_kind(), proptest::option::of("[ab]"), arb_link())
-                .prop_map(|(kind, detail, tool)| Observation { kind, detail, tool })
+            (arb_kind(), proptest::option::of("[ab]"), arb_link()).prop_map(|(kind, text, tool)| {
+                let detail = text.and_then(|t: String| Detail::new(&t));
+                Observation { kind, detail, tool }
+            })
         }
 
         /// A signal, or the clock moving on by some milliseconds.
