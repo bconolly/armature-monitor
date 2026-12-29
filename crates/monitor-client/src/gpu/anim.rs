@@ -115,7 +115,7 @@ impl Tracker {
                 let t = since(self.writing_since.get(i).copied().flatten(), now_ms);
                 BeamAnim {
                     reveal: progress(Curve::Reveal, t, reduced),
-                    phase: flow_phase(now_ms as f32, reduced),
+                    phase: flow_phase(now_ms, reduced),
                 }
             })
             .collect();
