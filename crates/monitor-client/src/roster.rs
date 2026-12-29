@@ -40,14 +40,12 @@ fn role_line(name: &str, tool: Option<&str>) -> String {
 /// activity, which is all a transcript line gives.
 pub fn rows(snap: &Snapshot) -> Vec<Row> {
     let known = snap.agents.iter().map(|a| {
-        let activity = snap
-            .activity
-            .iter()
-            .find(|x| x.name == a.name)
-            .map_or(Activity::Asleep, |x| x.state);
+        let entry = snap.activity.iter().find(|x| x.name == a.name);
+        let activity = entry.map_or(Activity::Asleep, |x| x.state);
         let state = state_text(Some(a.status), activity);
         let awake = matches!(state, "working" | "reviewing");
-        let detail = awake.then(|| role_line(&a.name, a.last_tool.as_deref()));
+        let held = entry.and_then(|x| x.last_tool.as_deref());
+        let detail = awake.then(|| role_line(&a.name, a.last_tool.as_deref().or(held)));
         Row {
             name: a.name.clone(),
             state,
@@ -248,6 +246,16 @@ mod tests {
             vec![("security-reviewer", Activity::Reviewing)],
         );
         assert_eq!(rows(&s)[0].detail.as_deref(), Some("checking trust edges"));
+    }
+
+    #[test]
+    fn an_agent_with_a_record_and_no_tool_shows_the_tool_its_activity_holds() {
+        let mut s = snap_with(
+            vec![agent("dev", AgentStatus::Active, None)],
+            vec![("dev", Activity::Working)],
+        );
+        s.activity[0].last_tool = Some("Bash".into());
+        assert_eq!(rows(&s)[0].detail.as_deref(), Some("using Bash"));
     }
 
     fn row(name: &str, state: &'static str) -> Row {
