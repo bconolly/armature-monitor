@@ -1,0 +1,8 @@
+# Made-up strings in #[cfg(test)] modules that test redaction and input handling; none is a real secret.
+# Listed by fingerprint (commit:file:rule:line), so a new secret in the same file is still caught.
+c783a9a0aca4270a727651a4fc23b5ae5f85ffa1:crates/monitor-server/src/http/ws.rs:generic-api-key:349
+6f000d46c53339d29e618f738404df7f98c08c2b:crates/monitor-core/src/redact/tokens.rs:curl-auth-user:366
+6f000d46c53339d29e618f738404df7f98c08c2b:crates/monitor-core/src/redact/tokens.rs:curl-auth-user:367
+6f000d46c53339d29e618f738404df7f98c08c2b:crates/monitor-core/src/redact/tokens.rs:curl-auth-user:399
+de22ee72b88b0e921b4e1489cecd1709ac1f2c63:crates/monitor-core/src/gate/nonce.rs:generic-api-key:234
+bcd4972afe4899506fd7eb2f8e9bc22496136869:crates/monitor-server/src/app/docs.rs:stripe-access-token:214
