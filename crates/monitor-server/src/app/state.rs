@@ -219,6 +219,8 @@ mod tests {
         Event::Activity {
             agent: agent.into(),
             ts_ms,
+            kind: Default::default(),
+            detail: None,
         }
     }
 

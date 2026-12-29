@@ -320,6 +320,8 @@ mod tests {
         let seen = |agent: &str, ts_ms| Event::Activity {
             agent: agent.into(),
             ts_ms,
+            kind: Default::default(),
+            detail: None,
         };
         let mut s = Snapshot::default();
         s.apply(&Event::Tick { now_ms: 100_000 });

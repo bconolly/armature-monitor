@@ -365,6 +365,8 @@ mod tests {
                 parent: None,
                 status: AgentStatus::Active,
                 last_tool: None,
+                kind: Default::default(),
+                detail: None,
             }));
         }
         s
@@ -379,6 +381,7 @@ mod tests {
                 state: monitor_core::Activity::Working,
                 last_ms: None,
                 last_tool: None,
+                kind_state: None,
             })
             .collect();
         assert_eq!(rows(&s).len(), 2 * MAX_AGENTS, "roster alone is not capped");
@@ -422,6 +425,8 @@ mod tests {
                 parent: None,
                 status: *status,
                 last_tool: None,
+                kind: Default::default(),
+                detail: None,
             }));
         }
         s.activity = act
@@ -431,6 +436,7 @@ mod tests {
                 state: *state,
                 last_ms: None,
                 last_tool: None,
+                kind_state: None,
             })
             .collect();
         s.recent_edits = edits;

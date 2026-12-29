@@ -135,6 +135,8 @@ mod tests {
             parent: None,
             status,
             last_tool: tool.map(Into::into),
+            kind: Default::default(),
+            detail: None,
         }
     }
 
@@ -150,6 +152,7 @@ mod tests {
                 state,
                 last_ms: None,
                 last_tool: None,
+                kind_state: None,
             })
             .collect();
         s
@@ -265,6 +268,8 @@ mod tests {
         s.apply(&Event::Activity {
             agent: "dev".into(),
             ts_ms: 1_000,
+            kind: Default::default(),
+            detail: None,
         });
         let dom = FakeDom::with_containers();
         let region = dom.by_id(LIVE_ID).unwrap();
@@ -297,6 +302,8 @@ mod tests {
             s.apply(&Event::Activity {
                 agent: name.into(),
                 ts_ms: 1_000,
+                kind: Default::default(),
+                detail: None,
             });
         }
         s.apply(&Event::Agent(agent("known", AgentStatus::Active, None)));

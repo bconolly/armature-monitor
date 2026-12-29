@@ -2,7 +2,9 @@ use crate::activity::{
     Activity, ActivityInput, AgentActivity, NameLimiter, DEFAULT_ACTIVE_WINDOW_MS, MAX_AGENTS,
     MAX_SKEW_MS,
 };
+use crate::activity_kind::{ActivityKind, Observation};
 use crate::gate::GateState;
+use crate::ingest::extract::MAIN_AGENT;
 use crate::lane::LaneSlice;
 use crate::redact::Redacted;
 use serde::{Deserialize, Serialize};
@@ -28,6 +30,11 @@ pub struct AgentState {
     pub parent: Option<String>,
     pub status: AgentStatus,
     pub last_tool: Option<String>,
+    #[serde(default)]
+    pub kind: ActivityKind,
+    /// Redacted and capped by ingest before it gets here.
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +112,11 @@ pub enum Event {
     Activity {
         agent: String,
         ts_ms: u64,
+        /// What the record shows the agent doing.
+        #[serde(default)]
+        kind: ActivityKind,
+        #[serde(default)]
+        detail: Option<String>,
     },
     /// The agent named `agent` used the tool `name`: a plain identifier, never tool input.
     Tool {
@@ -132,9 +144,16 @@ impl Event {
             return self;
         };
         match self {
-            Self::Activity { agent, ts_ms } => Self::Activity {
+            Self::Activity {
+                agent,
+                ts_ms,
+                kind,
+                detail,
+            } => Self::Activity {
                 agent,
                 ts_ms: ts_ms.min(limit),
+                kind,
+                detail,
             },
             Self::Edit(mut e) => {
                 e.ts_ms = e.ts_ms.min(limit);
@@ -235,7 +254,20 @@ impl Snapshot {
     pub fn apply(&mut self, e: &Event) {
         match e {
             Event::Agent(a) => self.upsert_agent(a),
-            Event::Activity { agent, ts_ms } => self.observe(agent, *ts_ms),
+            Event::Activity {
+                agent,
+                ts_ms,
+                kind,
+                detail,
+            } => {
+                // Only the main agent hands a finished turn back to the owner.
+                let kind = match kind {
+                    ActivityKind::Waiting if agent != MAIN_AGENT => ActivityKind::Idle,
+                    other => *other,
+                };
+                let detail = detail.clone();
+                self.observe(agent, *ts_ms, &Observation { kind, detail });
+            }
             Event::Tool { agent, name } => {
                 // Only an agent already seen and awake shows a tool.
                 if let Some(a) = self
@@ -337,7 +369,7 @@ impl Snapshot {
     }
 
     /// Same cap rule as agents, evicting the longest idle Asleep entry.
-    fn observe(&mut self, agent: &str, ts_ms: u64) {
+    fn observe(&mut self, agent: &str, ts_ms: u64, doing: &Observation) {
         let i = match self.activity.iter().position(|x| x.name == agent) {
             Some(i) => i,
             None => {
@@ -365,6 +397,7 @@ impl Snapshot {
             self.now_ms,
             self.active_window_ms,
         );
+        self.activity[i].observe(doing, self.now_ms);
     }
 }
 
@@ -379,6 +412,8 @@ mod tests {
             parent: None,
             status,
             last_tool: None,
+            kind: Default::default(),
+            detail: None,
         }
     }
 
@@ -416,6 +451,8 @@ mod tests {
         s.apply(&Event::Activity {
             agent: "dev".into(),
             ts_ms: 1_000,
+            kind: Default::default(),
+            detail: None,
         });
         s.apply(&tool("Edit"));
         assert_eq!(s.activity[0].last_tool.as_deref(), Some("Edit"));
@@ -594,6 +631,8 @@ mod tests {
                 Event::Activity {
                     agent: "developer".into(),
                     ts_ms: 5,
+                    kind: Default::default(),
+                    detail: None,
                 },
                 "activity",
             ),
@@ -621,6 +660,8 @@ mod tests {
         s.apply(&Event::Activity {
             agent: "dev".into(),
             ts_ms: 1,
+            kind: Default::default(),
+            detail: None,
         });
         s.apply(&Event::Edit(edit("e")));
         let good = serde_json::to_value(&s).unwrap();
@@ -646,6 +687,8 @@ mod tests {
         Event::Activity {
             agent: agent.into(),
             ts_ms,
+            kind: Default::default(),
+            detail: None,
         }
     }
 
@@ -755,6 +798,84 @@ mod tests {
         assert_eq!(s.activity.len(), MAX_AGENTS);
     }
 
+    fn doing(agent: &str, ts_ms: u64, kind: ActivityKind, detail: Option<&str>) -> Event {
+        Event::Activity {
+            agent: agent.into(),
+            ts_ms,
+            kind,
+            detail: detail.map(Into::into),
+        }
+    }
+
+    /// A snapshot on a fake clock at `now_ms`.
+    fn at(now_ms: u64) -> Snapshot {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Tick { now_ms });
+        s
+    }
+
+    fn kind_of(s: &Snapshot) -> Option<ActivityKind> {
+        s.activity[0].kind()
+    }
+
+    #[test]
+    fn a_kind_is_held_on_the_snapshot_clock() {
+        let mut s = at(1_000);
+        s.apply(&doing("main", 1_000, ActivityKind::Running, Some("make")));
+        s.apply(&Event::Tick { now_ms: 2_000 });
+        s.apply(&doing("main", 2_000, ActivityKind::Idle, None));
+        assert_eq!(kind_of(&s), Some(ActivityKind::Running));
+        assert_eq!(s.activity[0].detail(), Some("make"));
+        s.apply(&Event::Tick { now_ms: 3_499 });
+        assert_eq!(kind_of(&s), Some(ActivityKind::Running));
+        s.apply(&Event::Tick { now_ms: 3_500 });
+        assert_eq!(kind_of(&s), Some(ActivityKind::Idle));
+        assert_eq!(s.activity[0].detail(), None);
+    }
+
+    #[test]
+    fn silence_past_the_window_is_asleep_with_no_kind_whatever_came_last() {
+        use ActivityKind::*;
+        for kind in [
+            Idle, Thinking, Waiting, Reading, Searching, Running, Editing, Delegating, Error,
+        ] {
+            let mut s = at(1_000);
+            s.apply(&doing("main", 1_000, kind, None));
+            assert_eq!(kind_of(&s), Some(kind));
+            s.apply(&Event::Tick {
+                now_ms: 1_001 + DEFAULT_ACTIVE_WINDOW_MS,
+            });
+            assert_eq!(s.activity[0].state, Activity::Asleep);
+            assert_eq!(kind_of(&s), None, "{kind:?}");
+            assert_eq!(s.activity[0].kind_state, None);
+        }
+    }
+
+    #[test]
+    fn only_the_main_agent_waits_for_the_owner() {
+        let mut s = at(1_000);
+        s.apply(&doing("main", 1_000, ActivityKind::Waiting, None));
+        s.apply(&doing("developer", 1_000, ActivityKind::Waiting, None));
+        assert_eq!(s.activity[0].kind(), Some(ActivityKind::Waiting));
+        assert_eq!(s.activity[1].kind(), Some(ActivityKind::Idle));
+    }
+
+    #[test]
+    fn a_roster_entry_round_trips_its_kind_and_detail_and_may_omit_both() {
+        let mut a = agent("a", AgentStatus::Active);
+        a.kind = ActivityKind::Searching;
+        a.detail = Some("fn main".into());
+        let j = serde_json::to_value(&a).unwrap();
+        assert_eq!(j["kind"], "Searching");
+        assert_eq!(j["detail"], "fn main");
+        assert_eq!(serde_json::from_value::<AgentState>(j).unwrap(), a);
+        let old = r#"{"id":"a","name":"n","parent":null,"status":"Idle","last_tool":null}"#;
+        let old = serde_json::from_str::<AgentState>(old).unwrap();
+        assert_eq!((old.kind, old.detail), (ActivityKind::Idle, None));
+        let old = r#"{"kind":"activity","data":{"agent":"n","ts_ms":1}}"#;
+        assert_eq!(serde_json::from_str::<Event>(old).unwrap(), seen("n", 1));
+    }
+
     mod props {
         use super::*;
         use proptest::prelude::*;
@@ -772,10 +893,31 @@ mod tests {
             (0u8..120).prop_map(|n| format!("w{n}"))
         }
 
+        fn arb_kind() -> impl Strategy<Value = ActivityKind> {
+            use ActivityKind::*;
+            prop::sample::select(vec![
+                Idle, Thinking, Waiting, Reading, Searching, Running, Editing, Delegating, Error,
+            ])
+        }
+
+        fn arb_detail() -> impl Strategy<Value = Option<String>> {
+            proptest::option::of("[ab]{0,3}")
+        }
+
         fn arb_activity_event() -> impl Strategy<Value = Event> {
             prop_oneof![
-                (prop_oneof![name(), wide_name()], 0u64..200_000)
-                    .prop_map(|(agent, ts_ms)| Event::Activity { agent, ts_ms }),
+                (
+                    prop_oneof![name(), wide_name()],
+                    0u64..200_000,
+                    arb_kind(),
+                    arb_detail(),
+                )
+                    .prop_map(|(agent, ts_ms, kind, detail)| Event::Activity {
+                        agent,
+                        ts_ms,
+                        kind,
+                        detail,
+                    }),
                 (0u64..200_000).prop_map(|now_ms| Event::Tick { now_ms }),
             ]
         }
@@ -796,13 +938,19 @@ mod tests {
                     Just(AgentStatus::Done)
                 ],
                 proptest::option::of("[a-z]{0,6}"),
+                arb_kind(),
+                arb_detail(),
             )
-                .prop_map(|(id, name, parent, status, last_tool)| AgentState {
-                    id,
-                    name,
-                    parent,
-                    status,
-                    last_tool,
+                .prop_map(|(id, name, parent, status, last_tool, kind, detail)| {
+                    AgentState {
+                        id,
+                        name,
+                        parent,
+                        status,
+                        last_tool,
+                        kind,
+                        detail,
+                    }
                 })
         }
 
@@ -935,7 +1083,7 @@ mod tests {
                     Event::Edit(Edit { source, ts_ms, ..e })
                 }),
                 1 => (name(), 0u64..100_000)
-                    .prop_map(|(agent, ts_ms)| Event::Activity { agent, ts_ms }),
+                    .prop_map(|(agent, ts_ms)| Event::Activity { agent, ts_ms, kind: Default::default(), detail: None }),
             ];
             proptest::collection::vec(item, 0..120).prop_map(|mut v| {
                 let mut n = 0;
@@ -1127,6 +1275,8 @@ mod tests {
                 for e in &evs {
                     s.apply(e);
                     for a in &s.activity {
+                        prop_assert_eq!(a.kind().is_some(), a.state != Activity::Asleep);
+                        prop_assert_eq!(a.kind_state.is_some(), a.state != Activity::Asleep);
                         if a.state != Activity::Asleep {
                             let (l, n) = (a.last_ms.unwrap(), s.now_ms.unwrap());
                             prop_assert!(
@@ -1149,6 +1299,15 @@ mod tests {
                     prop_assert!(an.len() == al && gn.len() == gl);
                     prop_assert!(al <= MAX_AGENTS && gl <= MAX_AGENTS);
                 }
+            }
+
+            #[test]
+            fn a_snapshot_left_silent_past_the_window_has_no_kind(base in arb_snapshot()) {
+                let mut s = base;
+                let latest = s.activity.iter().filter_map(|a| a.last_ms).max();
+                let now = latest.max(s.now_ms).unwrap_or(0) + s.active_window_ms + 1;
+                s.apply(&Event::Tick { now_ms: now });
+                prop_assert!(s.activity.iter().all(|a| a.kind().is_none()));
             }
 
             #[test]

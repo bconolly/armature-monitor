@@ -29,6 +29,8 @@ pub fn map(body: &[u8], now_ms: u64) -> Result<Vec<Event>, NotAnObject> {
     let mut out = vec![Event::Activity {
         agent: agent.clone(),
         ts_ms: now_ms,
+        kind: Default::default(),
+        detail: None,
     }];
     let event = v["hook_event_name"].as_str().unwrap_or("");
     if !matches!(event, "PreToolUse" | "PostToolUse") {
@@ -89,7 +91,9 @@ mod tests {
             [
                 Event::Activity {
                     agent: "main".into(),
-                    ts_ms: 5_000
+                    ts_ms: 5_000,
+                    kind: Default::default(),
+                    detail: None
                 },
                 Event::Tool {
                     agent: "main".into(),
@@ -186,7 +190,9 @@ mod tests {
             ev,
             vec![Event::Activity {
                 agent: "main".into(),
-                ts_ms: 5_000
+                ts_ms: 5_000,
+                kind: Default::default(),
+                detail: None
             }]
         );
     }

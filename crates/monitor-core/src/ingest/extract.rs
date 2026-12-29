@@ -350,6 +350,8 @@ impl Extractor {
         let mut out = vec![Event::Activity {
             agent: agent.clone(),
             ts_ms,
+            kind: Default::default(),
+            detail: None,
         }];
         if ty == Some("assistant") {
             for b in blocks.iter().filter(|b| b["type"] == "tool_use") {
@@ -656,7 +658,9 @@ mod tests {
             run(&mut ex, &v),
             vec![Event::Activity {
                 agent: "main".into(),
-                ts_ms: parse_ts(T).unwrap()
+                ts_ms: parse_ts(T).unwrap(),
+                kind: Default::default(),
+                detail: None,
             }]
         );
     }

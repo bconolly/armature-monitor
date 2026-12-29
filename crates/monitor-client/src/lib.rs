@@ -68,6 +68,8 @@ mod tests {
             parent: None,
             status: AgentStatus::Active,
             last_tool: Some(PLANTED.into()),
+            kind: Default::default(),
+            detail: None,
         }));
         snap.apply(&Event::Edit(Edit {
             source: monitor_core::EditSource::Transcript,
