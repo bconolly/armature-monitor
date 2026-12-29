@@ -1,7 +1,7 @@
 //! snippets/armature-monitor-hook.sh against a fake monitor on a loopback port. Nothing leaves
 //! the machine and no real token is used.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -65,12 +65,12 @@ fn run(url: &str, token: Option<&str>, stdin: &str) -> std::process::Output {
         cmd.env("ARMATURE_MONITOR_HOOK_TOKEN", t);
     }
     let mut child = cmd.spawn().unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(stdin.as_bytes())
-        .unwrap();
+    let wrote = child.stdin.take().unwrap().write_all(stdin.as_bytes());
+    // A script that refuses the URL or token exits without reading stdin, so the pipe may
+    // already be closed. A test that needs the body delivered asserts what arrived.
+    if let Err(e) = wrote {
+        assert_eq!(e.kind(), ErrorKind::BrokenPipe, "{e}");
+    }
     child.wait_with_output().unwrap()
 }
 
