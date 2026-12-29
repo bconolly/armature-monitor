@@ -7,6 +7,7 @@
 //! Only `user` and `assistant` lines are read. Edit events come from the
 //! assistant `tool_use` input alone, never from `toolUseResult`.
 
+use super::detail::{observation, Fact};
 use crate::redact::{invisible, path_denied, redact, redact_line, Redacted, MAX_SCANNED_BYTES};
 use crate::{Edit, EditSource, Event};
 use serde_json::Value;
@@ -194,6 +195,37 @@ pub(crate) fn id_fits(id: &str) -> bool {
     id.len() <= MAX_ID_CHARS
 }
 
+/// A tool id as it is forwarded: redacted and capped, the same on a use and on
+/// its result so the two still match. `None` when nothing is left.
+pub(crate) fn tool_id(id: &str) -> Option<String> {
+    // The cap counts characters and the bound counts bytes, so both apply.
+    cleaned(id, MAX_ID_CHARS).filter(|s| !s.is_empty() && id_fits(s))
+}
+
+/// What a line's blocks say happened. A tool is used on an assistant line and
+/// finishes on a user line. Thinking is noted by its block alone; no text of it,
+/// or of a result, is read.
+fn facts_of<'a>(is_user: bool, line: &'a Value, blocks: &'a [Value]) -> Vec<Fact<'a>> {
+    let ended = !is_user && line["message"]["stop_reason"] == "end_turn";
+    blocks
+        .iter()
+        .filter_map(|b| match (is_user, b["type"].as_str()?) {
+            (false, "thinking") => Some(Fact::Thinking),
+            (false, "tool_use") => Some(Fact::ToolUse {
+                name: b["name"].as_str()?,
+                id: b["id"].as_str(),
+                input: &b["input"],
+            }),
+            (true, "tool_result") => Some(Fact::ToolResult {
+                id: b["tool_use_id"].as_str(),
+                failed: b["is_error"] == true,
+            }),
+            _ => None,
+        })
+        .chain(ended.then_some(Fact::TurnEnded))
+        .collect()
+}
+
 /// Tools that Claude Code and the Armature harness emit. A name outside this
 /// list and the `mcp__server__tool` form is not forwarded: the redactor cannot
 /// tell an unrecognised secret from a name, so only a name we know is shown.
@@ -357,12 +389,14 @@ impl Extractor {
             self.stats.no_timestamp += 1;
             return Vec::new();
         };
+        let facts = facts_of(ty == Some("user"), &v, blocks);
+        let doing = observation(agent == MAIN_AGENT, &facts);
         let mut out = vec![Event::Activity {
             agent: agent.clone(),
             ts_ms,
-            kind: Default::default(),
-            detail: None,
-            tool: None,
+            kind: doing.kind,
+            detail: doing.detail,
+            tool: doing.tool,
         }];
         if ty == Some("assistant") {
             for b in blocks.iter().filter(|b| b["type"] == "tool_use") {
@@ -427,9 +461,9 @@ impl Extractor {
         if !matches!(tool, "Edit" | "Write" | "MultiEdit") || !b["input"]["file_path"].is_string() {
             return;
         }
-        let id = b["id"].as_str().filter(|s| !s.is_empty());
-        let id = id
-            .and_then(|s| cleaned(s, MAX_ID_CHARS))
+        let id = b["id"]
+            .as_str()
+            .and_then(tool_id)
             .unwrap_or_else(|| format!("f{}l{}", self.file, self.stats.lines));
         let (edits, denied) = edits_of(tool, &b["input"], id, agent, ts_ms, EditSource::Transcript);
         self.stats.denied_edits += denied;
@@ -503,7 +537,7 @@ fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ingest::fake_secret;
     use crate::redact::visible::tests::{formatted, has_cf, leaks, noisy};
@@ -511,14 +545,14 @@ mod tests {
     use proptest::prelude::*;
     use serde_json::{json, Value};
 
-    const T: &str = "2026-01-01T10:00:00.000Z";
-    const AID: &str = "a0000000000000001";
+    pub(crate) const T: &str = "2026-01-01T10:00:00.000Z";
+    pub(crate) const AID: &str = "a0000000000000001";
 
     fn run(ex: &mut Extractor, v: &Value) -> Vec<Event> {
         ex.line(v.to_string().as_bytes())
     }
 
-    fn tool_line(agent: Option<&str>, ts: Option<&str>, block: Value) -> Value {
+    pub(crate) fn tool_line(agent: Option<&str>, ts: Option<&str>, block: Value) -> Value {
         let mut v = json!({"type":"assistant","message":{"role":"assistant","content":[block]}});
         if let Some(a) = agent {
             v["agentId"] = json!(a);
@@ -563,8 +597,8 @@ mod tests {
             &tool_line(Some(AID), Some(T), edit_block("/p/a.rs", "old", "new")),
         );
         assert_eq!(tools(&out), [("developer".to_string(), "Edit".to_string())]);
-        let bash =
-            json!({"type":"tool_use","id":"t","name":"Bash","input":{"command":"echo hunter2"}});
+        let bash = json!({"type":"tool_use","id":"t","name":"Bash",
+            "input":{"command":"echo ok\nhunter2","description":"hunter2"}});
         let out = run(&mut ex, &tool_line(Some(AID), Some(T), bash));
         assert_eq!(tools(&out), [("developer".to_string(), "Bash".to_string())]);
         assert!(!serde_json::to_string(&out).unwrap().contains("hunter2"));
@@ -1138,7 +1172,8 @@ mod tests {
         let bash = tool_line(
             None,
             Some(T),
-            json!({"type":"tool_use","id":"b","name":"Bash","input":{"command":"PRIVATE_CMD"}}),
+            json!({"type":"tool_use","id":"b","name":"Bash",
+                "input":{"command":"ls\nPRIVATE_CMD","description":"PRIVATE_DESC"}}),
         );
         let res = json!({"type":"user","timestamp":T,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"b","content":"PRIVATE_OUT"}]},
             "toolUseResult":{"stdout":"PRIVATE_OUT","originalFile":"PRIVATE_FILE"}});

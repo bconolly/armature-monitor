@@ -1,6 +1,8 @@
-//! The only text from a tool input that may go to the browser. Pure, no IO.
+//! What one transcript line or hook body shows its agent doing, and the only
+//! text from a tool input that may go to the browser with it. Pure, no IO.
 
-use super::extract::{cleaned, scannable};
+use super::extract::{cleaned, scannable, tool_id};
+use crate::activity_kind::{line_kind, Observation, Signal, ToolLink};
 use crate::redact::{path_denied, redact_body};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -77,11 +79,74 @@ impl std::fmt::Debug for Detail {
     }
 }
 
+/// One thing a transcript line or hook body says happened. Names, ids and inputs
+/// are raw: [`observation`] cleans whatever it forwards.
+pub(crate) enum Fact<'a> {
+    Thinking,
+    ToolUse {
+        name: &'a str,
+        id: Option<&'a str>,
+        input: &'a Value,
+    },
+    ToolResult {
+        id: Option<&'a str>,
+        failed: bool,
+    },
+    TurnEnded,
+}
+
+impl<'a> Fact<'a> {
+    fn signal(&self) -> Option<Signal<'a>> {
+        match *self {
+            Self::Thinking => Some(Signal::Thinking),
+            Self::ToolUse { name, .. } => Some(Signal::ToolUse(name)),
+            Self::ToolResult { failed, .. } => failed.then_some(Signal::ToolFailed),
+            Self::TurnEnded => Some(Signal::TurnEnded),
+        }
+    }
+}
+
+/// The kind, detail and tool link of one record. Both ingest paths build them
+/// here, so both give the same kind and the same redaction. A record links one
+/// tool: the one that gave the kind, else the newest used, else the failed or
+/// newest finished.
+pub(crate) fn observation(main: bool, facts: &[Fact]) -> Observation {
+    let signals: Vec<Signal> = facts.iter().filter_map(Fact::signal).collect();
+    let kind = line_kind(main, &signals);
+    let uses = facts.iter().filter_map(|f| match *f {
+        Fact::ToolUse { name, id, input } => Some((name, id, input)),
+        _ => None,
+    });
+    let gave_kind = uses
+        .clone()
+        .rfind(|u| line_kind(main, &[Signal::ToolUse(u.0)]) == kind);
+    // Only the tool that gave a kind that may carry text shows any.
+    let detail = gave_kind
+        .filter(|_| kind.carries_detail())
+        .and_then(|(name, _, input)| Detail::of_tool(name, input));
+    let used = gave_kind.or_else(|| uses.clone().next_back());
+    let tool = match used {
+        Some((_, id, _)) => id.and_then(tool_id).map(ToolLink::Use),
+        None => facts
+            .iter()
+            .filter_map(|f| match *f {
+                Fact::ToolResult { id, failed } => Some((id, failed)),
+                _ => None,
+            })
+            .max_by_key(|r| r.1)
+            .and_then(|r| r.0)
+            .and_then(tool_id)
+            .map(ToolLink::Result),
+    };
+    Observation { kind, detail, tool }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ingest::fake_secret;
     use crate::redact::visible::tests::{has_cf, leaks, noisy};
+    use crate::ActivityKind;
     use proptest::prelude::*;
     use serde_json::json;
 
@@ -204,6 +269,170 @@ mod tests {
         ) {
             let got = shown("Read", json!({"file_path":format!("/{dir}/{name}")}));
             prop_assert_eq!(got.as_deref(), Some(PROTECTED_FILE));
+        }
+    }
+
+    mod transcript {
+        use super::*;
+        use crate::ingest::extract::tests::{tool_line, AID, T};
+        use crate::ingest::extract::{Extractor, MAX_ID_CHARS};
+        use crate::{Event, Snapshot, ToolLink};
+        use ActivityKind::*;
+
+        type Seen = (ActivityKind, Option<String>, Option<ToolLink>);
+
+        fn line(ty: &str, content: Value) -> Value {
+            json!({"type":ty,"timestamp":T,"message":{"content":content}})
+        }
+
+        fn use_line(name: &str, id: &str, input: Value) -> Value {
+            let block = json!({"type":"tool_use","id":id,"name":name,"input":input});
+            tool_line(None, Some(T), block)
+        }
+
+        fn result_line(id: &str, failed: bool) -> Value {
+            line(
+                "user",
+                json!([{"type":"tool_result","tool_use_id":id,"is_error":failed,"content":"out"}]),
+            )
+        }
+
+        fn events(v: &Value) -> Vec<Event> {
+            Extractor::new().line(v.to_string().as_bytes())
+        }
+
+        fn seen(v: &Value) -> Seen {
+            match events(v).remove(0) {
+                Event::Activity {
+                    kind, detail, tool, ..
+                } => (kind, detail.map(|d| d.as_str().to_string()), tool),
+                e => panic!("{e:?}"),
+            }
+        }
+
+        fn used(id: &str) -> Option<ToolLink> {
+            Some(ToolLink::Use(id.into()))
+        }
+
+        fn result(id: &str) -> Option<ToolLink> {
+            Some(ToolLink::Result(id.into()))
+        }
+
+        #[test]
+        fn a_tool_use_line_gives_its_kind_detail_and_link() {
+            for (name, key, kind) in [
+                ("Read", "file_path", Reading),
+                ("Grep", "pattern", Searching),
+                ("Glob", "pattern", Searching),
+                ("Bash", "command", Running),
+            ] {
+                let got = seen(&use_line(name, "t1", json!({ key: "text" })));
+                assert_eq!(got, (kind, Some("text".into()), used("t1")), "{name}");
+            }
+            for (name, kind) in [("Edit", Editing), ("Agent", Delegating), ("WebFetch", Idle)] {
+                let input = json!({"command":"text","pattern":"text","file_path":"/p/a"});
+                assert_eq!(
+                    seen(&use_line(name, "t1", input)),
+                    (kind, None, used("t1")),
+                    "{name}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_result_line_finishes_its_tool_and_a_failed_one_is_an_error() {
+            assert_eq!(seen(&result_line("t1", false)), (Idle, None, result("t1")));
+            assert_eq!(seen(&result_line("t1", true)), (Error, None, result("t1")));
+        }
+
+        #[test]
+        fn thinking_and_the_end_of_a_turn_are_read_from_the_line() {
+            let think = line("assistant", json!([{"type":"thinking","thinking":"x"}]));
+            assert_eq!(seen(&think), (Thinking, None, None));
+            let mut end = line("assistant", json!([{"type":"text","text":"x"}]));
+            end["message"]["stop_reason"] = json!("end_turn");
+            assert_eq!(seen(&end), (Waiting, None, None));
+            end["agentId"] = json!(AID);
+            assert_eq!(seen(&end), (Idle, None, None));
+        }
+
+        // Claude Code writes one block to a line; more must still give one link.
+        #[test]
+        fn a_line_with_several_tools_links_the_one_that_gave_the_kind() {
+            let uses = line(
+                "assistant",
+                json!([
+                    {"type":"tool_use","id":"b","name":"Bash","input":{"command":"first"}},
+                    {"type":"tool_use","id":"b2","name":"Bash","input":{"command":"newest"}},
+                    {"type":"tool_use","id":"r","name":"Read","input":{"file_path":"/p/a"}},
+                ]),
+            );
+            assert_eq!(seen(&uses), (Running, Some("newest".into()), used("b2")));
+            let results = line(
+                "user",
+                json!([
+                    {"type":"tool_result","tool_use_id":"a","is_error":true},
+                    {"type":"tool_result","tool_use_id":"b"},
+                ]),
+            );
+            assert_eq!(seen(&results), (Error, None, result("a")));
+        }
+
+        #[test]
+        fn a_block_on_the_wrong_side_of_the_conversation_says_nothing() {
+            let v = line(
+                "user",
+                json!([{"type":"tool_use","id":"t","name":"Bash",
+                "input":{"command":"x"}},{"type":"thinking"}]),
+            );
+            assert_eq!(seen(&v), (Idle, None, None));
+            let v = line(
+                "assistant",
+                json!([{"type":"tool_result","tool_use_id":"t"}]),
+            );
+            assert_eq!(seen(&v), (Idle, None, None));
+        }
+
+        #[test]
+        fn a_tool_id_is_redacted_and_capped_the_same_on_use_and_result() {
+            let secret = format!("toolu_ {}", fake_secret());
+            let long = "i".repeat(MAX_ID_CHARS + 50);
+            for id in [secret.as_str(), long.as_str()] {
+                let (.., on_use) = seen(&use_line("Bash", id, json!({"command":"x"})));
+                let (.., on_result) = seen(&result_line(id, false));
+                let (Some(ToolLink::Use(a)), Some(ToolLink::Result(b))) = (on_use, on_result)
+                else {
+                    panic!("no link for {id}");
+                };
+                assert_eq!(a, b);
+                assert!(a.len() <= MAX_ID_CHARS && !a.contains("sk_"), "{a}");
+            }
+            // Within the cap in characters and over the bound in bytes: no link.
+            let wide = "\u{e9}".repeat(MAX_ID_CHARS);
+            assert_eq!(seen(&use_line("Bash", &wide, json!({}))).2, None);
+            assert_eq!(seen(&use_line("Bash", "", json!({}))).2, None);
+            assert_eq!(seen(&result_line("", false)).2, None);
+        }
+
+        #[test]
+        fn a_result_ends_the_tool_its_use_opened() {
+            let mut ex = Extractor::new();
+            let mut s = Snapshot::default();
+            s.apply(&Event::Tick {
+                now_ms: crate::ingest::extract::parse_ts(T).unwrap(),
+            });
+            let mut feed = |v: Value, s: &mut Snapshot| {
+                ex.line(v.to_string().as_bytes())
+                    .iter()
+                    .for_each(|e| s.apply(e));
+            };
+            let id = "i".repeat(MAX_ID_CHARS + 1);
+            feed(use_line("Bash", &id, json!({"command":"make"})), &mut s);
+            feed(line("assistant", json!([{"type":"text"}])), &mut s);
+            let open = |s: &Snapshot| s.activity[0].kind_state.as_ref().unwrap().open.clone();
+            assert_eq!(open(&s).map(|o| o.len()), Some(MAX_ID_CHARS));
+            feed(result_line(&id, false), &mut s);
+            assert_eq!(open(&s), None);
         }
     }
 }

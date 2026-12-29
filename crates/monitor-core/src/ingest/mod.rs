@@ -128,7 +128,17 @@ mod tests {
         assert!(denied.old.is_empty() && denied.new.is_empty());
         let json = serde_json::to_string(&events).unwrap();
         assert!(!json.contains(&fake_secret()), "{json}");
-        assert!(!json.contains("echo ok"), "bash input forwarded");
+        // The command is the Running detail and appears nowhere else (AC-52).
+        let details: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Activity { detail, .. } => detail.as_ref().map(|d| d.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(details, ["echo ok"]);
+        assert_eq!(json.matches("echo ok").count(), 1, "{json}");
+        assert!(!json.contains("Synthetic command"), "bash input forwarded");
         assert!(!json.contains("api-secret"), "tool result forwarded");
         assert_eq!(ing.stats().unknown_type, 1);
     }
