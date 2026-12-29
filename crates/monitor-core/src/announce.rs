@@ -8,7 +8,7 @@
 //! are cut to [`NAME_CAP`] and [`PATH_CAP`] so one long value cannot flood it.
 
 use crate::redact::redact_line;
-use crate::{Activity, Edit, Snapshot, MAX_AGENTS};
+use crate::{Activity, ActivityKind, Edit, Snapshot, MAX_AGENTS};
 
 /// Longest name spoken, in characters.
 pub const NAME_CAP: usize = 64;
@@ -59,6 +59,29 @@ fn editing_edit<'a>(snap: &'a Snapshot, agent: &str) -> Option<&'a Edit> {
         .rfind(|e| e.agent.as_deref() == Some(agent))?;
     let fresh = snap.now_ms?.saturating_sub(edit.ts_ms) <= snap.active_window_ms;
     (working && fresh).then_some(edit)
+}
+
+/// What an awake agent is doing, in words, for its label; `None` when it is
+/// between tools, which its state already says. `detail` is shown only for the
+/// kinds that may carry it, and `file` only for editing.
+pub fn label(kind: ActivityKind, detail: Option<&str>, file: Option<&str>) -> Option<String> {
+    use ActivityKind::*;
+    let (bare, verb) = match kind {
+        Idle => return None,
+        Thinking => ("thinking", "thinking"),
+        Waiting => ("waiting for you", "waiting for you"),
+        Reading => ("reading", "reading"),
+        Searching => ("searching", "searching for"),
+        Running => ("running a command", "running"),
+        Editing => ("editing", "editing"),
+        Delegating => ("delegating", "delegating"),
+        Error => ("tool failed", "tool failed"),
+    };
+    let object = match kind {
+        Editing => file.and_then(spoken_path),
+        _ => detail.filter(|_| kind.carries_detail()).map(str::to_owned),
+    };
+    Some(object.map_or_else(|| bare.into(), |o| format!("{verb} {o}")))
 }
 
 /// What is remembered of an agent between updates.
@@ -412,6 +435,63 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert!(got[0].starts_with(&"x".repeat(NAME_CAP)));
         assert!(got[0].chars().count() < NAME_CAP + 20);
+    }
+
+    #[test]
+    fn each_kind_has_its_own_words_with_detail_only_where_allowed() {
+        use ActivityKind::*;
+        let cases = [
+            (Idle, None, None),
+            (Thinking, Some("thinking"), Some("thinking")),
+            (Waiting, Some("waiting for you"), Some("waiting for you")),
+            (Reading, Some("reading"), Some("reading x y")),
+            (Searching, Some("searching"), Some("searching for x y")),
+            (Running, Some("running a command"), Some("running x y")),
+            (Editing, Some("editing"), Some("editing")),
+            (Delegating, Some("delegating"), Some("delegating")),
+            (Error, Some("tool failed"), Some("tool failed")),
+        ];
+        for (kind, bare, detailed) in cases {
+            assert_eq!(label(kind, None, None).as_deref(), bare, "{kind:?}");
+            let got = label(kind, Some("x y"), None);
+            assert_eq!(got.as_deref(), detailed, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_editing_label_names_the_edited_file() {
+        let file = Some("/work/src/parser.rs");
+        assert_eq!(
+            label(ActivityKind::Editing, None, file).as_deref(),
+            Some("editing src/parser.rs")
+        );
+        assert_eq!(
+            label(ActivityKind::Thinking, None, file).as_deref(),
+            Some("thinking")
+        );
+    }
+
+    fn kind() -> impl Strategy<Value = ActivityKind> {
+        use ActivityKind::*;
+        prop::sample::select(vec![
+            Idle, Thinking, Waiting, Reading, Searching, Running, Editing, Delegating, Error,
+        ])
+    }
+
+    proptest! {
+        #[test]
+        fn a_label_is_deterministic_and_shows_detail_only_for_kinds_that_carry_it(
+            kind in kind(), detail in prop::option::of("Q[0-9]{6}"), file in prop::option::of(".{0,100}")
+        ) {
+            let got = label(kind, detail.as_deref(), file.as_deref());
+            prop_assert_eq!(&got, &label(kind, detail.as_deref(), file.as_deref()));
+            prop_assert_eq!(got.is_none(), kind == ActivityKind::Idle);
+            if let (Some(text), Some(detail)) = (got, detail) {
+                if kind != ActivityKind::Editing || file.is_none() {
+                    prop_assert_eq!(text.contains(&detail), kind.carries_detail(), "{}", text);
+                }
+            }
+        }
     }
 
     fn state() -> impl Strategy<Value = State> {

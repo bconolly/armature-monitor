@@ -1,9 +1,9 @@
 //! The agent roster: one row per agent with its state as real text.
 
 use crate::Dom;
-use monitor_core::announce::{editing, editing_source, Announcer, Entry, State};
+use monitor_core::announce::{editing, editing_source, label, Announcer, Entry, State};
 use monitor_core::persona::persona_for;
-use monitor_core::{Activity, AgentStatus, Snapshot};
+use monitor_core::{Activity, AgentActivity, AgentStatus, Snapshot};
 
 pub const LIST_ID: &str = "roster";
 /// The polite live region. The list above is the per-agent label (name, state
@@ -16,6 +16,8 @@ pub struct Row {
     pub state: &'static str,
     /// Role line: what an awake agent is doing. Asleep and done agents have none.
     pub detail: Option<String>,
+    /// The activity in words, as [`label`] gives it.
+    pub activity: Option<String>,
     /// The file being edited, for the announcement; the list does not show it.
     pub file: Option<String>,
     /// Words for an edit that came from a hook rather than the transcript.
@@ -36,6 +38,12 @@ fn role_line(name: &str, tool: Option<&str>) -> String {
     tool.map_or_else(|| persona_for(name).role.into(), |t| format!("using {t}"))
 }
 
+/// The activity words of an agent's row; `held` is its activity entry.
+fn words(held: Option<&AgentActivity>, file: Option<&str>) -> Option<String> {
+    let held = held?;
+    label(held.kind()?, held.detail(), file)
+}
+
 /// Agents with a record come first, then agents known only from transcript
 /// activity, which is all a transcript line gives.
 pub fn rows(snap: &Snapshot) -> Vec<Row> {
@@ -46,11 +54,13 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
         let awake = matches!(state, "working" | "reviewing");
         let held = entry.and_then(|x| x.last_tool.as_deref());
         let detail = awake.then(|| role_line(&a.name, a.last_tool.as_deref().or(held)));
+        let file = editing(snap, &a.name).map(String::from);
         Row {
             name: a.name.clone(),
             state,
             detail,
-            file: editing(snap, &a.name).map(Into::into),
+            activity: words(entry.filter(|_| awake), file.as_deref()),
+            file,
             source: editing_source(snap, &a.name),
         }
     });
@@ -58,13 +68,17 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
         .activity
         .iter()
         .filter(|x| !snap.agents.iter().any(|a| a.name == x.name))
-        .map(|x| Row {
-            name: x.name.clone(),
-            state: state_text(None, x.state),
-            detail: (x.state != Activity::Asleep)
-                .then(|| role_line(&x.name, x.last_tool.as_deref())),
-            file: editing(snap, &x.name).map(Into::into),
-            source: editing_source(snap, &x.name),
+        .map(|x| {
+            let file = editing(snap, &x.name).map(String::from);
+            Row {
+                name: x.name.clone(),
+                state: state_text(None, x.state),
+                detail: (x.state != Activity::Asleep)
+                    .then(|| role_line(&x.name, x.last_tool.as_deref())),
+                activity: words(Some(x), file.as_deref()),
+                file,
+                source: editing_source(snap, &x.name),
+            }
         });
     known.chain(seen).collect()
 }
@@ -116,6 +130,9 @@ pub fn render<D: Dom>(dom: &D, list: &D::Node, rows: &[Row]) {
         if let Some(d) = &r.detail {
             text_child(dom, &li, "em", d);
         }
+        if let Some(words) = &r.activity {
+            text_child(dom, &li, "span", words);
+        }
         dom.append(list, li);
     }
 }
@@ -124,7 +141,9 @@ pub fn render<D: Dom>(dom: &D, list: &D::Node, rows: &[Row]) {
 mod tests {
     use super::*;
     use crate::fake::FakeDom;
-    use monitor_core::{Activity, AgentActivity, AgentState, AgentStatus, Event};
+    use monitor_core::ingest::detail::Detail;
+    use monitor_core::ingest::extract::MAIN_AGENT;
+    use monitor_core::{Activity, ActivityKind, AgentActivity, AgentState, AgentStatus, Event};
 
     fn agent(name: &str, status: AgentStatus, tool: Option<&str>) -> AgentState {
         AgentState {
@@ -263,6 +282,7 @@ mod tests {
             name: name.into(),
             state,
             detail: None,
+            activity: None,
             file: None,
             source: None,
         }
@@ -370,6 +390,102 @@ mod tests {
         assert!(dom.tags().iter().all(|t| t != "script" && t != "b"));
     }
 
+    /// The words of each row of the list drawn for `dev` showing `kind`.
+    fn drawn(kind: ActivityKind, detail: &str) -> Vec<String> {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Tick { now_ms: 1_000 });
+        s.apply(&Event::Activity {
+            agent: "dev".into(),
+            ts_ms: 1_000,
+            kind,
+            detail: Detail::new(detail),
+            tool: None,
+        });
+        let dom = FakeDom::with_containers();
+        render(&dom, &0, &rows(&s));
+        let li = dom.children_of(0)[0];
+        dom.children_of(li)
+            .iter()
+            .map(|c| dom.texts()[*c].clone())
+            .collect()
+    }
+
+    /// Name, state, role line and then the activity words, when there are any.
+    fn labelled(words: &str) -> Vec<String> {
+        ["dev", "working", &role_line("dev", None), words]
+            .iter()
+            .filter(|w| !w.is_empty())
+            .map(|w| w.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn an_idle_crab_is_labelled_with_its_name_and_state() {
+        assert_eq!(drawn(ActivityKind::Idle, "x"), labelled(""));
+    }
+
+    #[test]
+    fn a_thinking_crab_is_labelled_thinking() {
+        assert_eq!(drawn(ActivityKind::Thinking, "x"), labelled("thinking"));
+    }
+
+    #[test]
+    fn a_reading_crab_is_labelled_with_the_path_as_text() {
+        let got = drawn(ActivityKind::Reading, "src/<b>.rs");
+        assert_eq!(got, labelled("reading src/<b>.rs"));
+    }
+
+    #[test]
+    fn a_searching_crab_is_labelled_with_the_pattern() {
+        let got = drawn(ActivityKind::Searching, "parse_row");
+        assert_eq!(got, labelled("searching for parse_row"));
+    }
+
+    #[test]
+    fn a_running_crab_is_labelled_with_the_command() {
+        let got = drawn(ActivityKind::Running, "cargo test");
+        assert_eq!(got, labelled("running cargo test"));
+    }
+
+    #[test]
+    fn an_editing_crab_is_labelled_editing() {
+        assert_eq!(drawn(ActivityKind::Editing, "x"), labelled("editing"));
+    }
+
+    #[test]
+    fn a_delegating_crab_is_labelled_delegating() {
+        assert_eq!(drawn(ActivityKind::Delegating, "x"), labelled("delegating"));
+    }
+
+    #[test]
+    fn a_crab_whose_tool_failed_is_labelled_so() {
+        assert_eq!(drawn(ActivityKind::Error, "x"), labelled("tool failed"));
+    }
+
+    #[test]
+    fn a_waiting_main_crab_is_labelled_waiting_for_you() {
+        let mut s = Snapshot::default();
+        s.apply(&Event::Tick { now_ms: 1_000 });
+        s.apply(&Event::Activity {
+            agent: MAIN_AGENT.into(),
+            ts_ms: 1_000,
+            kind: ActivityKind::Waiting,
+            detail: None,
+            tool: None,
+        });
+        assert_eq!(rows(&s)[0].activity.as_deref(), Some("waiting for you"));
+    }
+
+    #[test]
+    fn a_sleeping_or_done_crab_has_no_activity_words() {
+        let mut s = snap_with(
+            vec![agent("fin", AgentStatus::Done, None)],
+            vec![("fin", Activity::Working), ("nap", Activity::Asleep)],
+        );
+        s.activity[1].last_tool = Some("Read".into());
+        assert!(rows(&s).iter().all(|r| r.activity.is_none()));
+    }
+
     #[test]
     fn rendering_sets_text_and_replaces_the_old_rows() {
         let dom = FakeDom::with_containers();
@@ -378,6 +494,7 @@ mod tests {
             name: "dev".into(),
             state: "working",
             detail: Some("using Edit".into()),
+            activity: None,
             file: None,
             source: None,
         }];

@@ -8,7 +8,7 @@ main { max-width: 90rem; display: grid; grid-template-columns: minmax(0, 1.25fr)
 .panel-editor { grid-area: editor; }
 main > * { min-width: 0; }
 #roster { list-style: none; padding: 0; }
-#roster li { display: flex; gap: 0.75rem; padding: 0.25rem 0; }
+#roster li { display: flex; flex-wrap: wrap; gap: 0 0.75rem; padding: 0.25rem 0; overflow-wrap: anywhere; }
 #roster em { color: #555; }
 #lane h3 { font-size: 1rem; margin: 1rem 0 0.25rem; }
 #lane ul { list-style: none; padding: 0; margin: 0; }
