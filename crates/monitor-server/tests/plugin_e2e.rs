@@ -6,7 +6,11 @@
 //! would reach the real `/usr/bin/open`. The "downloaded binary" is therefore a two-line
 //! shim, pinned in release.lock, that puts the fake `open` first on PATH, points TMPDIR at
 //! the temp run directory and execs the real monitor binary. Everything after that is real.
+//! Each site execs its own copy of that binary, so its monitors are the processes running
+//! that file: `ps` and `pgrep` are refused in the Bash sandbox, `lsof` is not.
 
+#[path = "common/lsof.rs"]
+mod lsof;
 mod plugin_support;
 #[path = "common/short_dir.rs"]
 mod short_dir;
@@ -15,11 +19,16 @@ use plugin_support::*;
 use std::io::{Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use futures_util::StreamExt;
+use monitor_client::net::Session;
 use monitor_core::plugin::key::{instance_key, short_key};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message;
 
 const REAL: &str = env!("CARGO_BIN_EXE_armature-monitor");
 
@@ -31,6 +40,8 @@ struct Project {
 struct Site {
     rig: Rig,
     root: PathBuf,
+    /// This site's own copy of the monitor.
+    bin: PathBuf,
     seen: Vec<String>,
 }
 
@@ -63,10 +74,13 @@ impl Site {
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let bin = root.join("bin/armature-monitor");
+        std::fs::copy(REAL, &bin).unwrap();
         let shim = format!(
-            "#!/bin/sh\nPATH='{}:/usr/bin:/bin'; TMPDIR='{}'; export PATH TMPDIR\nexec '{REAL}' \"$@\"\n",
+            "#!/bin/sh\nPATH='{}:/usr/bin:/bin'; TMPDIR='{}'; export PATH TMPDIR\nexec '{}' \"$@\"\n",
             root.join("bin").display(),
-            root.join("tmp").display()
+            root.join("tmp").display(),
+            bin.display()
         )
         .into_bytes();
         let mut rig = Rig::good();
@@ -76,6 +90,7 @@ impl Site {
         Some(Site {
             rig,
             root,
+            bin,
             seen: Vec::new(),
         })
     }
@@ -88,10 +103,16 @@ impl Site {
     }
 
     /// A transcript for `session` in the project's slug directory under the temp Claude home.
-    fn transcript(&self, p: &Project, session: &str) {
+    /// It holds one edit, of a file named after the session.
+    fn transcript(&self, p: &Project, session: &str) -> PathBuf {
         let d = self.rig.home.join(".claude/projects").join(slug(&p.dir));
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join(format!("{session}.jsonl")), "").unwrap();
+        let line = serde_json::json!({"type":"assistant","timestamp":"2026-01-01T10:00:00.000Z",
+            "message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Edit",
+                "input":{"file_path":format!("/work/{session}.rs"),"old_string":"a","new_string":"b"}}]}});
+        let path = d.join(format!("{session}.jsonl"));
+        std::fs::write(&path, format!("{line}\n")).unwrap();
+        path
     }
 
     fn event(p: &Project, session: &str) -> String {
@@ -130,9 +151,14 @@ impl Site {
         self.root.join("tmp/armature-monitor")
     }
 
-    fn sock(&self, p: &Project) -> PathBuf {
+    /// The project's file of this kind in the run directory.
+    fn run_file(&self, p: &Project, kind: &str) -> PathBuf {
         let key = monitor_core::plugin::control::InstanceKey::parse(&p.key).unwrap();
-        self.run_dir().join(format!("{}.sock", short_key(&key)))
+        self.run_dir().join(format!("{}.{kind}", short_key(&key)))
+    }
+
+    fn sock(&self, p: &Project) -> PathBuf {
+        self.run_file(p, "sock")
     }
 
     fn opened(&self) -> Vec<String> {
@@ -163,31 +189,18 @@ impl Site {
         self.ask(p, &format!("ping {}", p.key)).as_deref() == Some("ok")
     }
 
-    /// Command lines of processes whose arguments mention anything under this site.
-    fn procs(&self) -> Vec<(u32, String)> {
-        let o = Command::new("/bin/ps")
-            .args(["-axo", "pid=,command="])
-            .output()
-            .unwrap();
-        let root = self.root.to_str().unwrap();
-        String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .filter(|l| l.contains(root) && l.contains("serve --managed"))
-            .filter_map(|l| {
-                let l = l.trim_start();
-                let (pid, cmd) = l.split_once(' ')?;
-                Some((pid.parse().ok()?, cmd.to_owned()))
-            })
-            .collect()
+    /// Every process running this site's monitor, whether or not it holds a lock.
+    fn procs(&self) -> Vec<u32> {
+        lsof::running(&self.bin).unwrap()
     }
 
-    fn monitors_of(&self, p: &Project) -> Vec<(u32, String)> {
-        let dir = p.dir.to_str().unwrap().to_owned();
-        self.procs()
+    /// The project's monitor: the one of those that holds the project's lock file.
+    fn monitors_of(&self, p: &Project) -> Vec<u32> {
+        let holders = lsof::holders(&self.run_file(p, "lock")).unwrap();
+        let mine = self.procs();
+        holders
             .into_iter()
-            .filter(|(_, c)| {
-                c.contains(&format!("--project {dir} ")) || c.ends_with(&format!("--project {dir}"))
-            })
+            .filter(|pid| mine.contains(pid))
             .collect()
     }
 
@@ -199,26 +212,80 @@ impl Site {
     }
 }
 
+/// Kills every process running `bin` and waits up to 10 s for them to go.
+fn stop_all(bin: &Path) -> Result<(), String> {
+    for pid in lsof::running(bin)? {
+        let _ = Command::new("/bin/kill").arg(pid.to_string()).output();
+    }
+    let end = Instant::now() + Duration::from_secs(10);
+    while !lsof::running(bin)?.is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
 impl Drop for Site {
     /// A failed test must not leave a monitor running or a directory behind.
     fn drop(&mut self) {
-        for (pid, _) in self.procs() {
-            let _ = Command::new("/bin/kill").arg(pid.to_string()).output();
-        }
-        let end = Instant::now() + Duration::from_secs(10);
-        while !self.procs().is_empty() && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let stopped = stop_all(&self.bin);
         let _ = std::fs::remove_dir_all(&self.root);
+        if let Err(e) = stopped {
+            // A second panic while one unwinds would abort and hide the first.
+            if std::thread::panicking() {
+                eprintln!("monitors may still be running: {e}");
+            } else {
+                panic!("monitors may still be running: {e}");
+            }
+        }
     }
+}
+
+/// What the monitor serves the page at `url`, read over its socket as the page reads it,
+/// once it shows an edit: the edited paths, and every frame received.
+fn served_edits(url: &str) -> (Vec<String>, String) {
+    let (status, token) = redeem(url, code_of(url));
+    let token = token.unwrap_or_else(|| panic!("no token: {status}"));
+    let host = host_of(url);
+    let mut req = format!("ws://{host}/ws").into_client_request().unwrap();
+    let headers = req.headers_mut();
+    headers.insert("Origin", format!("http://{host}").parse().unwrap());
+    let protocols = monitor_client::net::protocols(&token).join(", ");
+    headers.insert("Sec-WebSocket-Protocol", protocols.parse().unwrap());
+    let read = async move {
+        let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        let (mut session, mut frames) = (Session::default(), String::new());
+        loop {
+            let edits = session.snapshot().map(|s| &s.recent_edits);
+            if let Some(edits) = edits.filter(|e| !e.is_empty()) {
+                return (edits.iter().map(|e| e.path.clone()).collect(), frames);
+            }
+            let next = tokio::time::timeout(Duration::from_secs(15), ws.next()).await;
+            match next.expect("an edit in time").expect("an open socket") {
+                Ok(Message::Text(t)) => {
+                    session.apply_text(t.as_str()).unwrap();
+                    frames.push_str(t.as_str());
+                }
+                other => assert!(other.is_ok(), "{other:?}"),
+            }
+        }
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(read)
 }
 
 #[test]
 fn ac53_first_start_opens_one_tab_following_the_session_the_hook_named() {
     let Some(mut s) = Site::new() else { return };
     let p = s.project("proj");
+    // The session the hook names is the older file, so following the newest would fail.
+    let new = s.transcript(&p, "sess-new");
+    let earlier = std::time::SystemTime::now() - Duration::from_secs(60);
+    let file = std::fs::File::options().write(true).open(new).unwrap();
+    file.set_modified(earlier).unwrap();
     s.transcript(&p, "sess-old");
-    s.transcript(&p, "sess-new");
 
     // Nothing is cached, so the script fetches in the background and returns at once.
     let r = s.start(&p, "sess-new");
@@ -232,15 +299,18 @@ fn ac53_first_start_opens_one_tab_following_the_session_the_hook_named() {
     assert_eq!(s.rig.fx.requests(), 1, "one download");
     let mons = s.monitors_of(&p);
     assert_eq!(mons.len(), 1, "one monitor: {mons:?}");
-    assert!(
-        mons[0].1.contains("--session sess-new") && !mons[0].1.contains("sess-old"),
-        "the monitor follows the hook's session id: {}",
-        mons[0].1
-    );
+    wait_for("no other process of the site", 10, || s.procs() == mons);
     // Give a second tab every chance to appear; there must still be exactly one.
     assert!(s.ping(&p));
     assert_eq!(s.opened().len(), 1, "the fake open was called once");
     assert!(s.opened()[0].starts_with("http://127.0.0.1:"));
+    let (paths, frames) = served_edits(&s.opened()[0]);
+    assert_eq!(
+        paths,
+        ["/work/sess-new.rs"],
+        "the monitor follows the hook's session id"
+    );
+    assert!(!frames.contains("sess-old"), "{frames}");
     assert!(
         s.seen.iter().all(String::is_empty),
         "scripts printed something"
@@ -265,6 +335,7 @@ fn ac54_second_start_attaches_without_a_process_or_a_tab_and_projects_stay_apart
     );
     assert!(s.ping(&a));
     assert_eq!(s.monitors_of(&a), first, "same single process");
+    assert_eq!(s.procs(), first, "no other process");
     assert_eq!(s.opened().len(), 1, "no second tab");
     assert_eq!(s.rig.fx.requests(), 1, "no second download");
 
@@ -272,7 +343,7 @@ fn ac54_second_start_attaches_without_a_process_or_a_tab_and_projects_stay_apart
     s.start(&b, "sess-3");
     s.up(&b, 2);
     assert_eq!(s.monitors_of(&b).len(), 1);
-    assert_ne!(s.monitors_of(&b)[0].0, first[0].0);
+    assert_ne!(s.monitors_of(&b)[0], first[0]);
     assert_eq!(s.monitors_of(&a), first, "the first project is untouched");
     assert_eq!(s.opened().len(), 2);
     let ports: std::collections::HashSet<_> = s
@@ -283,9 +354,10 @@ fn ac54_second_start_attaches_without_a_process_or_a_tab_and_projects_stay_apart
     assert_eq!(ports.len(), 2, "two monitors, two ports");
 }
 
-/// True once no monitor of `p` is left and its socket is gone.
+/// True once no monitor of a site with the one project `p` is left and its socket is gone.
 fn stopped(s: &Site, p: &Project) -> bool {
-    s.monitors_of(p).is_empty() && !s.sock(p).exists()
+    // Every process of the site, so one that let go of its lock and stayed still counts.
+    s.procs().is_empty() && !s.sock(p).exists()
 }
 
 #[test]
@@ -301,6 +373,7 @@ fn ac55_the_last_session_ending_stops_the_monitor_and_leaves_nothing_behind() {
     s.end(&p, "sess-1");
     std::thread::sleep(Duration::from_millis(300));
     assert!(s.ping(&p) && s.monitors_of(&p).len() == 1);
+    assert_eq!(s.procs().len(), 1);
 
     let t = Instant::now();
     s.end(&p, "sess-2");
@@ -344,6 +417,7 @@ fn ac55_an_end_then_a_start_inside_the_grace_keeps_the_monitor_running() {
     }
     assert!(s.ping(&p));
     assert_eq!(s.monitors_of(&p), pid);
+    assert_eq!(s.procs(), pid);
     assert_eq!(s.opened().len(), 1);
     // The 30 minute idle exit is not waited for here: the instance state machine tests in
     // monitor-core (plugin::instance) and the fake-clock tests in app::managed cover it.
@@ -353,15 +427,15 @@ fn code_of(url: &str) -> &str {
     url.split("?launch=").nth(1).expect("a launch url")
 }
 
+fn host_of(url: &str) -> String {
+    let rest = url.trim_start_matches("http://");
+    rest.split('/').next().unwrap().to_owned()
+}
+
 /// GET `/?launch=<code>` on the monitor's HTTP port as the browser would. Returns the status
 /// line and, for a 200, the browser token the page carries.
 fn redeem(url: &str, code: &str) -> (String, Option<String>) {
-    let host = url
-        .trim_start_matches("http://")
-        .split('/')
-        .next()
-        .unwrap()
-        .to_owned();
+    let host = host_of(url);
     let mut c = std::net::TcpStream::connect(&host).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write!(
@@ -554,19 +628,71 @@ fn no_monitor_outlives_its_site() {
     let p = s.project("proj");
     s.start(&p, "sess-1");
     s.up(&p, 1);
-    let root = s.root.to_str().unwrap().to_owned();
-    let pgrep = |root: &str| {
-        let o = Command::new("/usr/bin/pgrep")
-            .args(["-f", root])
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .filter_map(|l| l.trim().parse::<u32>().ok())
-            .filter(|pid| *pid != std::process::id())
-            .count()
-    };
-    assert!(!s.procs().is_empty());
+    // The site's folder goes with it, so keep a second name for its binary.
+    let keep = short_dir::short_folder("k");
+    let link = keep.path().join("monitor");
+    std::fs::hard_link(&s.bin, &link).unwrap();
+    let running = lsof::running(&link).unwrap();
+    assert!(!running.is_empty() && running == s.procs(), "{running:?}");
     drop(s);
-    wait_for("no process for the site", 10, || pgrep(&root) == 0);
+    wait_for("no process for the site", 10, || {
+        lsof::running(&link).unwrap().is_empty()
+    });
+}
+
+/// A process running `program`, which serves a temp project until it is killed, with `file`
+/// open as its input.
+fn serving(program: &Path, dir: &Path, file: &Path) -> std::process::Child {
+    Command::new(program)
+        .args(["--port", "0", "--project"])
+        .arg(dir)
+        .arg("--claude-home")
+        .arg(dir)
+        .stdin(std::fs::File::open(file).unwrap())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap()
+}
+
+// The site's own lookups, on real processes and on any system, not only where the plugin runs.
+#[test]
+fn lsof_tells_who_runs_a_program_who_holds_a_file_and_when_they_are_gone() {
+    if cfg!(target_os = "linux") && !lsof::installed() {
+        eprintln!("SKIPPED: lsof is not installed");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(tmp.path()).unwrap();
+    let (program, link, lock) = (dir.join("monitor"), dir.join("link"), dir.join("x.lock"));
+    assert_eq!(lsof::running(&program), Ok(vec![]), "not downloaded yet");
+    std::fs::copy(REAL, &program).unwrap();
+    std::fs::write(&lock, "").unwrap();
+    assert_eq!(lsof::holders(&lock), Ok(vec![]));
+
+    let mut run = serving(&program, &dir, &lock);
+    // Another program that only reads the file.
+    let mut reader = serving(Path::new(REAL), &dir, &program);
+    assert_eq!(lsof::running(&program), Ok(vec![run.id()]));
+    assert!(lsof::holders(&program).unwrap().contains(&reader.id()));
+    assert_eq!(lsof::holders(&lock), Ok(vec![run.id()]));
+    assert_eq!(lsof::group_members(run.id()), Ok(vec![run.id()]));
+    assert_eq!(lsof::lsof_group_members(run.id()), Ok(vec![run.id()]));
+
+    // Found by a second name after the first is gone, as after a site's folder is removed.
+    std::fs::hard_link(&program, &link).unwrap();
+    std::fs::remove_file(&program).unwrap();
+    assert_eq!(lsof::running(&link), Ok(vec![run.id()]));
+
+    // Not yet collected by its parent, it is already gone to every lookup.
+    run.kill().unwrap();
+    wait_for("the process to go", 10, || {
+        lsof::running(&link) == Ok(vec![]) && lsof::group_members(run.id()) == Ok(vec![])
+    });
+    assert_eq!(lsof::lsof_group_members(run.id()), Ok(vec![]));
+    assert_eq!(lsof::holders(&lock), Ok(vec![]));
+    run.wait().unwrap();
+    reader.kill().unwrap();
+    reader.wait().unwrap();
 }
