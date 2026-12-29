@@ -202,7 +202,7 @@ struct SnapshotWire {
     tasks: Vec<TaskRow>,
     #[serde(default)]
     #[allow(dead_code)]
-    plan_present: Option<bool>,
+    plan_present: bool,
     recent_edits: Vec<Edit>,
     gate_approved: bool,
     #[serde(default)]
@@ -617,6 +617,12 @@ mod tests {
         assert!(old.lane.is_empty() && old.activity.is_empty() && old.now_ms.is_none());
         assert_eq!(old.active_window_ms, DEFAULT_ACTIVE_WINDOW_MS);
         assert_eq!(old.gate, GateState::Hidden);
+    }
+
+    #[test]
+    fn the_retired_plan_present_key_takes_a_boolean_and_not_null() {
+        let old = r#"{"agents":[],"tasks":[],"plan_present":null,"recent_edits":[],"gate_approved":false}"#;
+        assert!(serde_json::from_str::<Snapshot>(old).is_err());
     }
 
     #[test]
