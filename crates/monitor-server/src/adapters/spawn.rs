@@ -54,8 +54,14 @@ impl Spawner for DetachedSpawner {
 }
 
 #[cfg(test)]
+#[path = "../../tests/common/lsof.rs"]
+mod lsof;
+
+#[cfg(test)]
 mod tests {
+    use super::lsof::{self, Entry};
     use super::*;
+    use proptest::prelude::*;
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
@@ -66,20 +72,27 @@ mod tests {
          FDS=$(lsof -a -p $$ -d 0,1,2 -Ffn | paste -sd' ' -); \
          else FDS=; for n in 0 1 2; do FDS=\"$FDS f$n n$(readlink /proc/$$/fd/$n)\"; done; fi";
 
+    /// The script's process group, as `lsof -F` words (`ps` is refused in the Bash sandbox).
+    /// Without lsof, /proc says the same in the same words.
+    const GROUP_PROBE: &str = "if command -v lsof >/dev/null 2>&1; then \
+         GROUP=$(lsof -w -a -p $$ -d cwd -Fg | paste -sd' ' -); \
+         else GROUP=\"p$$ g$(sed 's/^.*) [^ ]* [^ ]* //; s/ .*//' /proc/$$/stat)\"; fi";
+
     /// A script that records what it was given, standing in for the monitor.
     fn fake(dir: &std::path::Path) -> PathBuf {
         let path = dir.join("fake-monitor");
         let out = dir.join("seen");
         // The descriptors are read before the report's own redirection starts.
         let script = format!(
-            "#!/bin/sh\n{FDS}\n{{\nenv\n\
+            "#!/bin/sh\n{FDS}\n{GROUP}\n{{\nenv\n\
              echo \"ARGS=$*\"\necho \"PID=$$\"\n\
              echo \"CWD=$(pwd)\"\n\
-             echo \"PGID=$(ps -o pgid= -p $$ | tr -d ' ')\"\n\
+             echo \"GROUP=$GROUP\"\n\
              echo \"FDS=$FDS\"\n\
              }} > '{0}.tmp'\nmv '{0}.tmp' '{0}'\n",
             out.display(),
-            FDS = FDS_PROBE
+            FDS = FDS_PROBE,
+            GROUP = GROUP_PROBE
         );
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -122,7 +135,7 @@ mod tests {
             .filter(|k| k.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
             .collect();
         // The shell adds PWD, SHLVL and `_` itself; the report's own keys are ours.
-        let own = ["ARGS", "PID", "PGID", "FDS", "CWD"];
+        let own = ["ARGS", "PID", "GROUP", "FDS", "CWD"];
         let env: Vec<&&str> = names
             .iter()
             .filter(|k| !own.contains(k) && !["PWD", "SHLVL", "_", "OLDPWD"].contains(*k))
@@ -136,8 +149,11 @@ mod tests {
         assert_eq!(field(&report, "ARGS"), "serve --managed");
         // Not the hook's directory, which may be the project and could be unmounted.
         assert_eq!(field(&report, "CWD"), "/");
-        assert_eq!(field(&report, "PGID"), field(&report, "PID"));
-        let own_group = field(&report, "PGID") != std::process::id().to_string();
+        let pid: u32 = field(&report, "PID").parse().unwrap();
+        let group = lsof::parse(&field(&report, "GROUP").replace(' ', "\n"));
+        let pgid = group.first().and_then(|e| e.group);
+        assert_eq!(pgid, Some(pid), "{report}");
+        let own_group = pgid != Some(std::process::id());
         assert!(own_group);
         assert!(
             field(&report, "FDS").ends_with("f0 n/dev/null f1 n/dev/null f2 n/dev/null"),
@@ -149,5 +165,50 @@ mod tests {
     fn a_missing_program_is_an_error_not_a_panic() {
         let s = DetachedSpawner::new("/nonexistent/armature-monitor".into());
         assert!(s.spawn_detached(&[]).is_err());
+    }
+
+    fn entry(pid: u32, group: Option<u32>, txt: bool) -> Entry {
+        Entry { pid, group, txt }
+    }
+
+    #[test]
+    fn lsof_field_output_reads_as_one_entry_per_process() {
+        let text = "p12\ng7\nfcwd\nftxt\np13\nfmem\np0\ng5\nftxt\np-4\npx\np14\ng0\n";
+        assert_eq!(
+            lsof::parse(text),
+            [
+                entry(12, Some(7), true),
+                entry(13, None, false),
+                entry(14, None, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn lsof_finding_nothing_is_none_and_lsof_failing_is_an_error() {
+        assert_eq!(lsof::interpret(Some(1), "", ""), Ok(vec![]));
+        assert_eq!(
+            lsof::interpret(Some(0), "p5\n", ""),
+            Ok(vec![entry(5, None, false)])
+        );
+        for (code, out, err) in [
+            (Some(1), "", "lsof: status error"),
+            (Some(126), "", ""),
+            (None, "p5\n", ""),
+            (Some(0), "not field output", ""),
+        ] {
+            assert!(lsof::interpret(code, out, err).is_err(), "{code:?} {out:?}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn the_lsof_parser_takes_any_text_and_returns_only_positive_ids(
+            text in prop_oneof![any::<String>(), "([pgf]?(-?[0-9]{0,12}|txt|x)\n){0,24}"],
+        ) {
+            for e in lsof::parse(&text) {
+                prop_assert!(e.pid > 0 && e.group != Some(0));
+            }
+        }
     }
 }

@@ -7,6 +7,8 @@
 //! pixels are counted inside boxes computed from the client's own scene layout.
 
 mod common;
+#[path = "common/lsof.rs"]
+mod lsof;
 
 use std::time::{Duration, Instant};
 
@@ -481,17 +483,7 @@ const GROUP_EXIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(
 /// Members of process group `pgid` that are still running. A zombie has finished and only
 /// waits for its parent to collect it, which some machines' PID 1 takes seconds to do.
 fn running_in_group(pgid: u32) -> usize {
-    let out = std::process::Command::new("ps")
-        // One -o per column: BSD ps reads all that follows the first `=` as a header.
-        .args(["-A", "-o", "pgid=", "-o", "stat="])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "ps failed");
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| l.trim().split_once(' '))
-        .filter(|(g, stat)| g.parse() == Ok(pgid) && !stat.trim().starts_with('Z'))
-        .count()
+    lsof::group_members(pgid).unwrap().len()
 }
 
 /// Polls `done` until it is true or the deadline passes.
@@ -532,7 +524,10 @@ fn dropping_the_browser_kills_its_whole_process_group() {
         .process_group(pid as i32)
         .spawn()
         .unwrap();
-    assert!(running_in_group(pid) >= 2, "ps does not see group {pid}");
+    assert!(
+        running_in_group(pid) >= 2,
+        "group {pid} is not seen as running"
+    );
     drop(browser);
     let mut ended = None;
     within_deadline(|| {
