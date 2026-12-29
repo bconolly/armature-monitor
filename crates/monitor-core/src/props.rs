@@ -143,13 +143,9 @@ mod tests {
     use proptest::prelude::*;
     use ActivityKind::*;
 
-    const KINDS: [ActivityKind; 9] = [
-        Idle, Thinking, Waiting, Reading, Searching, Running, Editing, Delegating, Error,
-    ];
-
     #[test]
     fn a_signal_decides_the_kind_and_a_fresh_edit_counts_only_without_one() {
-        for k in KINDS {
+        for k in ActivityKind::ALL {
             assert_eq!(shown_kind(Some(k), Some(0)), k);
         }
         assert_eq!(shown_kind(None, Some(EDIT_WINDOW_MS)), Editing);
@@ -159,14 +155,17 @@ mod tests {
 
     #[test]
     fn every_kind_but_idle_has_a_prop_of_its_own_and_a_sleeper_only_the_z() {
-        let props: Vec<Prop> = KINDS.iter().filter_map(|k| prop_for(false, *k)).collect();
+        let props: Vec<Prop> = ActivityKind::ALL
+            .iter()
+            .filter_map(|k| prop_for(false, *k))
+            .collect();
         assert_eq!(prop_for(false, Idle), None);
-        assert_eq!(props.len(), KINDS.len() - 1);
+        assert_eq!(props.len(), ActivityKind::ALL.len() - 1);
         for (i, p) in props.iter().enumerate() {
             assert!(!props[i + 1..].contains(p), "{p:?} is used twice");
             assert_ne!(*p, Prop::Zed);
         }
-        for k in KINDS {
+        for k in ActivityKind::ALL {
             assert_eq!(prop_for(true, k), Some(Prop::Zed));
         }
     }
@@ -203,7 +202,7 @@ mod tests {
                 Just(AgentState::Working),
                 Just(AgentState::Writing)
             ],
-            prop::sample::select(KINDS.to_vec()),
+            prop::sample::select(ActivityKind::ALL.to_vec()),
         )
     }
 

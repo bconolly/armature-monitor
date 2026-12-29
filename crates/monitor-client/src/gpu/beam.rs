@@ -1,10 +1,12 @@
-//! The beam from a writing crab to the code panel, as one instance per beam for the shader.
-//! Pure; only numbers leave this module.
+//! The lines of the scene, one instance each for the shader: the beam from a writing crab to
+//! the code panel, and the link from a crab to one it has just spawned. Pure; only numbers leave this module.
 
 use super::anim::FrameAnim;
-use monitor_core::palette::Rgb;
+use super::MAX_AGENTS;
+use monitor_core::palette::{Rgb, SPAWN_LINK};
 use monitor_core::persona::Persona;
-use monitor_core::scene::{AgentState, Scene};
+use monitor_core::props::link;
+use monitor_core::scene::{AgentState, Beam, Scene};
 
 /// Floats per beam: line, thickness and animation, colour, dashes (4 each).
 pub const FLOATS: usize = 16;
@@ -13,6 +15,8 @@ pub const STRIDE: usize = FLOATS * 4;
 const HALF_WIDTH_PX: f32 = 3.0;
 /// Dash length in pixels.
 const DASH_PX: f32 = 24.0;
+/// The most lines in one frame: a beam and a link for every crab.
+pub const MAX_SEGMENTS: usize = 2 * MAX_AGENTS;
 
 /// One beam as the shader reads it. `line` is x0, y0, x1, y1 in clip space; `shape` is the
 /// half-thickness vector (clip space), how much of the line is drawn (0 to 1) and the dash
@@ -50,8 +54,45 @@ fn channel(c: u8) -> f32 {
     f32::from(c) / 255.0
 }
 
-/// One segment per scene beam, tinted with the writing crab's body colour. Beams and writing
-/// crabs line up one to one in scene order. A beam with no length is dropped.
+/// How one line is drawn.
+struct Stroke {
+    colour: Rgb,
+    reveal: f32,
+    phase: f32,
+    dashed: bool,
+}
+
+/// `line`, in viewport pixels, as the shader reads it. A line with no length is dropped.
+fn segment(line: Beam, (w, h): (f32, f32), stroke: Stroke) -> Option<Segment> {
+    let (dx, dy) = (line.to.0 - line.from.0, line.to.1 - line.from.1);
+    let len = dx.hypot(dy);
+    if len < 1.0 || !len.is_finite() {
+        return None;
+    }
+    let (nx, ny) = (-dy / len * HALF_WIDTH_PX, dx / len * HALF_WIDTH_PX);
+    let dashes = if stroke.dashed {
+        (len / DASH_PX).round().max(1.0)
+    } else {
+        0.0
+    };
+    let Rgb(r, g, b) = stroke.colour;
+    let seg = Segment {
+        line: [
+            line.from.0 / w * 2.0 - 1.0,
+            1.0 - line.from.1 / h * 2.0,
+            line.to.0 / w * 2.0 - 1.0,
+            1.0 - line.to.1 / h * 2.0,
+        ],
+        shape: [nx / w * 2.0, -ny / h * 2.0, stroke.reveal, stroke.phase],
+        colour: [channel(r), channel(g), channel(b), 0.9],
+        dashes: [dashes, 0.0, 0.0, 0.0],
+    };
+    // An absurd viewport can overflow the clip-space maths; such a line is not drawn.
+    seg.floats().iter().all(|f| f.is_finite()).then_some(seg)
+}
+
+/// The beams, tinted with the writing crab's body colour (beams and writing crabs line up one
+/// to one in scene order), then the spawn links, dashed even under reduced motion.
 pub fn segments(
     scene: &Scene,
     looks: &[Persona],
@@ -59,43 +100,35 @@ pub fn segments(
     height: f32,
     anim: &FrameAnim,
 ) -> Vec<Segment> {
-    let (w, h) = (width.max(1.0), height.max(1.0));
+    let size = (width.max(1.0), height.max(1.0));
     let writers = scene
         .crabs
         .iter()
         .filter(|c| c.state == AgentState::Writing);
-    writers
+    let beams = writers
         .zip(&scene.beams)
         .enumerate()
         .filter_map(|(n, (crab, beam))| {
-            let (dx, dy) = (beam.to.0 - beam.from.0, beam.to.1 - beam.from.1);
-            let len = dx.hypot(dy);
-            if len < 1.0 || !len.is_finite() {
-                return None;
-            }
-            let Rgb(r, g, b) = looks.get(crab.index).map_or(Rgb(184, 196, 207), |p| p.body);
-            let (nx, ny) = (-dy / len * HALF_WIDTH_PX, dx / len * HALF_WIDTH_PX);
             let a = anim.beam(n);
-            let dashes = if anim.reduced {
-                0.0
-            } else {
-                (len / DASH_PX).round().max(1.0)
+            let stroke = Stroke {
+                colour: looks.get(crab.index).map_or(Rgb(184, 196, 207), |p| p.body),
+                reveal: a.reveal,
+                phase: a.phase,
+                dashed: !anim.reduced,
             };
-            let seg = Segment {
-                line: [
-                    beam.from.0 / w * 2.0 - 1.0,
-                    1.0 - beam.from.1 / h * 2.0,
-                    beam.to.0 / w * 2.0 - 1.0,
-                    1.0 - beam.to.1 / h * 2.0,
-                ],
-                shape: [nx / w * 2.0, -ny / h * 2.0, a.reveal, a.phase],
-                colour: [channel(r), channel(g), channel(b), 0.9],
-                dashes: [dashes, 0.0, 0.0, 0.0],
-            };
-            // An absurd viewport can overflow the clip-space maths; such a beam is not drawn.
-            seg.floats().iter().all(|f| f.is_finite()).then_some(seg)
-        })
-        .collect()
+            segment(*beam, size, stroke)
+        });
+    let links = anim.links.iter().filter_map(|l| {
+        let line = link(scene.crabs.get(l.parent)?, scene.crabs.get(l.child)?);
+        let stroke = Stroke {
+            colour: SPAWN_LINK,
+            reveal: 1.0,
+            phase: l.phase,
+            dashed: true,
+        };
+        segment(line, size, stroke)
+    });
+    beams.chain(links).collect()
 }
 
 #[cfg(test)]

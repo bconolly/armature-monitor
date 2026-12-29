@@ -40,7 +40,7 @@ pub fn to_bytes(props: &[Instance]) -> Vec<u8> {
 }
 
 /// The shape the shader draws; the numbers in `prop.wgsl` match these.
-fn id(prop: Prop) -> f32 {
+pub(super) fn id(prop: Prop) -> f32 {
     match prop {
         Prop::Dots => 1.0,
         Prop::Book => 2.0,
@@ -101,10 +101,6 @@ mod tests {
     use proptest::prelude::*;
     use ActivityKind::*;
 
-    const KINDS: [ActivityKind; 9] = [
-        Idle, Thinking, Waiting, Reading, Searching, Running, Editing, Delegating, Error,
-    ];
-
     fn drawn(state: AgentState, kind: ActivityKind, pose: Pose) -> Vec<Instance> {
         let scene = layout(960.0, 360.0, (960.0, 0.0), &[state]);
         let anim = FrameAnim {
@@ -117,7 +113,7 @@ mod tests {
     #[test]
     fn each_kind_draws_its_own_shape_even_at_rest_and_idle_draws_none() {
         let mut ids = Vec::new();
-        for kind in KINDS {
+        for kind in ActivityKind::ALL {
             let v = drawn(AgentState::Working, kind, rest_pose(kind));
             assert_eq!(v.len(), usize::from(kind != Idle), "{kind:?}");
             ids.extend(v.iter().map(|i| i.look[0] as u32));
@@ -159,7 +155,7 @@ mod tests {
         #[test]
         fn props_are_finite_for_any_viewport_and_pose(
             w in any::<f32>(), h in any::<f32>(), v in prop::collection::vec(any::<f32>(), 6),
-            kind in prop::sample::select(KINDS.to_vec()), n in 0usize..20,
+            kind in prop::sample::select(ActivityKind::ALL.to_vec()), n in 0usize..20,
         ) {
             let scene = layout(w, h, (w, 0.0), &vec![AgentState::Working; n]);
             let pose = Pose {

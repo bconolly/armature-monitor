@@ -117,7 +117,7 @@ impl WgpuRenderer {
         let props = buffer("props", MAX_AGENTS, prop::STRIDE);
         let (instances, beams, shelf) = (
             buffer("crab instances", MAX_AGENTS, crab::STRIDE),
-            buffer("beams", MAX_AGENTS, beam::STRIDE),
+            buffer("beams", beam::MAX_SEGMENTS, beam::STRIDE),
             buffer("shelf", 1, shelf::STRIDE),
         );
         Ok(Self {
@@ -186,11 +186,11 @@ fn pipeline_for(
 impl Renderer for WgpuRenderer {
     fn frame(&mut self, view: &FrameView) {
         let bytes = crab::to_bytes(&view.instances);
-        let beam_count = view.beams.len().min(MAX_AGENTS);
+        let beam_count = view.beams.len().min(beam::MAX_SEGMENTS);
         let beam_bytes = beam::to_bytes(&view.beams[..beam_count]);
         let prop_bytes = prop::to_bytes(&view.props);
-        // Writes are skipped when empty; these buffers hold MAX_AGENTS entries and the view is
-        // capped to that, so a write never overruns.
+        // Writes are skipped when empty; each buffer holds as many entries as the view can have,
+        // so a write never overruns.
         if !bytes.is_empty() {
             self.queue.write_buffer(&self.instances, 0, &bytes);
         }

@@ -1,10 +1,14 @@
-//! Per-frame animation state for the crab scene: when each crab woke and when each beam began,
-//! turned into curve values and poses by the pure curves in `monitor_core::anim`. No clock, no
-//! GPU: the caller passes the time in, so native tests drive it with plain numbers.
+//! Per-frame animation state for the crab scene: when each crab woke, when each beam began and
+//! who spawned whom, turned into curve values and poses by the pure curves in
+//! `monitor_core::anim`. No clock, no GPU: the caller passes the time in, so native tests drive
+//! it with plain numbers.
 
-use super::CrabSpec;
+use super::{key_of, CrabSpec};
 use monitor_core::anim::{flow_phase, pose, progress, sleeping_pose, Curve, Pose};
+use monitor_core::ingest::extract::MAIN_AGENT;
+use monitor_core::props::{link_visible, parent_of};
 use monitor_core::scene::AgentState;
+use monitor_core::ActivityKind;
 use std::collections::HashMap;
 
 /// How far one crab's one-shot animations have run. Asleep crabs have `hop` 1 and `glow` 0.
@@ -77,11 +81,20 @@ pub const STALE_MS: f64 = 3_500.0;
 /// Spreads the loops of different crabs so they do not move as one.
 const SPREAD_MS: u64 = 10_000;
 
-/// When one crab last woke and last began writing.
+/// A crab that came up while the page was watching: when, and the key of the crab that spawned
+/// it once that is known.
+#[derive(Debug, Clone, Copy)]
+struct Spawn {
+    at: f64,
+    parent: Option<u64>,
+}
+
+/// When one crab last woke and last began writing, and its spawn while that is still young.
 #[derive(Debug, Clone, Copy, Default)]
 struct Clock {
     awake_since: Option<f64>,
     writing_since: Option<f64>,
+    spawn: Option<Spawn>,
 }
 
 /// Remembers each crab's clocks by its key, so they follow it when the scene reorders.
@@ -98,21 +111,69 @@ fn since(t: Option<f64>, now: f64) -> f32 {
 impl Tracker {
     /// Records the crabs now on screen: one that has just woken starts its hop and glow, one
     /// that has just begun writing starts its beam. Crabs no longer on screen are forgotten.
+    ///
+    /// The server does not say who spawned whom, so it is inferred: an agent other than the
+    /// main one that wakes while the page is watching was spawned by the one other crab that is
+    /// delegating. The first look says nothing about when anyone woke.
     pub fn update(&mut self, specs: &[CrabSpec], now_ms: f64) {
-        self.updated_ms = Some(now_ms);
+        let watching = self.updated_ms.replace(now_ms).is_some();
+        let delegating: Vec<bool> = specs
+            .iter()
+            .map(|s| s.state != AgentState::Asleep && s.kind == ActivityKind::Delegating)
+            .collect();
+        let main = key_of(MAIN_AGENT);
         let mut clocks = HashMap::with_capacity(specs.len());
-        for s in specs {
-            let old = self.clocks.get(&s.key).copied().unwrap_or_default();
+        for (n, s) in specs.iter().enumerate() {
+            let old = self.clock(s.key);
+            let awake = s.state != AgentState::Asleep;
             let start = |on: bool, kept: Option<f64>| on.then(|| kept.unwrap_or(now_ms));
+            let woke = awake && old.awake_since.is_none();
+            let born = (woke && watching && s.key != main).then_some(Spawn {
+                at: now_ms,
+                parent: None,
+            });
+            let spawn = old
+                .spawn
+                .filter(|_| awake)
+                .or(born)
+                .filter(|sp| link_visible(now_ms - sp.at))
+                .map(|sp| Spawn {
+                    parent: sp
+                        .parent
+                        .or_else(|| parent_of(n, &delegating).map(|p| specs[p].key)),
+                    ..sp
+                });
             clocks.insert(
                 s.key,
                 Clock {
-                    awake_since: start(s.state != AgentState::Asleep, old.awake_since),
+                    awake_since: start(awake, old.awake_since),
                     writing_since: start(s.state == AgentState::Writing, old.writing_since),
+                    spawn,
                 },
             );
         }
         self.clocks = clocks;
+    }
+
+    /// The links still young enough to draw. A stalled feed shows none: it can no longer say
+    /// how old a spawn is.
+    fn links(&self, specs: &[CrabSpec], now_ms: f64, still: bool) -> Vec<LinkAnim> {
+        if self.stalled(now_ms) {
+            return Vec::new();
+        }
+        specs
+            .iter()
+            .enumerate()
+            .filter_map(|(child, s)| {
+                let spawn = self.clock(s.key).spawn?;
+                let parent = specs.iter().position(|p| Some(p.key) == spawn.parent)?;
+                link_visible(now_ms - spawn.at).then(|| LinkAnim {
+                    parent,
+                    child,
+                    phase: flow_phase(now_ms, still),
+                })
+            })
+            .collect()
     }
 
     fn stalled(&self, now_ms: f64) -> bool {
@@ -170,7 +231,7 @@ impl Tracker {
             crabs,
             poses,
             beams,
-            links: Vec::new(),
+            links: self.links(specs, now_ms, still),
         }
     }
 
@@ -188,7 +249,7 @@ mod tests {
     use monitor_core::anim::{rest_pose, FLOW_PERIOD_MS};
     use monitor_core::ingest::extract::MAIN_AGENT;
     use monitor_core::persona::persona_for;
-    use monitor_core::ActivityKind;
+    use monitor_core::props::SPAWN_LINK_MS;
     use proptest::prelude::*;
     use AgentState::*;
 
@@ -251,6 +312,16 @@ mod tests {
         specs[0].kind = ActivityKind::Delegating;
         t.update(&specs, 2_000.0);
         assert_eq!(links(&t, &specs, 2_000.0, false), [(0, 1)]);
+    }
+
+    #[test]
+    fn a_stalled_feed_shows_no_link() {
+        let mut t = Tracker::default();
+        t.update(&family(Working)[..1], 0.0);
+        let specs = family(Working);
+        t.update(&specs, 1_000.0);
+        let late = 1_000.0 + STALE_MS + 1.0;
+        assert!(links(&t, &specs, late, false).is_empty());
     }
 
     #[test]
@@ -418,6 +489,47 @@ mod tests {
     }
 
     proptest! {
+        /// Over any history, a link is drawn only to a crab that is awake, came up while the
+        /// page watched, is not the main one, and did so under six seconds ago.
+        #[test]
+        fn a_link_is_drawn_only_while_the_spawn_is_under_six_seconds_old(
+            steps in prop::collection::vec(
+                (prop::collection::vec((any::<bool>(), any::<bool>()), 0..5), 0.0f64..4_000.0),
+                1..10,
+            ),
+            extra in 0.0f64..8_000.0,
+        ) {
+            let mut t = Tracker::default();
+            let mut now = 0.0;
+            // By place: when each crab was born, and whether it was awake last time.
+            let mut born = [None::<f64>; 5];
+            let mut was_awake = [false; 5];
+            for (step, (on, dt)) in steps.iter().enumerate() {
+                now += dt;
+                let specs: Vec<CrabSpec> = on.iter().enumerate().map(|(i, (awake, delegating))| {
+                    let kind = if *delegating { ActivityKind::Delegating } else { ActivityKind::Idle };
+                    let key = if i == 0 { key_of(MAIN_AGENT) } else { i as u64 };
+                    crab(key, if *awake { Working } else { Asleep }, kind)
+                }).collect();
+                t.update(&specs, now);
+                for i in 0..5 {
+                    let awake = on.get(i).is_some_and(|c| c.0);
+                    if !awake {
+                        born[i] = None;
+                    } else if !was_awake[i] && step > 0 && i > 0 {
+                        born[i] = Some(now);
+                    }
+                    was_awake[i] = awake;
+                }
+                let at = now + extra;
+                for l in t.sample(&specs, at, false).links {
+                    prop_assert!(l.parent != l.child && l.parent < specs.len());
+                    let b = born[l.child];
+                    prop_assert!(b.is_some_and(|b| at - b < SPAWN_LINK_MS), "born {b:?} at {at}");
+                }
+            }
+        }
+
         #[test]
         fn samples_are_finite_and_in_range_for_any_history(
             steps in prop::collection::vec((prop::collection::vec(0u8..3, 0..12), 0.0f64..1.0e7), 1..8),

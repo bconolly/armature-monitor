@@ -866,10 +866,7 @@ mod tests {
 
     #[test]
     fn silence_past_the_window_is_asleep_with_no_kind_whatever_came_last() {
-        use ActivityKind::*;
-        for kind in [
-            Idle, Thinking, Waiting, Reading, Searching, Running, Editing, Delegating, Error,
-        ] {
+        for kind in ActivityKind::ALL {
             let mut s = at(1_000);
             s.apply(&doing("main", 1_000, kind, None));
             assert_eq!(kind_of(&s), Some(kind));
@@ -971,10 +968,7 @@ mod tests {
         }
 
         fn arb_kind() -> impl Strategy<Value = ActivityKind> {
-            use ActivityKind::*;
-            prop::sample::select(vec![
-                Idle, Thinking, Waiting, Reading, Searching, Running, Editing, Delegating, Error,
-            ])
+            prop::sample::select(ActivityKind::ALL.to_vec())
         }
 
         fn arb_detail() -> impl Strategy<Value = Option<Detail>> {

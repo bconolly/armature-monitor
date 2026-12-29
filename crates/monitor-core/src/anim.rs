@@ -428,18 +428,7 @@ mod tests {
     }
 
     fn kind() -> impl Strategy<Value = ActivityKind> {
-        use ActivityKind::*;
-        prop_oneof![
-            Just(Idle),
-            Just(Thinking),
-            Just(Waiting),
-            Just(Reading),
-            Just(Searching),
-            Just(Running),
-            Just(Editing),
-            Just(Delegating),
-            Just(Error)
-        ]
+        prop::sample::select(ActivityKind::ALL.to_vec())
     }
 
     fn values(p: Pose) -> [f32; 12] {

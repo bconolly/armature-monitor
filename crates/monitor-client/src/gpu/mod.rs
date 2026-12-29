@@ -62,8 +62,16 @@ fn edit_age(snap: &Snapshot, name: &str) -> Option<u64> {
 }
 
 fn key_of(name: &str) -> u64 {
+    nth_key(name, 0)
+}
+
+/// The key of the `n`th crab of one name, so records that share a name keep their own clocks.
+fn nth_key(name: &str, n: usize) -> u64 {
     let mut h = DefaultHasher::new();
     name.hash(&mut h);
+    if n > 0 {
+        n.hash(&mut h);
+    }
     h.finish()
 }
 
@@ -77,10 +85,11 @@ fn kind_of(snap: &Snapshot, name: &str) -> ActivityKind {
 /// The crabs for a snapshot, at most [`MAX_AGENTS`], in roster order. Names never reach the
 /// renderer: only the persona, state, kind and a hash of the name leave here.
 pub fn crab_specs(snap: &Snapshot) -> Vec<CrabSpec> {
-    rows(snap)
-        .iter()
+    let rows = rows(snap);
+    rows.iter()
+        .enumerate()
         .take(MAX_AGENTS)
-        .map(|r| {
+        .map(|(i, r)| {
             let kind = match r.state {
                 "working" | "reviewing" => Some(kind_of(snap, &r.name)),
                 _ => None,
@@ -92,7 +101,10 @@ pub fn crab_specs(snap: &Snapshot) -> Vec<CrabSpec> {
                     Some(_) => AgentState::Working,
                     None => AgentState::Asleep,
                 },
-                key: key_of(&r.name),
+                key: nth_key(
+                    &r.name,
+                    rows[..i].iter().filter(|o| o.name == r.name).count(),
+                ),
                 kind: kind.unwrap_or_default(),
             }
         })
@@ -106,7 +118,7 @@ pub struct FrameView {
     pub height: f32,
     pub scene: Scene,
     pub instances: Vec<crab::Instance>,
-    /// One per writing crab, so never more than [`MAX_AGENTS`].
+    /// Beams and spawn links, never more than [`beam::MAX_SEGMENTS`].
     pub beams: Vec<beam::Segment>,
     /// At most one per crab.
     pub props: Vec<prop::Instance>,
@@ -279,6 +291,7 @@ pub fn show_unavailable<D: crate::Dom>(dom: &D, host: &D::Node, _why: Unavailabl
 mod tests {
     use super::*;
     use crate::fake::FakeDom;
+    use monitor_core::props::{prop_for, Prop};
     use monitor_core::{AgentState as AS, AgentStatus, Event};
     use proptest::prelude::*;
     use std::cell::Cell;
@@ -516,9 +529,7 @@ mod tests {
     #[test]
     fn a_beam_follows_the_editing_kind_and_nothing_else() {
         use ActivityKind::*;
-        for kind in [
-            Idle, Thinking, Waiting, Reading, Searching, Running, Editing, Delegating, Error,
-        ] {
+        for kind in ActivityKind::ALL {
             let mut s = snap_with_agents(1);
             s.apply(&Event::Tick { now_ms: 1_000 });
             s.apply(&Event::Activity {
@@ -564,6 +575,20 @@ mod tests {
     }
 
     #[test]
+    fn two_records_with_one_name_still_get_their_own_keys() {
+        let mut s = snap_with_agents(2);
+        s.agents[1].name = s.agents[0].name.clone();
+        let v = crab_specs(&s);
+        assert_ne!(v[0].key, v[1].key);
+        assert_eq!(
+            v[0].key,
+            key_of("agent-0"),
+            "the first keeps the name's key"
+        );
+        assert_eq!(v, crab_specs(&s), "keys are stable");
+    }
+
+    #[test]
     fn a_crab_carries_its_agents_kind_under_a_key_of_its_own() {
         let mut s = snap_with_agents(2);
         s.apply(&Event::Tick { now_ms: 1_000 });
@@ -589,6 +614,30 @@ mod tests {
     }
 
     proptest! {
+        /// One prop for every crab that should hold one, of its kind's shape, and one beam for
+        /// every editing crab and no other.
+        #[test]
+        fn a_frame_has_one_prop_per_kind_and_a_beam_only_for_editing(
+            kinds in proptest::collection::vec(
+                proptest::sample::select(ActivityKind::ALL.to_vec()), 0..12),
+        ) {
+            let mut s = snap_with_agents(kinds.len());
+            for (i, kind) in kinds.iter().enumerate() {
+                record(&mut s, &format!("agent-{i}"), 1_000, *kind);
+            }
+            let v = FrameView::build(960.0, 360.0, &crab_specs(&s));
+            // None of these is the main agent, and only that one can be waiting.
+            let want: Vec<Prop> = kinds
+                .iter()
+                .filter(|k| **k != ActivityKind::Waiting)
+                .filter_map(|k| prop_for(false, *k))
+                .collect();
+            let drawn: Vec<f32> = v.props.iter().map(|p| p.look[0]).collect();
+            prop_assert_eq!(drawn, want.into_iter().map(super::prop::id).collect::<Vec<_>>());
+            let editing = kinds.iter().filter(|k| **k == ActivityKind::Editing).count();
+            prop_assert_eq!(v.beams.len(), editing);
+        }
+
         #[test]
         fn frame_never_has_more_than_the_cap(n in 0usize..200) {
             let spec = spec("", AgentState::Working);
