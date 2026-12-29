@@ -8,7 +8,7 @@
 //! `tool_name`, `tool_input`, `tool_use_id` and, inside a subagent, `agent_type`. The body has no
 //! time, so the caller's clock reading stands in.
 
-use super::extract::{cleaned, edits_of, name_of, tool_name, MAIN_AGENT, MAX_ID_CHARS};
+use super::extract::{edits_of, name_of, tool_id, tool_name, MAIN_AGENT};
 use crate::{EditSource, Event};
 use serde_json::Value;
 
@@ -44,10 +44,7 @@ pub fn map(body: &[u8], now_ms: u64) -> Result<Vec<Event>, NotAnObject> {
         });
     }
     // Only a finished tool use is an edit, and only one with an id: ids de-duplicate a repeat.
-    let id = v["tool_use_id"]
-        .as_str()
-        .and_then(|s| cleaned(s, MAX_ID_CHARS))
-        .filter(|s| !s.is_empty());
+    let id = v["tool_use_id"].as_str().and_then(tool_id);
     if let (Some(id), "PostToolUse", Some(tool)) = (id, event, v["tool_name"].as_str()) {
         let (edits, _) = edits_of(tool, &v["tool_input"], id, &agent, now_ms, EditSource::Hook);
         out.extend(edits.into_iter().map(Event::Edit));
@@ -182,6 +179,14 @@ mod tests {
     fn an_edit_with_no_tool_use_id_is_not_shown() {
         let mut v = edit_body("/p/a.rs", "o", "n");
         v.as_object_mut().unwrap().remove("tool_use_id");
+        assert!(edits(&run(&v)).is_empty());
+    }
+
+    #[test]
+    fn a_tool_use_id_is_held_to_the_same_bound_as_on_a_transcript_line() {
+        // Within the cap in characters and over the bound in bytes.
+        let mut v = edit_body("/p/a.rs", "o", "n");
+        v["tool_use_id"] = json!("\u{e9}".repeat(128));
         assert!(edits(&run(&v)).is_empty());
     }
 

@@ -1,9 +1,9 @@
 //! What one transcript line or hook body shows its agent doing, and the only
 //! text from a tool input that may go to the browser with it. Pure, no IO.
 
-use super::extract::{cleaned, scannable, tool_id};
+use super::extract::{cleaned, cleaned_by, denied_path, scannable, tool_id};
 use crate::activity_kind::{line_kind, Observation, Signal, ToolLink};
-use crate::redact::{path_denied, redact_body};
+use crate::redact::{invisible, redact_body, MARK};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -33,8 +33,9 @@ impl Detail {
             .map(Self)
     }
 
-    /// The detail for one tool use: the Read path, the Grep or Glob pattern, or
-    /// the first line of the Bash command. No other tool or field gives any.
+    /// The detail for one tool use: the end of the Read path, the start of the
+    /// Grep or Glob pattern, or of the first line of the Bash command. No other
+    /// tool or field gives any.
     pub fn of_tool(tool: &str, input: &Value) -> Option<Self> {
         let field = |key: &str| input[key].as_str();
         match tool {
@@ -44,20 +45,19 @@ impl Detail {
             // line still hides its value on the next.
             "Bash" => {
                 let command = field("command").filter(|c| scannable(c))?;
-                Self::new(redact_body(command).lines().next()?)
+                Self::new(first_line(command, &redact_body(command)))
             }
             _ => None,
         }
     }
 
-    /// The deny list judges the whole path, never the capped one.
+    /// The deny list judges the whole path, and the whole of it is redacted
+    /// before the file name's end of it is kept.
     fn of_path(path: &str) -> Option<Self> {
-        let redacted = cleaned(path, usize::MAX);
-        if path_denied(path) || redacted.as_deref().is_some_and(path_denied) {
-            Self::new(PROTECTED_FILE)
-        } else {
-            Self::new(path)
+        if denied_path(path) {
+            return Self::new(PROTECTED_FILE);
         }
+        Self::new(&cleaned_by(path, |t| keep_end(t, MAX_DETAIL_CHARS))?)
     }
 
     pub fn as_str(&self) -> &str {
@@ -76,6 +76,45 @@ impl TryFrom<String> for Detail {
 impl std::fmt::Debug for Detail {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Detail(..)")
+    }
+}
+
+/// `text` within `max` characters, losing its start: an ellipsis, then the
+/// end from a `/` where there is one.
+fn keep_end(text: String, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text;
+    }
+    let from = text.char_indices().nth(count + 1 - max);
+    let end = &text[from.map_or(text.len(), |(i, _)| i)..];
+    let slash = end.find('/').filter(|i| i + 1 < end.len());
+    format!("\u{2026}{}", &end[slash.unwrap_or(0)..])
+}
+
+fn is_line_break(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// The first line of `redacted`, which never reaches past the first line of
+/// `raw`. A break can go with a redacted value or a removed character, and
+/// then what followed it would run on into the first line.
+fn first_line<'a>(raw: &str, redacted: &'a str) -> &'a str {
+    let line = redacted.split(is_line_break).next().unwrap_or("");
+    let breaks = |s: &str| s.matches(is_line_break).count();
+    if breaks(redacted) == breaks(raw) {
+        return line;
+    }
+    let own = raw.split(is_line_break).next().unwrap_or("");
+    let own = own.chars().filter(|c| !invisible(*c)).count();
+    let mut seen = line.char_indices().filter(|(_, c)| !invisible(*c));
+    let within = seen.nth(own).map_or(line.len(), |(i, _)| i);
+    match line.find(MARK) {
+        Some(at) if at < within => &line[..at + MARK.len()],
+        _ => &line[..within],
     }
 }
 
@@ -193,6 +232,72 @@ mod tests {
         assert_eq!(shown("Bash", json!({"command":"\nls"})), None);
     }
 
+    // A redacted value that spans a break swallows the break, which would pull the
+    // rest of a later line up into the first.
+    #[test]
+    fn a_value_spanning_a_break_never_pulls_a_later_line_into_the_detail() {
+        let pem = [
+            "-----BEGIN RSA ",
+            "PRIVATE KEY-----\nQUJD\n-----END RSA PRIVATE KEY-----",
+        ]
+        .concat();
+        for command in [
+            format!("echo '{pem}' | SECOND_LINE"),
+            "PASSWORD=\"one\\\n two\" SECOND_LINE".to_string(),
+            "curl -u \"name:one\\\n two\" SECOND_LINE".to_string(),
+        ] {
+            let got = shown("Bash", json!({ "command": command })).unwrap();
+            assert!(got.ends_with("[REDACTED]"), "{got}");
+            assert!(!got.contains("SECOND_LINE"), "{got}");
+        }
+    }
+
+    /// Every break that ends a line of a command.
+    const BREAKS: [&str; 8] = [
+        "\n", "\r\n", "\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}",
+    ];
+
+    #[test]
+    fn any_form_of_line_break_ends_the_first_line() {
+        for b in BREAKS {
+            let got = shown(
+                "Bash",
+                json!({"command":format!("make build{b}SECOND_LINE")}),
+            );
+            assert_eq!(got.as_deref(), Some("make build"), "{b:?}");
+            let got = shown("Bash", json!({"command":format!("{b}ls")}));
+            assert_eq!(got, None, "{b:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_read_path_keeps_its_end_from_a_slash() {
+        let path = format!(
+            "/home/u/{}/monitor-core/src/ingest/extract.rs",
+            "deep/".repeat(30)
+        );
+        let got = shown("Read", json!({ "file_path": path })).unwrap();
+        assert!(got.starts_with("\u{2026}/"), "{got}");
+        assert!(
+            got.ends_with("/monitor-core/src/ingest/extract.rs"),
+            "{got}"
+        );
+        assert!(got.chars().count() <= MAX_DETAIL_CHARS);
+        // A name too long to start at a slash still keeps its end, to the cap.
+        let name = format!("/p/{}.rs", "n ".repeat(100));
+        let got = shown("Read", json!({ "file_path": name })).unwrap();
+        assert!(
+            got.starts_with('\u{2026}') && got.ends_with("n .rs"),
+            "{got}"
+        );
+        assert_eq!(got.chars().count(), MAX_DETAIL_CHARS);
+        // Patterns and commands keep their start.
+        let got = shown("Grep", json!({ "pattern": path })).unwrap();
+        assert!(got.starts_with("/home/u/"), "{got}");
+        let got = shown("Bash", json!({ "command": path })).unwrap();
+        assert!(got.starts_with("/home/u/"), "{got}");
+    }
+
     #[test]
     fn a_denied_path_is_a_protected_file_however_long() {
         let long = format!("/p/{}/.env", "y".repeat(20_000));
@@ -260,6 +365,40 @@ mod tests {
             let text = format!("{}{} tail", "n ".repeat(pad / 2), fake_secret());
             let d = Detail::of_tool(tool, &json!({ key: text })).unwrap();
             prop_assert!(!d.as_str().contains("sk_"), "{}", d.as_str());
+        }
+
+        #[test]
+        fn nothing_after_a_break_inside_a_secret_shows(
+            which in 0..5usize,
+            brk in prop::sample::select(BREAKS.to_vec()),
+            lead in prop::sample::select(vec!["", "run ", "a=1 && "]),
+            between in prop::sample::select(vec![" ", "\nnext "]),
+        ) {
+            let q = "Q".repeat(24);
+            let shape = match which {
+                0 => [
+                    "-----BEGIN ", "PRIVATE KEY-----", brk, &q, brk, "-----END PRIVATE KEY-----",
+                ].concat(),
+                1 => format!("PASSWORD=\"one\\{brk} two\""),
+                2 => format!("curl -u \"name:one\\{brk} two\""),
+                3 => format!("token:{brk}  {q}"),
+                _ => format!("secret: |{brk}  {q}"),
+            };
+            let command = format!("{lead}{shape}{between}ZZMARK");
+            let got = shown("Bash", json!({ "command": command })).unwrap_or_default();
+            prop_assert!(!got.contains("ZZMARK") && !leaks(&got), "{:?}", got);
+        }
+
+        #[test]
+        fn a_long_read_path_is_a_short_end_of_itself(path in "(/[a-z ]{1,12}){8,30}") {
+            let got = shown("Read", json!({ "file_path": path })).unwrap();
+            prop_assert!(got.chars().count() <= MAX_DETAIL_CHARS);
+            match got.strip_prefix('\u{2026}') {
+                Some(end) => prop_assert!(path.ends_with(end), "{}", got),
+                None => prop_assert_eq!(&got, &path),
+            }
+            let d = Detail::new(&got).unwrap();
+            prop_assert_eq!(d.as_str(), got);
         }
 
         #[test]
@@ -531,7 +670,7 @@ mod tests {
 
         proptest! {
             #[test]
-            fn detail_comes_only_with_the_four_tools_and_only_with_a_link(
+            fn detail_comes_only_from_the_four_tools(
                 name in prop::sample::select(vec![
                     "Read", "Grep", "Glob", "Bash", "Edit", "Write", "MultiEdit", "Agent", "mcp__a__b",
                 ]),
@@ -540,7 +679,10 @@ mod tests {
             ) {
                 let input = json!({"file_path":text,"pattern":text,"command":text});
                 let (kind, detail, tool) = seen(&use_line(name, &id, input));
-                prop_assert!(detail.is_none() || kind.carries_detail(), "{}", name);
+                if detail.is_some() {
+                    prop_assert!(FIELDS.iter().any(|f| f.0 == name), "{}", name);
+                    prop_assert!(kind.carries_detail(), "{}", name);
+                }
                 if let Some(ToolLink::Use(kept)) = tool {
                     prop_assert!(kept.len() <= MAX_ID_CHARS && !leaks(&kept));
                 }

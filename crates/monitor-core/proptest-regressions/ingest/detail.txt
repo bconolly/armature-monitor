@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 1f23c2ba28c27f365628db26648fc6a4492920dd5b141b12c8563c1a38e60a24 # shrinks to (tool, key) = ("Read", "file_path"), pad = 40
 cc d59deab1b4cf14f70f275952f41c0f76472dab58885efbf2062fedb6db938b37 # shrinks to dir = "", name = ".env"
+cc e88f3667d6dadb638c5d5c606cc3fa3a31601c004acb5961a63ce35e459af95e # shrinks to which = 0, brk = "\n", lead = "", between = " "

@@ -118,9 +118,9 @@ Ids are redacted and capped the same way on both sides; an empty one, or one ove
 
 Detail is redacted on the raw text, then capped at 80 characters:
 
-- `Read`: `file_path`. A path on the deny list shows `a protected file`.
-- `Grep`, `Glob`: `pattern`.
-- `Bash`: the whole `command` is redacted, then its first line is kept.
+- `Read`: `file_path`. A path on the deny list shows `a protected file`. A long path keeps its end, after an ellipsis, from a `/` where there is one.
+- `Grep`, `Glob`: `pattern`, from its start.
+- `Bash`: the whole `command` is redacted, then its first line is kept, from its start. It never reaches past the raw command's first line: if a line break is gone after redaction, the line is also cut after its first `[REDACTED]`.
 
 A field longer than the redactor can see (16 KiB) gives no detail.
 

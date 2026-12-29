@@ -167,12 +167,21 @@ pub(crate) fn scannable(s: &str) -> bool {
 /// digits left of twelve). Text longer than the redactor can see is refused
 /// (`None`) rather than shown in part.
 pub(crate) fn cleaned(s: &str, max: usize) -> Option<String> {
+    cleaned_by(s, |t| t.chars().take(max).collect())
+}
+
+/// [`cleaned`] with the caller's own cut.
+pub(crate) fn cleaned_by(s: &str, cut: impl Fn(String) -> String) -> Option<String> {
     if !scannable(s) {
         return None;
     }
-    settle(s, MAX_CUT_PASSES, |t| {
-        redact_line(t).chars().take(max).collect::<String>()
-    })
+    settle(s, MAX_CUT_PASSES, |t| cut(redact_line(t)))
+}
+
+/// Whether `path` is denied, as it came or as it would be cleaned. Both are
+/// judged whole, never a capped copy.
+pub(crate) fn denied_path(path: &str) -> bool {
+    path_denied(path) || cleaned(path, usize::MAX).is_some_and(|p| path_denied(&p))
 }
 
 /// Applies `step` until its output stops changing. Running out of `passes`
@@ -508,7 +517,7 @@ pub(crate) fn edits_of(
         _ => return (Vec::new(), 0),
     };
     let shown = cleaned(path, MAX_PATH_CHARS).unwrap_or_else(|| "[path too long]".into());
-    let denied = path_denied(path) || path_denied(&shown);
+    let denied = denied_path(path);
     let body = |t: &str| {
         if denied {
             Redacted::default()
@@ -550,6 +559,17 @@ pub(crate) mod tests {
 
     fn run(ex: &mut Extractor, v: &Value) -> Vec<Event> {
         ex.line(v.to_string().as_bytes())
+    }
+
+    // Both ingest paths judge the same text as the Read detail: the whole path.
+    #[test]
+    fn an_edit_is_denied_by_the_whole_path_not_the_shown_cut() {
+        let tail = "/.npmrc";
+        let head = format!("/p/{}{tail}", "y".repeat(MAX_PATH_CHARS - 3 - tail.len()));
+        let path = format!("{head}_notes.md");
+        let input = json!({"old_string":"old","new_string":"new","file_path":path});
+        let (edits, denied) = edits_of("Edit", &input, "t".into(), MAIN_AGENT, 1, EditSource::Hook);
+        assert_eq!((denied, edits[0].new.as_str()), (0, "new"));
     }
 
     pub(crate) fn tool_line(agent: Option<&str>, ts: Option<&str>, block: Value) -> Value {
