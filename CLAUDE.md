@@ -24,12 +24,11 @@ Built with the "Beyond vibe coding" workflow. The build plan for this project is
 
 ## Agents (see .claude/agents)
 Models are set in each agent's frontmatter.
-- `developer` writes all code, test first.
-- `code-reviewer` reviews every change. A different model from the developer, capped at three turns.
-- `security-reviewer` reviews every change with Cloudflare's security-audit skill (`.claude/skills/security-audit`) in guidance mode.
-- `reader` (cheaper model, read-only) reads a long document and returns quoted answers. Never use it for code review or security review.
-- `judge` (optional) scores a finished slice against the acceptance criteria.
-- Any failed check goes back to the developer. After three review turns, stop and ask the owner before continuing.
+- `techmarine` writes all code, test first.
+- `commissar` reviews every change. A different model from the techmarine, capped at three turns.
+- `inquisitor` reviews every change with Cloudflare's security-audit skill (`.claude/skills/security-audit`) in guidance mode.
+- `servitor` (cheaper model, read-only) reads a long document and returns quoted answers. Never use it for code review or security review.
+- `justicar` (optional) scores a finished slice against the acceptance criteria.
 
 ## Project
 - Name: armature-monitor
