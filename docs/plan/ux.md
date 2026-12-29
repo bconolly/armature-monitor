@@ -24,6 +24,7 @@ Source: `docs/plan/intent.md` and the owner's concept `docs/design/ui-concept-cr
 | `mockups/webgpu-missing.html` | "WebGPU required" banner, scene replaced by text roster | `webgpu-missing-desktop.png`, `webgpu-missing-phone.png` |
 | `mockups/no-plan.html` | No `docs/plan/`: gate and editor hidden, empty task lane | `no-plan-desktop.png`, `no-plan-phone.png` |
 | `mockups/disconnected.html` | Reconnecting: stale data marked, approve disabled | `disconnected-desktop.png`, `disconnected-phone.png` |
+| `mockups/crab-activity.html` | Crab idle loop and activity states, directions A, B and C (owner chose A on 29/12/2026); animated with CSS, open in a browser to see motion | `crab-activity-desktop.png`, `crab-activity-phone.png`, `crab-activity-reduced.png` |
 
 Mockup limits: the crabs are static SVG stand-ins for the WebGPU scene, the bench is a shelf the small sleepers rest on, with their name and "asleep" text below it, and motion (hop, typing-in, beam flow) is not shown. The unchanged-from-concept look is the palette, crab style, tab chip and task lane.
 
@@ -86,6 +87,27 @@ Mockup limits: the crabs are static SVG stand-ins for the WebGPU scene, the benc
 - AC-40: When the live connection drops, the header shows "Reconnecting" with the attempt number, a banner with the last-data time appears, crabs and tabs are marked "last known", and the gate and Save are disabled (checked by test with a dropped socket).
 - AC-41: When the connection returns, the banner clears, state is replaced from the server, and controls re-enable without reload.
 - AC-42: Reconnect uses a capped back-off and never sends an approval or save on its own after reconnecting.
+
+### Crab activity (owner request 29/12/2026)
+
+Mockup: `mockups/crab-activity.html`. Owner answers (29/12/2026): direction A, pose and prop (the crab acts the activity out; no words in the scene art); forward the activity detail for Read file paths, Grep and Glob patterns and Bash command text, redacted and capped (see `security.md`); a finished turn keeps today's rule and falls asleep after the active window. The earlier accessibility, native controls and layout answers stand. AC-43 to AC-49 are taken by plan rows, so these start at AC-50.
+
+- AC-50: Every awake crab runs a looping idle animation: a breathing bob of at most 6px with a period of 3 to 5 s, plus an occasional blink and claw tap. A sleeping crab loops only a slower breath and its "z" (checked by test on the pure per-frame curves for awake and asleep, and by screenshot).
+- AC-51: The server derives exactly one activity kind per awake agent from the fixed set idle, thinking, reading, searching, running, editing, delegating, error and waiting, by a pure function with one table test per signal row of the mockup and a property test that any line sequence yields exactly one kind. Priority when several apply: error, delegating, editing, running, searching, reading, thinking, idle. Waiting is the main agent after a line with `stop_reason` `end_turn` and nothing since.
+- AC-52: Activity detail reaches the browser only for these kinds and fields: reading, the Read `file_path` after the existing denied-path check and redactor (a denied path shows "a protected file"); searching, the Grep or Glob `pattern`; running, the Bash `command`, first line only. Pattern and command are redacted before serialisation and capped at 80 characters after redaction. No other tool input or result field is forwarded: not `description`, `prompt`, Bash output, tool results or thinking text (checked by a protocol test with a planted fake secret in every field, asserting none appears in any message or the DOM).
+- AC-53: Thinking is shown only from the presence of a `thinking` block; its text never leaves the server (checked by test with a planted secret in thinking text).
+- AC-54: Each crab's DOM label gives the name and the activity in words, plus the detail where AC-52 allows it, for example "Developer: running cargo test" or "Code reviewer: reading src/parser.rs", as real text, not canvas-only (extends AC-3; checked by DOM test for each kind).
+- AC-55: Direction A poses, one per kind, as in the mockup: thinking, eyes up with thought dots; reading and searching, an open book with scanning eyes (searching adds a magnifier sweep); running, typing on a tiny terminal with no text on it; editing, a pencil over a page plus the existing beam; delegating, pointing as a small crab appears; error, a shake under a warning triangle; waiting, a raised claw with a bell. Props never hide the persona accessory, and each stays recognisable at the smallest scene crab size (checked by screenshot at 390px and 1440px against the mockup).
+- AC-56: Each activity shows for at least 1.5 s even when its tool result arrives sooner; error shows for 4 s and then returns to the agent's current kind (checked by test with a fake clock).
+- AC-57: When an agent spawns a subagent, the child's crab hops in and a dashed link joins it to its parent while the spawn is under 6 s old (checked by test on the existing spawn fixture and by screenshot).
+- AC-58: Silence longer than the active window always ends in asleep, whatever the last kind, including waiting (extends AC-4; checked by test with a fake clock).
+- AC-59: The polite live region announces only changes into editing, delegating, error and waiting, at most one per agent per 2 s, and its text carries no command, pattern or read path (checked by test with a rapid fake event stream).
+- AC-60: No activity is conveyed by colour alone: each kind has its own prop or pose and its own words in the label (checked by a greyscale screenshot and a DOM test).
+- AC-61: Under `prefers-reduced-motion: reduce`, no idle loop, prop animation, hop-in, shake or beam flow runs; the resting pose and prop still show each kind (extends AC-29; checked by test with the media query emulated and a screenshot).
+- AC-62: Label text is at least 4.5:1 and prop outlines at least 3:1 against their background (checked by the contrast script over the new tokens).
+- AC-63: The beam to the code panel still shows only while editing (extends AC-5; checked by test on the scene mapping).
+- AC-64: With six crabs animating, scene frame time stays within the existing budget on the owner's machine (checked by a recorded perf note in `docs/proof/`, because this is shader and WASM behaviour).
+- AC-65: A real-app screenshot of a live session shows at least three different activity kinds at once with matching DOM labels (checked by screenshot in `docs/proof/`).
 
 ## Questions for the owner
 - Wide view: confirm the 840px stacking breakpoint, and that 900px stays two columns with a wrapping lane.

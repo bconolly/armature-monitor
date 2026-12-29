@@ -59,6 +59,22 @@ Mockups: `docs/plan/mockups/` (screenshots in `docs/plan/mockups/screenshots/`).
 - AC-47: The documents named by the deferred rows T52-sec-4, T63-sec-1, T29-code-2, T32-code-2, FIX-1-sec-1, FIX-1-sec-2, FIX-1-sec-3 and S4-fix6-sec-2 are corrected as each row describes, change route, no behaviour change, no test deleted, skipped or weakened, full suite passes, msg: "Change route for FIX-4 and FIX-5 (Recommended)".
 - AC-48: Each leak named by the deferred rows T47-sec-4, T47-sec-5, T55-sec-1 and T35-sec-1 is closed: the regression test for each passes, fails for the reported gap before the fix, and the full suite passes.
 - AC-49: Each gate edge case named by the deferred rows T56-code-2, T56-sec-2, T56-sec-5, T56-sec-6, T60-sec-1, T60-sec-3 and T62-sec-3 is closed: the regression test for each passes, fails for the reported case before the fix, and the full suite passes.
+- AC-50: Every awake crab runs a looping idle animation: a breathing bob of at most 6px with a period of 3 to 5 s, plus an occasional blink and claw tap. A sleeping crab loops only a slower breath and its "z" (test on the pure per-frame curves, and screenshot).
+- AC-51: The server derives exactly one activity kind per awake agent from idle, thinking, reading, searching, running, editing, delegating, error and waiting, by a pure function with one table test per signal row and a property test that any line sequence yields exactly one kind. Priority: error, delegating, editing, running, searching, reading, thinking, idle. Waiting is the main agent after `stop_reason` `end_turn` with nothing since.
+- AC-52: Activity detail reaches the browser only for reading (Read `file_path` after the denied-path check and redactor; a denied path shows "a protected file"), searching (Grep or Glob `pattern`) and running (Bash `command`, first line only); pattern and command are redacted before serialisation and capped at 80 characters after redaction; no other tool input or result field is forwarded (protocol test with a planted fake secret in every field, owner decision D-9).
+- AC-53: Thinking is shown only from the presence of a `thinking` block; its text never leaves the server (test with a planted secret).
+- AC-54: Each crab's DOM label gives the name, the activity in words and the AC-52 detail where allowed, as real text (extends AC-3; DOM test per kind).
+- AC-55: Direction A poses and props, one per kind, as in `mockups/crab-activity.html`; props never hide the persona accessory and stay recognisable at the smallest scene crab size (screenshot at 390px and 1440px).
+- AC-56: Each activity shows for at least 1.5 s; error shows for 4 s, then returns to the current kind (fake-clock test).
+- AC-57: A spawned subagent's crab hops in, with a dashed link to its parent while the spawn is under 6 s old (spawn fixture test and screenshot).
+- AC-58: Silence longer than the active window always ends in asleep, whatever the last kind, including waiting (extends AC-4; fake-clock test).
+- AC-59: The live region announces only changes into editing, delegating, error and waiting, at most one per agent per 2 s, with no command, pattern or read path in the text (rapid fake event stream test).
+- AC-60: No activity is conveyed by colour alone: each kind has its own pose or prop and its own words (greyscale screenshot and DOM test).
+- AC-61: Under `prefers-reduced-motion: reduce`, no idle loop, prop animation, hop-in, shake or beam flow runs; resting poses still show each kind (extends AC-29; emulated media query test and screenshot).
+- AC-62: Label text at least 4.5:1 and prop outlines at least 3:1 (contrast script over the new tokens).
+- AC-63: The beam still shows only while editing (extends AC-5; scene mapping test).
+- AC-64: With six crabs animating, scene frame time stays within the existing budget on the owner's machine (perf note in `docs/proof/`).
+- AC-65: A real-app screenshot of a live session shows at least three different activity kinds with matching DOM labels (`docs/proof/`).
 
 ## Architecture
 
@@ -85,6 +101,8 @@ GitHub Actions on every push and pull request (T4): `cargo fmt --all --check`, `
 The judge scores only the AC ids listed against a task of the slice. A per-slice check (for example a real-app screenshot) needs a task that owns it.
 
 S1 is the walking skeleton: the server tails a fixture transcript and shows agents and one edit in a plain page over a guarded WebSocket, with a real screenshot (T14). The owner approves S1 before S2 starts. T1, T2 and T3 were built before Armature and keep their ids; the review is their work and runs as a real Armature review. T45 and T46 sit in their slice at their build position. The plain task name is in the `Name` column after `AC ids`.
+
+SC Crab activity (T70 to T76) was added on 29/12/2026 at the owner's request, after every earlier slice: a looping idle animation for working crabs and a pose per activity kind (direction A), with redacted detail for reading, searching and running (D-9). The owner approves SC before T70 starts.
 
 SH Hardening holds the deferred review findings the owner planned (T47 to T69). Its rows sit at their build position, after S4 and before S5, so S5 and S6 build and verify on hardened code and the keepalive (T50) lands before the reconnect work (T39). The owner approves SH before S5 starts. Finding ids per task are in the table below the task table; the finding text stays in `docs/plan/deferred.md`. T38 and T44 also carry planned finding ids.
 
@@ -166,6 +184,13 @@ SH Hardening holds the deferred review findings the owner planned (T47 to T69). 
 | FIX-5 | BUG-5 Doc accuracy | AC-47 | Correct the stale or wrong prose named by the deferred rows | docs/plan/security.md, docs/dev/webgpu-proof.md, docs/proof/s4-verify.txt, README.md, snippets/armature-monitor-hook.sh, .gitignore | 100 | n/a: docs only | planned |
 | FIX-6 | BUG-6 Redaction and tool-name gaps | AC-48 | Close the leaks named by the deferred rows | crates/monitor-core/src/redact/scan.rs, crates/monitor-core/src/redact/mod.rs, crates/monitor-core/src/redact/tokens.rs, crates/monitor-core/src/ingest/extract.rs | 350 | redaction never leaks a planted secret for the new shapes; cleaned fails closed when passes run out; tool names are known names or mcp__*__* | planned |
 | FIX-7 | BUG-7 Gate edge cases | AC-49 | Close the gate parsing and read edge cases named by the deferred rows | crates/monitor-core/src/gate/tick.rs, crates/monitor-server/src/app/gate.rs, crates/monitor-server/src/http/docs.rs, crates/monitor-core/src/editor.rs | 300 | an approval line in a comment, list item or after an indented underline never counts as live; generated documents never turn a doubtful approval into approved | planned |
+| T70 | SC Crab activity | AC-51, AC-56, AC-58 | Activity kind and its pure derivation | crates/monitor-core/src/activity_kind.rs, activity.rs, event.rs | 350 | exactly one kind for any observation sequence; priority order holds; holds of 1.5 s and 4 s are never shortened; Asleep always wins after the window; `Snapshot::apply` stays idempotent; JSON round trip of `AgentState` with `kind` and `detail` | planned |
+| T71 | SC Crab activity | AC-52, AC-53 | Redacted activity detail from transcript tool inputs | crates/monitor-core/src/ingest/extract.rs, crates/monitor-core/src/ingest/detail.rs, docs/dev/transcript-shape.md | 350 | detail is only ever built for Read, Grep, Glob and Bash; redaction runs before the cap; output length at most 80 characters; never panics on any input; a planted secret in any input field, thinking text or tool result never appears in the output; denied paths give "a protected file" | planned |
+| T72 | SC Crab activity | AC-52 | Hook ingest gives the same kind and detail as the transcript | crates/monitor-core/src/ingest/hook.rs, crates/monitor-server/src/http/hook.rs | 200 | for any tool input the hook and transcript mappings agree on kind and detail; hook payload fields outside AC-52 never appear in an event | planned |
+| T73 | SC Crab activity | AC-50, AC-61 | Idle loop and pose curves | crates/monitor-core/src/anim.rs, crates/monitor-client/src/gpu/anim.rs | 300 | idle bob is periodic with period 3 to 5 s and amplitude at most 6px; every curve is at its rest value when reduced motion is set; curves are finite for any time input | planned |
+| T74 | SC Crab activity | AC-55, AC-57, AC-60, AC-62, AC-63 | Poses, props, spawn link and error shake in the scene | crates/monitor-core/src/scene.rs, crates/monitor-client/src/gpu/{mod,crab,accessory,beam}.rs, crates/monitor-client/shaders/{crab,accessory}.wgsl | 380 | scene mapping gives one prop per kind and a beam only for Editing; spawn link only while the spawn is under 6 s old; layout never overlaps a prop with the persona accessory | planned |
+| T75 | SC Crab activity | AC-54, AC-59 | Roster labels and live region for activity kinds | crates/monitor-core/src/announce.rs, crates/monitor-client/src/roster.rs | 250 | label text is deterministic per kind and detail; announcements only for the four kinds, rate-limited per agent; announcement text never contains a detail string | planned |
+| T76 | SC Crab activity | AC-64, AC-65 | VERIFY: real session screenshot, perf note, rebuilt web/dist | docs/proof/sc-*.png, docs/proof/sc-verify.txt, web/dist, web/dist.sha256 | 60 | n/a: verification and committed client build | planned |
 
 ### Deferred finding ids per task
 
@@ -201,13 +226,13 @@ Choices made where a finding offered options (the owner may overturn any before 
 
 ## Deferred acceptance criteria
 
-None. Every AC from AC-1 to AC-49 is owned by a task above.
+None. Every AC from AC-1 to AC-65 is owned by a task above.
 
 ## Planning gate checklist
 
 - [x] Intent framed through the interview: `docs/plan/intent.md`, owner confirmed 02/12/2026
 - [x] UX mocked up: `docs/plan/mockups/` and screenshots, owner approved
-- [x] Goals and acceptance criteria written from the mockups: AC-1 to AC-49 above, all owned (check-owners.sh)
+- [x] Goals and acceptance criteria written from the mockups: AC-1 to AC-65 above, all owned (check-owners.sh)
 - [x] Architecture uses DDD and vertical slices: bounded contexts and slices S1 to S6 in `architecture.md`; SH Hardening (deferred findings, no new boundary) is in this plan only
 - [x] SOLID principles applied: logic in the domain crate, ports and adapters, fakes per port
 - [x] ACID transactions wherever there is a data store: no database; each plan-document write and the approval transaction are atomic (temp file, sync, rename) under a mutex with compare-and-write and crash ordering (T23, T25, T46)
@@ -216,7 +241,7 @@ None. Every AC from AC-1 to AC-49 is owned by a task above.
 - [x] Authentication answered, including social logins and MFA: `security.md` (token only, no social login or MFA, owner confirmed)
 - [x] Authorisation and roles answered: `security.md` (owner role plus ingest-only hook token, owner confirmed)
 - [x] NIST and OWASP guidance applied: section in `security.md`
-- [x] STRIDE table filled in for each trust boundary: 17 rows in `security.md` (2 accepted by you, 15 open pending tests)
+- [x] STRIDE table filled in for each trust boundary: 18 rows (the SC activity-detail residual was accepted by the owner on 29/12/2026); the earlier 17 rows in `security.md` (2 accepted by you, 15 open pending tests)
 - [ ] SBOM kept, and trusted libraries only: `.github/workflows/ci.yml` generates and uploads an SBOM; no `sbom.cdx.json` is committed (T44)
 - [ ] CI security checks in place before PR acceptance: `.github/workflows/ci.yml` runs clippy, `cargo audit` and the SBOM; not confirmed as passing or as required before PR acceptance
 - [x] Costs considered: Cost section (hosting none; Actions minutes and crate details unknown)
