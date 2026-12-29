@@ -142,7 +142,7 @@ pub fn plan_launch(
     explicit: Option<std::ffi::OsString>,
     shell: &Path,
 ) -> Option<Launch> {
-    let inside = sandboxed && macos;
+    let inside = in_mac_sandbox(sandboxed, macos);
     let program = if inside && explicit.is_none() {
         // A skip here would pass every browser test without running one.
         assert!(
@@ -162,6 +162,28 @@ pub fn plan_launch(
         }
     }
     Some(Launch { program, args })
+}
+
+/// Inside the Bash sandbox on macOS, where a browser test must really run and draw.
+fn in_mac_sandbox(sandboxed: bool, macos: bool) -> bool {
+    sandboxed && macos
+}
+
+/// This run's two facts for `in_mac_sandbox`: sandboxed, and on macOS.
+pub fn this_run() -> (bool, bool) {
+    (short_dir::sandboxed(), cfg!(target_os = "macos"))
+}
+
+/// Whether a drawing test runs, from the page's WebGPU probe. Without an adapter it is skipped,
+/// except in the macOS sandbox, where that is the failure returned.
+pub fn drawing_runs(probe: &Value, sandboxed: bool, macos: bool) -> Result<bool, String> {
+    let runs = *probe == json!("ok");
+    if !runs && in_mac_sandbox(sandboxed, macos) {
+        return Err(format!(
+            "no WebGPU adapter in the macOS Bash sandbox: {probe}"
+        ));
+    }
+    Ok(runs)
 }
 
 /// What a page needs set before its first script runs.
@@ -208,9 +230,10 @@ impl Browser {
     /// As `launch`, with some of the allow-listed extra flags.
     pub fn launch_with(flags: &[LaunchFlag]) -> Option<Browser> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (sandboxed, macos) = this_run();
         let plan = plan_launch(
-            short_dir::sandboxed(),
-            cfg!(target_os = "macos"),
+            sandboxed,
+            macos,
             flags,
             std::env::var_os("CHROME"),
             &shell_in(&root),

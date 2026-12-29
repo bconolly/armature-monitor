@@ -66,7 +66,7 @@ const WORKERS: [&str; 3] = [REVIEWER_ID, SECURITY_ID, DESIGNER_ID];
 async fn scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_beam() {
     let browser = chrome_or_skip!();
     let (rig, mut page) = persona_session(&browser).await;
-    if page.eval("!!navigator.gpu").await != json!(true) || !has_adapter(&mut page).await {
+    if !has_adapter(&mut page).await {
         return;
     }
     keep_busy(&rig, &WORKERS);
@@ -221,7 +221,7 @@ async fn scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_
 async fn a_bench_shelf_is_drawn_directly_under_each_sleeper_with_no_gap() {
     let browser = chrome_or_skip!();
     let (_rig, mut page) = persona_session(&browser).await;
-    if page.eval("!!navigator.gpu").await != json!(true) || !has_adapter(&mut page).await {
+    if !has_adapter(&mut page).await {
         return;
     }
     page.eval("document.querySelector('#stage').scrollIntoView({block: 'center'})")

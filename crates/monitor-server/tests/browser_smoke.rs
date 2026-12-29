@@ -6,9 +6,10 @@ mod common;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use common::browser::{plan_launch, shell_in, Browser, Launch, LaunchFlag};
+use common::browser::{drawing_runs, plan_launch, shell_in, Browser, Launch, LaunchFlag};
 use common::rig::Rig;
 use proptest::prelude::*;
+use serde_json::json;
 
 #[tokio::test]
 async fn headless_chrome_reads_the_live_page() {
@@ -181,4 +182,29 @@ fn the_download_script_installs_where_the_tests_look() {
     );
     let printed = String::from_utf8(out.stdout).unwrap();
     assert_eq!(PathBuf::from(printed.trim_end()), shell_in(&root));
+}
+
+/// AC-65: in the macOS sandbox the drawing tests must draw, so a missing adapter is no skip there.
+#[test]
+fn a_sandboxed_mac_without_a_webgpu_adapter_fails_the_drawing_tests() {
+    let why = drawing_runs(&json!("requestAdapter gave null"), true, true).unwrap_err();
+    assert!(why.contains("requestAdapter gave null"), "{why}");
+}
+
+proptest! {
+    #[test]
+    fn a_drawing_test_is_skipped_only_outside_the_mac_sandbox(
+        probe in prop_oneof![Just("ok".to_string()), "[a-z ]{0,30}"],
+        sandboxed in any::<bool>(),
+        macos in any::<bool>(),
+    ) {
+        let verdict = drawing_runs(&json!(probe), sandboxed, macos);
+        match verdict {
+            Ok(runs) => {
+                prop_assert_eq!(runs, probe == "ok");
+                prop_assert!(runs || !(sandboxed && macos));
+            }
+            Err(_) => prop_assert!(probe != "ok" && sandboxed && macos),
+        }
+    }
 }
