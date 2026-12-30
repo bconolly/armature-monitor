@@ -137,5 +137,6 @@
 | T91 | done | 1 | base: 7d471b072d4d32828c8936bfbad9911e3b91460a, head: afd4f1e629342a5dbdcff74b9c6ea0e7c30ed87b, code: PASS, sec: PASS, 3 deferred, closed: code-1@1d, code-2@1d, code-3@1d, msg: "Yes" msg: "Ok and ok for 1 and w 2" |
 | slice SC | judged-fail | 30/12/2026 | msg: "fix it" |
 | SC-fix1 | done | 1 | base: ff6896c9d6a9a57b2407c960f3a0f2cf59cf7dfe, head: 9f09501d8d5db34efc9f9277ac48c0f9fb1a419f, code: PASS, sec: PASS, 8 deferred, closed: code-1@1d, code-2@1d, code-3@1d, code-4@1d, code-5@1d, sec-1@1d, sec-2@1d, sec-3@1d, msg: "Approved" msg: "Yes" |
+| SC-fix2 | done | 1 | base: e16e1bcfe6962c43ea2561442977b18fe498d3f0, cause: T85, head: 3d49268004c0e43b3b950b412ebc0066c1e5cbb9, code: PASS, sec: PASS, 1 deferred, closed: sec-1@1d |
 
 Renumbered on 30/12/2026 so the numbers do not clash with main: crab tasks T70 to T76 became T85 to T91, and crab criteria AC-50 to AC-65 became AC-101 to AC-116. Commit messages before this date and quoted messages use the old numbers. msg: "approved"
