@@ -3,6 +3,7 @@
 
 use super::accessory;
 use super::anim::{CrabAnim, FrameAnim};
+use super::space::{clip, viewport};
 use monitor_core::anim::{hop_offset, Pose};
 use monitor_core::palette::Rgb;
 use monitor_core::persona::{persona_for, Persona, INK};
@@ -71,11 +72,6 @@ fn greyed(c: [f32; 4]) -> [f32; 4] {
     [mix(c[0]), mix(c[1]), mix(c[2]), 1.0]
 }
 
-/// Pixel space (y down) to clip space (y up). A zero viewport is treated as one pixel.
-fn clip(x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
-    (x / w * 2.0 - 1.0, 1.0 - y / h * 2.0)
-}
-
 /// A shell at full breath is this much wider and this much lower, as the mockup draws it.
 const BREATH_WIDER: f32 = 0.02;
 const BREATH_LOWER: f32 = 0.015;
@@ -118,19 +114,19 @@ pub(super) fn offset(p: &Placement, shelf_top: f32, a: CrabAnim, pose: Pose) -> 
 fn instance(
     p: &Placement,
     look: Persona,
-    view: (f32, f32, f32),
+    view: ((f32, f32), f32),
     a: CrabAnim,
     pose: Pose,
 ) -> Instance {
     let pose = drawable(pose);
-    let (w, h, shelf_top) = view;
+    let (size, shelf_top) = view;
     let asleep = p.state == AgentState::Asleep;
     let (dx, dy) = offset(p, shelf_top, a, pose);
     // The squash keeps the middle and the base where they are.
     let wide = pose.breath * BREATH_WIDER * p.size / 2.0;
     let low = pose.breath * BREATH_LOWER * p.size;
-    let (x0, y0) = clip(p.left + dx - wide, p.top() + dy + low, w, h);
-    let (x1, y1) = clip(p.right() + dx + wide, p.bottom + dy, w, h);
+    let (x0, y0) = clip(p.left + dx - wide, p.top() + dy + low, size);
+    let (x1, y1) = clip(p.right() + dx + wide, p.bottom + dy, size);
     let (mut body, mut shade) = (colour(look.body), colour(look.shade));
     let mut accent = accessory::accent(look.accessory);
     if asleep {
@@ -173,7 +169,7 @@ pub fn instances_at(
     height: f32,
     anim: &FrameAnim,
 ) -> Vec<Instance> {
-    let (w, h) = (width.max(1.0), height.max(1.0));
+    let size = viewport(width, height);
     scene
         .crabs
         .iter()
@@ -184,7 +180,7 @@ pub fn instances_at(
                 .copied()
                 .unwrap_or_else(|| persona_for(""));
             let a = anim.crab(n, p.state == AgentState::Asleep);
-            instance(p, look, (w, h, scene.shelf_top), a, anim.pose(n))
+            instance(p, look, (size, scene.shelf_top), a, anim.pose(n))
         })
         .collect()
 }

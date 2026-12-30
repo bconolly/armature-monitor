@@ -1,6 +1,7 @@
 //! The bench shelf as the one instance its shader reads. Geometry comes from the core layout.
 //! Pure; only numbers leave this module.
 
+use super::space::{clip, viewport};
 use monitor_core::palette::{Rgb, SHELF};
 use monitor_core::scene::Scene;
 
@@ -32,16 +33,13 @@ impl Quad {
 }
 
 pub fn quad(scene: &Scene, width: f32, height: f32) -> Quad {
-    let (w, h) = (width.max(1.0), height.max(1.0));
+    let size = viewport(width, height);
     let s = scene.shelf;
     let Rgb(r, g, b) = SHELF;
+    let (x0, y0) = clip(s.left, s.top, size);
+    let (x1, y1) = clip(s.right, s.bottom, size);
     Quad {
-        rect: [
-            s.left / w * 2.0 - 1.0,
-            1.0 - s.top / h * 2.0,
-            s.right / w * 2.0 - 1.0,
-            1.0 - s.bottom / h * 2.0,
-        ],
+        rect: [x0, y0, x1, y1],
         colour: [r, g, b, 255].map(|c| f32::from(c) / 255.0),
     }
 }

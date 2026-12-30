@@ -11,6 +11,7 @@ pub mod device;
 pub mod prop;
 pub mod shaders;
 pub mod shelf;
+mod space;
 
 use crate::roster::rows;
 use anim::{FrameAnim, Tracker};
@@ -240,6 +241,13 @@ impl<R: Renderer> Stage<R> {
         self.redraw();
     }
 
+    /// Records whether the browser took the page's request for a frame. A refused one leaves
+    /// no loop running, so the next change can start one.
+    pub fn frame_requested(&mut self, accepted: bool) -> bool {
+        self.looping = accepted;
+        accepted
+    }
+
     /// Draws the frame for `now_ms`; true while another frame will look different.
     pub fn tick(&mut self, now_ms: f64) -> bool {
         self.now_ms = now_ms;
@@ -397,6 +405,16 @@ mod tests {
         stage.set_specs(vec![spec, spec]);
         assert_eq!(stage.renderer().unwrap().frames.len(), 2);
         assert_eq!(stage.renderer().unwrap().frames[1].instances.len(), 2);
+    }
+
+    #[test]
+    fn a_refused_frame_request_frees_the_loop_to_start_again() {
+        let mut stage = Stage::<NoopRenderer> {
+            looping: true,
+            ..Stage::default()
+        };
+        assert!(stage.frame_requested(true) && stage.looping);
+        assert!(!stage.frame_requested(false) && !stage.looping);
     }
 
     fn snap_with_agents(n: usize) -> Snapshot {

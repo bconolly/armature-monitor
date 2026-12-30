@@ -295,34 +295,45 @@ pub fn kick(stage: &Rc<RefCell<Stage<WgpuRenderer>>>) {
         s.looping = true;
     }
     let slot: FrameCallback = Rc::new(RefCell::new(None));
-    let (stage, again) = (stage.clone(), slot.clone());
+    let (looped, again) = (stage.clone(), slot.clone());
     let mut drawn = None;
     *slot.borrow_mut() = Some(Closure::new(move |t: f64| {
         if !frame_due(drawn, t) {
-            request_frame(again.borrow().as_ref());
+            next_frame(&looped, &again);
             return;
         }
         drawn = Some(t);
         let more = {
-            let mut s = stage.borrow_mut();
+            let mut s = looped.borrow_mut();
             s.set_reduced(reduced_motion());
             let more = s.tick(t);
             s.looping = more;
             more
         };
         if more {
-            request_frame(again.borrow().as_ref());
+            next_frame(&looped, &again);
         } else {
             // Drop the closure, which also drops its own handle on `again`.
             again.borrow_mut().take();
         }
     }));
-    request_frame(slot.borrow().as_ref());
+    next_frame(stage, &slot);
 }
 
-fn request_frame(cb: Option<&Closure<dyn FnMut(f64)>>) {
-    if let (Some(w), Some(cb)) = (web_sys::window(), cb) {
-        // A refused request just ends the loop: the next state change starts it again.
-        let _ = w.request_animation_frame(cb.as_ref().unchecked_ref());
+/// Asks for the next frame. If the browser refuses, the loop is over: the callback, which holds
+/// a handle on its own slot, is dropped so it does not leak.
+fn next_frame(stage: &RefCell<Stage<WgpuRenderer>>, slot: &FrameCallback) {
+    let accepted = request_frame(slot.borrow().as_ref());
+    if !stage.borrow_mut().frame_requested(accepted) {
+        slot.borrow_mut().take();
     }
+}
+
+/// True when the browser took the request.
+fn request_frame(cb: Option<&Closure<dyn FnMut(f64)>>) -> bool {
+    let (Some(w), Some(cb)) = (web_sys::window(), cb) else {
+        return false;
+    };
+    w.request_animation_frame(cb.as_ref().unchecked_ref())
+        .is_ok()
 }

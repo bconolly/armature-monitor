@@ -2,6 +2,7 @@
 //! the code panel, and the link from a crab to one it has just spawned. Pure; only numbers leave this module.
 
 use super::anim::FrameAnim;
+use super::space::{clip, finite_only, viewport};
 use super::MAX_AGENTS;
 use monitor_core::palette::{Rgb, SPAWN_LINK};
 use monitor_core::persona::Persona;
@@ -76,19 +77,15 @@ fn segment(line: Beam, (w, h): (f32, f32), stroke: Stroke) -> Option<Segment> {
         0.0
     };
     let Rgb(r, g, b) = stroke.colour;
+    let (x0, y0) = clip(line.from.0, line.from.1, (w, h));
+    let (x1, y1) = clip(line.to.0, line.to.1, (w, h));
     let seg = Segment {
-        line: [
-            line.from.0 / w * 2.0 - 1.0,
-            1.0 - line.from.1 / h * 2.0,
-            line.to.0 / w * 2.0 - 1.0,
-            1.0 - line.to.1 / h * 2.0,
-        ],
+        line: [x0, y0, x1, y1],
         shape: [nx / w * 2.0, -ny / h * 2.0, stroke.reveal, stroke.phase],
         colour: [channel(r), channel(g), channel(b), 0.9],
         dashes: [dashes, 0.0, 0.0, 0.0],
     };
-    // An absurd viewport can overflow the clip-space maths; such a line is not drawn.
-    seg.floats().iter().all(|f| f.is_finite()).then_some(seg)
+    finite_only(seg, &seg.floats())
 }
 
 /// The beams, tinted with the writing crab's body colour (beams and writing crabs line up one
@@ -100,7 +97,7 @@ pub fn segments(
     height: f32,
     anim: &FrameAnim,
 ) -> Vec<Segment> {
-    let size = (width.max(1.0), height.max(1.0));
+    let size = viewport(width, height);
     let writers = scene
         .crabs
         .iter()

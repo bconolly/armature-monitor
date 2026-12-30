@@ -3,6 +3,7 @@
 
 use super::anim::FrameAnim;
 use super::crab;
+use super::space::{clip, finite_only, viewport};
 use monitor_core::props::{prop_for, prop_square, Prop};
 use monitor_core::scene::{AgentState, Scene};
 use monitor_core::ActivityKind;
@@ -63,7 +64,7 @@ pub fn instances(
     height: f32,
     anim: &FrameAnim,
 ) -> Vec<Instance> {
-    let (w, h) = (width.max(1.0), height.max(1.0));
+    let size = viewport(width, height);
     scene
         .crabs
         .iter()
@@ -76,18 +77,14 @@ pub fn instances(
             let pose = crab::drawable(anim.pose(n));
             let (dx, dy) = crab::offset(p, scene.shelf_top, anim.crab(n, asleep), pose);
             let to_prop = p.size / at.size;
+            let (x0, y0) = clip(at.left + dx, at.top + dy, size);
+            let (x1, y1) = clip(at.right() + dx, at.bottom() + dy, size);
             let out = Instance {
-                rect: [
-                    (at.left + dx) / w * 2.0 - 1.0,
-                    1.0 - (at.top + dy) / h * 2.0,
-                    (at.right() + dx) / w * 2.0 - 1.0,
-                    1.0 - (at.bottom() + dy) / h * 2.0,
-                ],
+                rect: [x0, y0, x1, y1],
                 look: [id(prop), pose.prop, pose.tool_turn.to_radians(), 0.0],
                 shift: [pose.tool_x * to_prop, pose.tool_y * to_prop, 0.0, 0.0],
             };
-            // An absurd viewport can overflow the maths; such a prop is not drawn.
-            out.floats().iter().all(|f| f.is_finite()).then_some(out)
+            finite_only(out, &out.floats())
         })
         .collect()
 }
