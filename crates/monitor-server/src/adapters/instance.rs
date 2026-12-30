@@ -412,12 +412,9 @@ mod tests {
         }
     }
 
-    /// Short, because macOS's own temp paths leave little of the 103 bytes.
+    /// Short, because a socket path may not pass 103 bytes.
     fn base() -> tempfile::TempDir {
-        tempfile::Builder::new()
-            .prefix("t")
-            .tempdir_in("/tmp")
-            .unwrap()
+        crate::short_dir::short_folder("t")
     }
 
     fn run_dir(b: &Path) -> PathBuf {

@@ -47,6 +47,26 @@ The script posts only to the loopback URL above, never prints the token and alwa
 
 The browser tests start headless Chrome (set `CHROME` to its path, or install it in a usual place); without it they skip. `scripts/replay.sh` replays a fake session for a live look.
 
+### Inside Claude Code's Bash sandbox (Mac with Apple Silicon)
+
+The test suite needs the two settings below there: tests that start a server or make a Unix socket fail without them. Normal Chrome also cannot start inside the sandbox, so the browser tests use a pinned `chrome-headless-shell`, and fail if it is missing.
+
+1. Once, outside the sandbox, run `bash scripts/get-test-chrome.sh`. It downloads version 159.0.8154.112 into `target/` and checks its SHA-256. Run it again after `cargo clean`.
+2. Add these settings to `.claude/settings.local.json`, which Git ignores. `id -u` prints your user id.
+
+       {
+         "sandbox": {
+           "network": {
+             "allowLocalBinding": true,
+             "allowUnixSockets": ["/private/tmp/claude-<your user id>"]
+           }
+         }
+       }
+
+These settings apply to every sandboxed command, not only the tests. They open all localhost ports, let a command listen on any interface, and allow the sockets in that one folder. So a service on localhost that runs outside the sandbox, such as a proxy, a database or a dev server, becomes reachable from sandboxed commands. Never use `allowAllUnixSockets`, never put the test command in `excludedCommands`, and never drive a Chrome you started outside the sandbox.
+
+Linux and Windows sandboxes and Intel Macs are not covered.
+
 ## SBOM
 
 CI writes one CycloneDX file per crate (`cargo cyclonedx --format json --override-filename sbom.cdx`) and uploads them as an artifact; the same command run locally writes `sbom.cdx.json` in each crate directory. The SBOM covers Cargo packages only. It excludes the vendored `axe-core` test file under `crates/monitor-server/tests/vendor/`, which is never served or shipped; it is tracked in `docs/plan/dependencies.md` and by a recorded hash.

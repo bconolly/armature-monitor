@@ -11,6 +11,10 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+// Only the sandbox rule is used here; the folder helpers belong to other tests.
+#[path = "short_dir.rs"]
+mod short_dir;
+
 /// The vendored axe-core, read from the test tree only; nothing serves or embeds it.
 pub const AXE_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -19,11 +23,14 @@ pub const AXE_PATH: &str = concat!(
 const WAIT: Duration = Duration::from_secs(15);
 const LAUNCH_WAIT: Duration = Duration::from_secs(8);
 const LAUNCH_ATTEMPTS: u32 = 4;
-
-/// `CHROME` first, then the usual install locations. `None` means skip.
-fn find_chrome() -> Option<PathBuf> {
-    resolve_chrome(std::env::var_os("CHROME"))
-}
+// Inside the Bash sandbox on macOS only `chrome-headless-shell` starts, and only as one
+// process; it then draws WebGPU in software.
+const SINGLE_PROCESS: &str = "--single-process";
+const SOFTWARE_DRAWING: [&str; 3] = [
+    "--enable-unsafe-webgpu",
+    "--use-webgpu-adapter=swiftshader",
+    "--use-angle=swiftshader",
+];
 
 /// An explicit path that is not a file is a mistake to report, not a reason to skip: a
 /// skip would let a typo pass every browser test.
@@ -88,6 +95,97 @@ fn disable_features_arg() -> Option<String> {
     (!features.is_empty()).then(|| format!("--disable-features={}", features.join(",")))
 }
 
+/// What a launch runs, apart from the throwaway profile of each attempt.
+pub struct Launch {
+    program: PathBuf,
+    args: Vec<&'static str>,
+}
+
+impl Launch {
+    pub fn command(&self, profile: &Path) -> Command {
+        // An empty value would leave Chrome on the owner's own profile.
+        assert!(!profile.as_os_str().is_empty(), "no throwaway profile");
+        let mut cmd = Command::new(&self.program);
+        cmd.args([
+            "--headless=new",
+            "--remote-debugging-port=0",
+            "--no-first-run",
+        ])
+        // Keep Chrome offline: no update, component or ping traffic during a test.
+        .args([
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--no-pings",
+        ])
+        .args(["--no-default-browser-check", "--window-size=1280,900"])
+        .args(&self.args)
+        .args(disable_features_arg())
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .arg("about:blank");
+        cmd
+    }
+}
+
+/// Where `scripts/get-test-chrome.sh` installs the pinned shell under the repository root.
+/// A test checks this against what the script prints.
+pub fn shell_in(root: &Path) -> PathBuf {
+    root.join("target/chrome-headless-shell-159.0.8154.112")
+        .join("chrome-headless-shell-mac-arm64/chrome-headless-shell")
+}
+
+/// Which Chrome to run and with what flags. `None` means skip. It only looks at whether
+/// files exist, so the macOS case can be tested anywhere.
+pub fn plan_launch(
+    sandboxed: bool,
+    macos: bool,
+    flags: &[LaunchFlag],
+    explicit: Option<std::ffi::OsString>,
+    shell: &Path,
+) -> Option<Launch> {
+    let inside = in_mac_sandbox(sandboxed, macos);
+    let program = if inside && explicit.is_none() {
+        // A skip here would pass every browser test without running one.
+        assert!(
+            shell.is_file(),
+            "{} is missing: run scripts/get-test-chrome.sh once, outside the sandbox",
+            shell.display()
+        );
+        shell.to_path_buf()
+    } else {
+        resolve_chrome(explicit)?
+    };
+    let mut args: Vec<_> = flags.iter().map(|f| f.arg()).collect();
+    if inside {
+        args.push(SINGLE_PROCESS);
+        if !flags.contains(&LaunchFlag::DisableGpu) {
+            args.extend(SOFTWARE_DRAWING);
+        }
+    }
+    Some(Launch { program, args })
+}
+
+/// Inside the Bash sandbox on macOS, where a browser test must really run and draw.
+fn in_mac_sandbox(sandboxed: bool, macos: bool) -> bool {
+    sandboxed && macos
+}
+
+/// This run's two facts for `in_mac_sandbox`: sandboxed, and on macOS.
+pub fn this_run() -> (bool, bool) {
+    (short_dir::sandboxed(), cfg!(target_os = "macos"))
+}
+
+/// Whether a drawing test runs, from the page's WebGPU probe. Without an adapter it is skipped,
+/// except in the macOS sandbox, where that is the failure returned.
+pub fn drawing_runs(probe: &Value, sandboxed: bool, macos: bool) -> Result<bool, String> {
+    let runs = *probe == json!("ok");
+    if !runs && in_mac_sandbox(sandboxed, macos) {
+        return Err(format!(
+            "no WebGPU adapter in the macOS Bash sandbox: {probe}"
+        ));
+    }
+    Ok(runs)
+}
+
 /// What a page needs set before its first script runs.
 #[derive(Default, Clone)]
 pub struct PageSetup {
@@ -131,9 +229,17 @@ impl Browser {
 
     /// As `launch`, with some of the allow-listed extra flags.
     pub fn launch_with(flags: &[LaunchFlag]) -> Option<Browser> {
-        let chrome = find_chrome()?;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (sandboxed, macos) = this_run();
+        let plan = plan_launch(
+            sandboxed,
+            macos,
+            flags,
+            std::env::var_os("CHROME"),
+            &shell_in(&root),
+        )?;
         for attempt in 1..=LAUNCH_ATTEMPTS {
-            if let Some(b) = Browser::try_launch(&chrome, flags) {
+            if let Some(b) = Browser::try_launch(&plan) {
                 return Some(b);
             }
             eprintln!("Chrome start {attempt}/{LAUNCH_ATTEMPTS} gave no DevToolsActivePort");
@@ -141,9 +247,9 @@ impl Browser {
         panic!("Chrome did not publish DevToolsActivePort in {LAUNCH_ATTEMPTS} attempts");
     }
 
-    fn try_launch(chrome: &Path, flags: &[LaunchFlag]) -> Option<Browser> {
+    fn try_launch(plan: &Launch) -> Option<Browser> {
         let profile = tempfile::tempdir().unwrap();
-        let mut cmd = Command::new(chrome);
+        let mut cmd = plan.command(profile.path());
         // Its own process group, so Drop can signal the helpers with the main process.
         // Trade-off: Chrome is then outside the test's group, so a group signal to a killed
         // test run (Ctrl-C, nextest timeout) does not reach it and Drop does not run; such
@@ -151,22 +257,6 @@ impl Browser {
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let child = cmd
-            .args([
-                "--headless=new",
-                "--remote-debugging-port=0",
-                "--no-first-run",
-            ])
-            // Keep Chrome offline: no update, component or ping traffic during a test.
-            .args([
-                "--disable-background-networking",
-                "--disable-component-update",
-                "--no-pings",
-            ])
-            .args(["--no-default-browser-check", "--window-size=1280,900"])
-            .args(flags.iter().map(|f| f.arg()))
-            .args(disable_features_arg())
-            .arg(format!("--user-data-dir={}", profile.path().display()))
-            .arg("about:blank")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
