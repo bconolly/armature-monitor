@@ -946,6 +946,14 @@ mod tests {
             tokio::spawn(async move { run(&rt, &cli, session, diag).await })
         }
 
+        fn log_path(&self) -> PathBuf {
+            self.sock().with_extension("log")
+        }
+
+        fn log(&self) -> String {
+            std::fs::read_to_string(self.log_path()).unwrap_or_default()
+        }
+
         async fn send(&self, request: Request) -> Answer {
             let (reg, key) = (self.s.reg.clone(), self.s.key.clone());
             tokio::task::spawn_blocking(move || ask(&reg, &key, &request))
@@ -1061,6 +1069,79 @@ mod tests {
         r.detach("sess-b").await;
         r.clock.advance(GRACE_MS + 1);
         assert_eq!(finished(winner).await, Ok(Ended::Stopped));
+    }
+
+    /// A monitor on `port`, run to its end, with whatever it returned.
+    async fn run_on(r: &Run, port: u16) -> Result<Ended, String> {
+        let cli = Cli {
+            project: r.s.project.clone(),
+            port,
+            open: true,
+            claude_home: r.s.home.clone(),
+            active_window_secs: 30,
+        };
+        let diag: Diag = Arc::new(Mutex::new(Vec::new()));
+        run(&r.rt, &cli, sid("one"), diag).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_error_after_the_lock_is_taken_is_logged() {
+        let r = run_rig();
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let why = run_on(&r, taken.local_addr().unwrap().port()).await;
+        let why = why.unwrap_err();
+        let log = r.log();
+        assert!(log.ends_with(&format!(" error: {why}\n")), "{log:?}");
+    }
+
+    /// Panics where the monitor opens its first tab.
+    struct Panicking;
+    impl BrowserOpener for Panicking {
+        fn open(&self, url: &str) -> io::Result<()> {
+            panic!("payload-marker {url}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_panic_is_logged_by_its_source_location_only() {
+        let mut r = run_rig();
+        Arc::get_mut(&mut r.rt).unwrap().opener = Arc::new(Panicking);
+        assert!(r.launch("one").await.unwrap_err().is_panic());
+        let log = r.log();
+        assert!(
+            log.contains(" panic at ") && log.contains("managed.rs:"),
+            "{log:?}"
+        );
+        assert!(
+            !log.contains("payload-marker") && !log.contains("launch="),
+            "{log:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_process_that_loses_the_start_race_leaves_the_log_alone() {
+        let r = run_rig();
+        let h = r.launch("one");
+        r.up().await;
+        let before = (r.log(), r.log_path().with_extension("prev.log").exists());
+        assert_eq!(finished(r.launch("two")).await, Ok(Ended::Joined));
+        assert_eq!(
+            (r.log(), r.log_path().with_extension("prev.log").exists()),
+            before
+        );
+        h.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_log_that_cannot_be_opened_does_not_stop_the_monitor() {
+        let r = run_rig();
+        std::fs::create_dir(r.s._base.path().join("armature-monitor")).unwrap();
+        std::fs::create_dir(r.log_path()).unwrap();
+        let h = r.launch("one");
+        r.up().await;
+        r.detach("one").await;
+        r.clock.advance(GRACE_MS + 1);
+        assert_eq!(finished(h).await, Ok(Ended::Stopped));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

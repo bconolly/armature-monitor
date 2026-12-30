@@ -176,3 +176,168 @@ impl Write for Tee {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapters::fs_open::testing::{mkfifo, within};
+    use proptest::prelude::*;
+    use std::os::unix::fs::{symlink, FileTypeExt, MetadataExt, PermissionsExt};
+
+    struct Dir {
+        dir: tempfile::TempDir,
+        uid: u32,
+    }
+
+    impl Dir {
+        fn new() -> Dir {
+            let dir = tempfile::tempdir().unwrap();
+            let uid = fs::metadata(dir.path()).unwrap().uid();
+            Dir { dir, uid }
+        }
+        fn current(&self) -> PathBuf {
+            self.dir.path().join("k.log")
+        }
+        fn prev(&self) -> PathBuf {
+            self.dir.path().join("k.prev.log")
+        }
+        fn open(&self) -> Log {
+            Log::open(self.current(), self.prev(), self.uid)
+        }
+    }
+
+    fn text(path: &Path) -> String {
+        fs::read_to_string(path).unwrap_or_default()
+    }
+
+    /// What kind of thing is at `path`, and which one.
+    fn state(path: &Path) -> Option<(bool, bool, bool, u64)> {
+        let m = fs::symlink_metadata(path).ok()?;
+        let t = m.file_type();
+        Some((t.is_symlink(), t.is_fifo(), t.is_dir(), m.ino()))
+    }
+
+    #[test]
+    fn the_log_is_private_and_a_link_or_special_file_is_never_opened() {
+        let d = Dir::new();
+        d.open().record("one");
+        d.open().record("two");
+        for (path, has) in [(d.current(), " two\n"), (d.prev(), " one\n")] {
+            assert!(text(&path).ends_with(has), "{path:?}");
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{path:?}");
+        }
+        for bad in ["k.log", "k.prev.log"] {
+            for kind in ["symlink", "fifo", "directory", "foreign"] {
+                refuses(bad, kind);
+            }
+        }
+    }
+
+    /// Puts `kind` at the name `bad` and a file of ours at the other, opens a log, and
+    /// checks that neither moved or changed.
+    fn refuses(bad: &str, kind: &str) {
+        let d = Dir::new();
+        let target = d.dir.path().join("target");
+        fs::write(&target, "kept").unwrap();
+        let other = if bad == "k.log" {
+            d.prev()
+        } else {
+            d.current()
+        };
+        let bad = d.dir.path().join(bad);
+        match kind {
+            "symlink" => symlink(&target, &bad).unwrap(),
+            "fifo" => mkfifo(&bad),
+            "directory" => fs::create_dir(&bad).unwrap(),
+            // Ours on disk, but opened as another user would see it.
+            _ => fs::write(&bad, "kept").unwrap(),
+        }
+        fs::write(&other, "older").unwrap();
+        let before = (state(&bad), state(&other));
+        let uid = d.uid + u32::from(kind == "foreign");
+        let (current, prev) = (d.current(), d.prev());
+        within(move || Log::open(current, prev, uid).record("marker"));
+        assert_eq!((state(&bad), state(&other)), before, "{bad:?} {kind}");
+        assert_eq!(text(&target), "kept", "{bad:?} {kind}");
+        assert_eq!(text(&other), "older", "{bad:?} {kind}");
+        if kind == "foreign" {
+            assert_eq!(text(&bad), "kept", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_link_put_in_place_while_running_is_left_alone_at_the_next_rotation() {
+        let d = Dir::new();
+        let log = d.open();
+        let target = d.dir.path().join("target");
+        fs::write(&target, "kept").unwrap();
+        symlink(&target, d.prev()).unwrap();
+        for _ in 0..100 {
+            log.record(&"x".repeat(MAX_TEXT));
+        }
+        assert_eq!(text(&target), "kept");
+        assert!(fs::symlink_metadata(d.prev()).unwrap().is_symlink());
+        assert!(fs::metadata(d.current()).unwrap().len() <= CAP);
+    }
+
+    #[test]
+    fn a_closed_log_and_one_that_is_off_record_nothing() {
+        let d = Dir::new();
+        let log = d.open();
+        drop(log.close_on_drop());
+        log.record("late");
+        Log::off().record("nowhere");
+        assert_eq!(text(&d.current()), "");
+    }
+
+    #[test]
+    fn each_line_written_to_the_tee_reaches_the_stream_and_the_log_once() {
+        let d = Dir::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let tee = d.open().tee(seen.clone());
+        writeln!(tee.lock().unwrap(), "audit a {}", 1).unwrap();
+        assert_eq!(*seen.lock().unwrap(), b"audit a 1\n");
+        let log = text(&d.current());
+        assert_eq!(log.lines().count(), 1, "{log:?}");
+        assert!(log.ends_with(" audit a 1\n"), "{log:?}");
+    }
+
+    proptest! {
+        #[test]
+        fn any_text_becomes_exactly_one_line(
+            text in prop_oneof![any::<String>(), "[a\n\r\u{2028}\u{202e}é]{0,2000}"],
+            secs in 0i64..4_000_000_000,
+        ) {
+            let at = jiff::Timestamp::from_second(secs).unwrap().to_zoned(jiff::tz::TimeZone::UTC);
+            let line = record_line(&at, &text);
+            let body = line.strip_suffix('\n').expect("ends the line");
+            prop_assert!(!body.chars().any(invisible), "{:?}", body);
+            let stamp = at.strftime("%d/%m/%Y %H:%M:%S ").to_string();
+            let rest = body.strip_prefix(&stamp).expect("stamped");
+            prop_assert!(rest.len() <= MAX_TEXT);
+            let clean: String = text.chars().filter(|c| !invisible(*c)).collect();
+            prop_assert!(clean.starts_with(rest));
+            prop_assert!(rest.len() == clean.len() || rest.len() + 4 > MAX_TEXT);
+        }
+
+        #[test]
+        fn any_run_of_lines_keeps_both_files_within_the_cap(
+            texts in proptest::collection::vec((any::<char>(), 0usize..1500), 1..150),
+        ) {
+            let d = Dir::new();
+            let log = d.open();
+            let mut newest = String::new();
+            for (i, (c, n)) in texts.iter().enumerate() {
+                newest = format!("{i} {}", std::iter::repeat_n(*c, *n).collect::<String>());
+                log.record(&newest);
+                for path in [d.current(), d.prev()] {
+                    prop_assert!(fs::metadata(&path).map_or(0, |m| m.len()) <= CAP);
+                }
+            }
+            let line = record_line(&jiff::Zoned::now(), &newest);
+            let stamp = "dd/mm/yyyy hh:mm:ss ".len();
+            prop_assert!(text(&d.current()).ends_with(&line[stamp..]));
+        }
+    }
+}
