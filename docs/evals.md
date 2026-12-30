@@ -5,6 +5,7 @@ Record pass or fail for each slice. Add a row when a learning is approved by the
 | Eval | Check | Source |
 |---|---|---|
 | STRIDE | The plan contains a STRIDE table, and every row has a mitigation, a test or an accepted risk. | Beyond Vibe Coding v1.1, chapter 11 |
+| Private details | Before a push, no unpushed commit holds the local hostname or machine memory details in its author, committer, message or diff. | Owner correction kept on 30/12/2026 |
 
 ## Reviewer misses
 
