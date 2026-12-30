@@ -338,9 +338,32 @@ pub async fn run(rt: &Runtime, cli: &Cli, session: SessionId, diag: Diag) -> Res
     let Some(claim) = acquire(&rt.registry, &key, &session, rt.join_wait).await? else {
         return Ok(Ended::Joined);
     };
+    // Only the winner of the lock gets here, so only it touches the log. Declared after
+    // the claim, the closer is dropped before it.
+    let log = rt.registry.open_log(&claim);
+    let _closer = log.close_on_drop();
+    log.record_panics();
+    log.record("started");
+    let ended = serve(rt, &claim, (project, key), cli, session, log.tee(diag)).await;
+    match &ended {
+        Ok(_) => log.record("stopped"),
+        Err(why) => log.record(&format!("error: {why}")),
+    }
+    ended
+}
+
+/// The monitor's life once the project's lock is held.
+async fn serve(
+    rt: &Runtime,
+    claim: &<UnixRegistry as InstanceRegistry>::Claim,
+    (project, key): (PathBuf, InstanceKey),
+    cli: &Cli,
+    session: SessionId,
+    diag: Diag,
+) -> Result<Ended, String> {
     let listener = rt
         .registry
-        .bind(&claim)
+        .bind(claim)
         .map_err(|e| format!("cannot open the control socket: {}", e.kind()))?;
     let cli = Cli {
         project,
@@ -389,11 +412,10 @@ pub async fn run(rt: &Runtime, cli: &Cli, session: SessionId, diag: Diag) -> Res
     feeding.abort();
     serving.abort();
     // Awaiting the aborted task returns once the listener is dropped and its socket unlinked;
-    // the claim goes after it, so the key is released only when the socket is gone.
+    // the caller drops the claim after it, so the key is released only when the socket is gone.
     let _ = serving.await;
     rt.registry
-        .sweep_ended(&claim, Duration::from_millis(GRACE_MS));
-    drop(claim);
+        .sweep_ended(claim, Duration::from_millis(GRACE_MS));
     Ok(Ended::Stopped)
 }
 

@@ -4,7 +4,7 @@
 //! The socket is the one door into a running monitor, so every limit sits
 //! here: owner-only directory, one lock per key, same-uid peers, four
 //! connections, a 2 s read and 257 bytes read before anything is parsed.
-//! Nothing here prints or logs.
+//! Nothing here prints.
 
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io;
@@ -20,6 +20,7 @@ use monitor_core::plugin::SessionId;
 use tokio::net::UnixStream;
 use tokio::sync::Semaphore;
 
+use super::log::Log;
 use crate::ports::{ClaimError, ControlHandler, EndedMarks, InstanceRegistry, Reply};
 
 const RUN_DIR_NAME: &str = "armature-monitor";
@@ -78,15 +79,20 @@ fn current_uid(dir: &Path) -> io::Result<u32> {
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ));
-    let f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&probe)?;
+    let f = create_private(&probe)?;
     let uid = f.metadata().map(|m| m.uid());
     drop(f);
     let _ = std::fs::remove_file(&probe);
     uid
+}
+
+/// A new 0600 file. Anything already at the name, a link included, is refused.
+pub(super) fn create_private(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
 }
 
 /// A directory that only this uid can write, reached without a link.
@@ -108,7 +114,7 @@ fn check_dir(dir: &Path, uid: u32) -> Result<(), ClaimError> {
 }
 
 /// A regular file of `uid`, looked at without following a link.
-fn own_file(path: &Path, uid: u32) -> Option<std::fs::Metadata> {
+pub(super) fn own_file(path: &Path, uid: u32) -> Option<std::fs::Metadata> {
     let m = std::fs::symlink_metadata(path).ok()?;
     (m.is_file() && m.uid() == uid).then_some(m)
 }
@@ -157,6 +163,16 @@ impl UnixRegistry {
         Some(dir.join(name))
     }
 
+    /// The project's log. It asks for the claim, so only the holder of the lock opens it.
+    pub fn open_log(&self, claim: &UnixClaim) -> Log {
+        let dir = self.run_dir();
+        if check_dir(&dir, self.uid).is_err() {
+            return Log::off();
+        }
+        let file = |suffix: &str| dir.join(format!("{}.{suffix}", claim.short));
+        Log::open(file("log"), file("prev.log"), self.uid)
+    }
+
     /// Checks `$TMPDIR` and the run directory, making the latter 0700 if absent.
     fn ensure_run_dir(&self) -> Result<PathBuf, ClaimError> {
         check_dir(&self.base, self.uid)?;
@@ -184,12 +200,7 @@ impl EndedMarks for UnixRegistry {
         if own_file(&path, self.uid).is_some() {
             let _ = std::fs::remove_file(&path);
         }
-        // `create_new` fails on anything already there, a link included.
-        let _ = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path);
+        let _ = create_private(&path);
     }
 
     fn clear_ended(&self, key: &InstanceKey, session: &SessionId) {

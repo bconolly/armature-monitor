@@ -16,8 +16,8 @@ mod page_http;
 mod plugin_support;
 #[path = "common/short_dir.rs"]
 mod short_dir;
-
 use page_http::{code_of, host_of, redeem};
+
 use plugin_support::*;
 use std::io::{Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -391,11 +391,13 @@ fn ac55_the_last_session_ending_stops_the_monitor_and_leaves_nothing_behind() {
                 .collect()
         })
         .unwrap_or_default();
+    let logs = ["log", "prev.log"].map(|kind| s.run_file(&p, kind));
+    let is_log = |n: &String| logs.iter().any(|log| log.ends_with(n));
     assert!(
-        left.iter().all(|n| n.ends_with(".lock")),
+        left.iter().all(|n| n.ends_with(".lock") || is_log(n)),
         "left behind: {left:?}"
     );
-    for name in &left {
+    for name in left.iter().filter(|n| n.ends_with(".lock")) {
         let f = std::fs::File::open(s.run_dir().join(name)).unwrap();
         f.try_lock().expect("the lock was released");
     }
@@ -521,6 +523,13 @@ fn ac57_no_launch_code_or_token_reaches_any_output_or_file() {
     files.extend(files_under(&s.root.join("tmp")));
     files.extend(files_under(&s.rig.plugin));
     assert!(files.len() >= 4, "searched {} files", files.len());
+    let log = s.run_file(&p, "log");
+    assert!(
+        files
+            .iter()
+            .any(|(path, text)| *path == log && !text.is_empty()),
+        "the log was not searched"
+    );
     for code in &codes {
         for out in &s.seen {
             assert!(!out.contains(code), "the code reached script output");
