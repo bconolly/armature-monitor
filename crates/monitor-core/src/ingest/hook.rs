@@ -365,7 +365,7 @@ mod tests {
         ]
     }
 
-    /// Text that must be nowhere in an event: it sits only in fields AC-69 does not name.
+    /// Text that must be nowhere in an event: it sits only in fields AC-103 does not name.
     const HIDDEN: &str = "ZZHIDDEN";
 
     fn hidden_fields() -> impl Strategy<Value = serde_json::Map<String, Value>> {

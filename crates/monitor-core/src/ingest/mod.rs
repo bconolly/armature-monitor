@@ -128,7 +128,7 @@ mod tests {
         assert!(denied.old.is_empty() && denied.new.is_empty());
         let json = serde_json::to_string(&events).unwrap();
         assert!(!json.contains(&fake_secret()), "{json}");
-        // The command is the Running detail and appears nowhere else (AC-69).
+        // The command is the Running detail and appears nowhere else (AC-103).
         let details: Vec<&str> = events
             .iter()
             .filter_map(|e| match e {

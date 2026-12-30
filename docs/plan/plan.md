@@ -59,22 +59,22 @@ Mockups: `docs/plan/mockups/` (screenshots in `docs/plan/mockups/screenshots/`).
 - AC-47: The documents named by the deferred rows T52-sec-4, T63-sec-1, T29-code-2, T32-code-2, FIX-1-sec-1, FIX-1-sec-2, FIX-1-sec-3 and S4-fix6-sec-2 are corrected as each row describes, change route, no behaviour change, no test deleted, skipped or weakened, full suite passes, msg: "Change route for FIX-4 and FIX-5 (Recommended)".
 - AC-48: Each leak named by the deferred rows T47-sec-4, T47-sec-5, T55-sec-1 and T35-sec-1 is closed: the regression test for each passes, fails for the reported gap before the fix, and the full suite passes.
 - AC-49: Each gate edge case named by the deferred rows T56-code-2, T56-sec-2, T56-sec-5, T56-sec-6, T60-sec-1, T60-sec-3 and T62-sec-3 is closed: the regression test for each passes, fails for the reported case before the fix, and the full suite passes.
-- AC-67: Every awake crab runs a looping idle animation: a breathing bob of at most 6px with a period of 3 to 5 s, plus an occasional blink and claw tap. A sleeping crab loops only a slower breath and its "z" (test on the pure per-frame curves, and screenshot).
-- AC-68: The server derives exactly one activity kind per awake agent from idle, thinking, reading, searching, running, editing, delegating, error and waiting, by a pure function with one table test per signal row and a property test that any line sequence yields exactly one kind. Priority: error, delegating, editing, running, searching, reading, thinking, idle. Waiting is the main agent after `stop_reason` `end_turn` with nothing since.
-- AC-69: Activity detail reaches the browser only for reading (Read `file_path` after the denied-path check and redactor; a denied path shows "a protected file"), searching (Grep or Glob `pattern`) and running (Bash `command`, first line only); pattern and command are redacted before serialisation and capped at 80 characters after redaction; no other tool input or result field is forwarded (protocol test with a planted fake secret in every field, owner decision D-9).
-- AC-70: Thinking is shown only from the presence of a `thinking` block; its text never leaves the server (test with a planted secret).
-- AC-71: Each crab's DOM label gives the name, the activity in words and the AC-69 detail where allowed, as real text (extends AC-3; DOM test per kind).
-- AC-72: Direction A poses and props, one per kind, as in `mockups/crab-activity.html`; props never hide the persona accessory and stay recognisable at the smallest scene crab size (screenshot at 390px and 1440px).
-- AC-73: Each activity shows for at least 1.5 s; error shows for 4 s, then returns to the current kind (fake-clock test).
-- AC-74: A spawned subagent's crab hops in, with a dashed link to its parent while the spawn is under 6 s old (spawn fixture test and screenshot).
-- AC-75: Silence longer than the active window always ends in asleep, whatever the last kind, including waiting (extends AC-4; fake-clock test).
-- AC-76: The live region announces only changes into editing, delegating, error and waiting, at most one per agent per 2 s, with no command, pattern or read path in the text (rapid fake event stream test).
-- AC-77: No activity is conveyed by colour alone: each kind has its own pose or prop and its own words (greyscale screenshot and DOM test).
-- AC-78: Under `prefers-reduced-motion: reduce`, no idle loop, prop animation, hop-in, shake or beam flow runs; resting poses still show each kind (extends AC-29; emulated media query test and screenshot).
-- AC-79: Label text at least 4.5:1 and prop outlines at least 3:1 (contrast script over the new tokens).
-- AC-80: The beam still shows only while editing (extends AC-5; scene mapping test).
-- AC-81: With six crabs animating, scene frame time stays within the existing budget on the owner's machine (perf note in `docs/proof/`).
-- AC-82: A real-app screenshot of a live session shows at least three different activity kinds with matching DOM labels (`docs/proof/`).
+- AC-101: Every awake crab runs a looping idle animation: a breathing bob of at most 6px with a period of 3 to 5 s, plus an occasional blink and claw tap. A sleeping crab loops only a slower breath and its "z" (test on the pure per-frame curves, and screenshot).
+- AC-102: The server derives exactly one activity kind per awake agent from idle, thinking, reading, searching, running, editing, delegating, error and waiting, by a pure function with one table test per signal row and a property test that any line sequence yields exactly one kind. Priority: error, delegating, editing, running, searching, reading, thinking, idle. Waiting is the main agent after `stop_reason` `end_turn` with nothing since.
+- AC-103: Activity detail reaches the browser only for reading (Read `file_path` after the denied-path check and redactor; a denied path shows "a protected file"), searching (Grep or Glob `pattern`) and running (Bash `command`, first line only); pattern and command are redacted before serialisation and capped at 80 characters after redaction; no other tool input or result field is forwarded (protocol test with a planted fake secret in every field, owner decision D-9).
+- AC-104: Thinking is shown only from the presence of a `thinking` block; its text never leaves the server (test with a planted secret).
+- AC-105: Each crab's DOM label gives the name, the activity in words and the AC-103 detail where allowed, as real text (extends AC-3; DOM test per kind).
+- AC-106: Direction A poses and props, one per kind, as in `mockups/crab-activity.html`; props never hide the persona accessory and stay recognisable at the smallest scene crab size (screenshot at 390px and 1440px).
+- AC-107: Each activity shows for at least 1.5 s; error shows for 4 s, then returns to the current kind (fake-clock test).
+- AC-108: A spawned subagent's crab hops in, with a dashed link to its parent while the spawn is under 6 s old (spawn fixture test and screenshot).
+- AC-109: Silence longer than the active window always ends in asleep, whatever the last kind, including waiting (extends AC-4; fake-clock test).
+- AC-110: The live region announces only changes into editing, delegating, error and waiting, at most one per agent per 2 s, with no command, pattern or read path in the text (rapid fake event stream test).
+- AC-111: No activity is conveyed by colour alone: each kind has its own pose or prop and its own words (greyscale screenshot and DOM test).
+- AC-112: Under `prefers-reduced-motion: reduce`, no idle loop, prop animation, hop-in, shake or beam flow runs; resting poses still show each kind (extends AC-29; emulated media query test and screenshot).
+- AC-113: Label text at least 4.5:1 and prop outlines at least 3:1 (contrast script over the new tokens).
+- AC-114: The beam still shows only while editing (extends AC-5; scene mapping test).
+- AC-115: With six crabs animating, scene frame time stays within the existing budget on the owner's machine (perf note in `docs/proof/`).
+- AC-116: A real-app screenshot of a live session shows at least three different activity kinds with matching DOM labels (`docs/proof/`).
 
 ## Architecture
 
@@ -184,13 +184,13 @@ SH Hardening holds the deferred review findings the owner planned (T47 to T69). 
 | FIX-5 | BUG-5 Doc accuracy | AC-47 | Correct the stale or wrong prose named by the deferred rows | docs/plan/security.md, docs/dev/webgpu-proof.md, docs/proof/s4-verify.txt, README.md, snippets/armature-monitor-hook.sh, .gitignore | 100 | n/a: docs only | planned |
 | FIX-6 | BUG-6 Redaction and tool-name gaps | AC-48 | Close the leaks named by the deferred rows | crates/monitor-core/src/redact/scan.rs, crates/monitor-core/src/redact/mod.rs, crates/monitor-core/src/redact/tokens.rs, crates/monitor-core/src/ingest/extract.rs | 350 | redaction never leaks a planted secret for the new shapes; cleaned fails closed when passes run out; tool names are known names or mcp__*__* | planned |
 | FIX-7 | BUG-7 Gate edge cases | AC-49 | Close the gate parsing and read edge cases named by the deferred rows | crates/monitor-core/src/gate/tick.rs, crates/monitor-server/src/app/gate.rs, crates/monitor-server/src/http/docs.rs, crates/monitor-core/src/editor.rs | 300 | an approval line in a comment, list item or after an indented underline never counts as live; generated documents never turn a doubtful approval into approved | planned |
-| T85 | SC Crab activity | AC-68, AC-73, AC-75 | Activity kind and its pure derivation | crates/monitor-core/src/activity_kind.rs, activity.rs, event.rs | 350 | exactly one kind for any observation sequence; priority order holds; holds of 1.5 s and 4 s are never shortened; Asleep always wins after the window; `Snapshot::apply` stays idempotent; JSON round trip of `AgentState` with `kind` and `detail` | planned |
-| T86 | SC Crab activity | AC-69, AC-70 | Redacted activity detail from transcript tool inputs | crates/monitor-core/src/ingest/extract.rs, crates/monitor-core/src/ingest/detail.rs, docs/dev/transcript-shape.md | 350 | detail is only ever built for Read, Grep, Glob and Bash; redaction runs before the cap; output length at most 80 characters; never panics on any input; a planted secret in any input field, thinking text or tool result never appears in the output; denied paths give "a protected file" | planned |
-| T87 | SC Crab activity | AC-69 | Hook ingest gives the same kind and detail as the transcript | crates/monitor-core/src/ingest/hook.rs, crates/monitor-server/src/http/hook.rs | 200 | for any tool input the hook and transcript mappings agree on kind and detail; hook payload fields outside AC-69 never appear in an event | planned |
-| T88 | SC Crab activity | AC-67, AC-78 | Idle loop and pose curves | crates/monitor-core/src/anim.rs, crates/monitor-client/src/gpu/anim.rs | 300 | idle bob is periodic with period 3 to 5 s and amplitude at most 6px; every curve is at its rest value when reduced motion is set; curves are finite for any time input | planned |
-| T89 | SC Crab activity | AC-72, AC-74, AC-77, AC-79, AC-80 | Poses, props, spawn link and error shake in the scene | crates/monitor-core/src/scene.rs, crates/monitor-client/src/gpu/{mod,crab,accessory,beam}.rs, crates/monitor-client/shaders/{crab,accessory}.wgsl | 380 | scene mapping gives one prop per kind and a beam only for Editing; spawn link only while the spawn is under 6 s old; layout never overlaps a prop with the persona accessory | planned |
-| T90 | SC Crab activity | AC-71, AC-76 | Roster labels and live region for activity kinds | crates/monitor-core/src/announce.rs, crates/monitor-client/src/roster.rs | 250 | label text is deterministic per kind and detail; announcements only for the four kinds, rate-limited per agent; announcement text never contains a detail string | planned |
-| T91 | SC Crab activity | AC-81, AC-82 | VERIFY: real session screenshot, perf note, rebuilt web/dist | docs/proof/sc-*.png, docs/proof/sc-verify.txt, web/dist, web/dist.sha256 | 60 | n/a: verification and committed client build | planned |
+| T85 | SC Crab activity | AC-102, AC-107, AC-109 | Activity kind and its pure derivation | crates/monitor-core/src/activity_kind.rs, activity.rs, event.rs | 350 | exactly one kind for any observation sequence; priority order holds; holds of 1.5 s and 4 s are never shortened; Asleep always wins after the window; `Snapshot::apply` stays idempotent; JSON round trip of `AgentState` with `kind` and `detail` | planned |
+| T86 | SC Crab activity | AC-103, AC-104 | Redacted activity detail from transcript tool inputs | crates/monitor-core/src/ingest/extract.rs, crates/monitor-core/src/ingest/detail.rs, docs/dev/transcript-shape.md | 350 | detail is only ever built for Read, Grep, Glob and Bash; redaction runs before the cap; output length at most 80 characters; never panics on any input; a planted secret in any input field, thinking text or tool result never appears in the output; denied paths give "a protected file" | planned |
+| T87 | SC Crab activity | AC-103 | Hook ingest gives the same kind and detail as the transcript | crates/monitor-core/src/ingest/hook.rs, crates/monitor-server/src/http/hook.rs | 200 | for any tool input the hook and transcript mappings agree on kind and detail; hook payload fields outside AC-103 never appear in an event | planned |
+| T88 | SC Crab activity | AC-101, AC-112 | Idle loop and pose curves | crates/monitor-core/src/anim.rs, crates/monitor-client/src/gpu/anim.rs | 300 | idle bob is periodic with period 3 to 5 s and amplitude at most 6px; every curve is at its rest value when reduced motion is set; curves are finite for any time input | planned |
+| T89 | SC Crab activity | AC-106, AC-108, AC-111, AC-113, AC-114 | Poses, props, spawn link and error shake in the scene | crates/monitor-core/src/scene.rs, crates/monitor-client/src/gpu/{mod,crab,accessory,beam}.rs, crates/monitor-client/shaders/{crab,accessory}.wgsl | 380 | scene mapping gives one prop per kind and a beam only for Editing; spawn link only while the spawn is under 6 s old; layout never overlaps a prop with the persona accessory | planned |
+| T90 | SC Crab activity | AC-105, AC-110 | Roster labels and live region for activity kinds | crates/monitor-core/src/announce.rs, crates/monitor-client/src/roster.rs | 250 | label text is deterministic per kind and detail; announcements only for the four kinds, rate-limited per agent; announcement text never contains a detail string | planned |
+| T91 | SC Crab activity | AC-115, AC-116 | VERIFY: real session screenshot, perf note, rebuilt web/dist | docs/proof/sc-*.png, docs/proof/sc-verify.txt, web/dist, web/dist.sha256 | 60 | n/a: verification and committed client build | planned |
 
 ### Deferred finding ids per task
 
@@ -226,13 +226,13 @@ Choices made where a finding offered options (the owner may overturn any before 
 
 ## Deferred acceptance criteria
 
-None. Every AC from AC-1 to AC-82 is owned by a task above.
+None. Every AC from AC-1 to AC-116 is owned by a task above.
 
 ## Planning gate checklist
 
 - [x] Intent framed through the interview: `docs/plan/intent.md`, owner confirmed 02/12/2026
 - [x] UX mocked up: `docs/plan/mockups/` and screenshots, owner approved
-- [x] Goals and acceptance criteria written from the mockups: AC-1 to AC-82 above, all owned (check-owners.sh)
+- [x] Goals and acceptance criteria written from the mockups: AC-1 to AC-116 above, all owned (check-owners.sh)
 - [x] Architecture uses DDD and vertical slices: bounded contexts and slices S1 to S6 in `architecture.md`; SH Hardening (deferred findings, no new boundary) is in this plan only
 - [x] SOLID principles applied: logic in the domain crate, ports and adapters, fakes per port
 - [x] ACID transactions wherever there is a data store: no database; each plan-document write and the approval transaction are atomic (temp file, sync, rename) under a mutex with compare-and-write and crash ordering (T23, T25, T46)

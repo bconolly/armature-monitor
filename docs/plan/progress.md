@@ -111,4 +111,4 @@
 | slice SC | judged-fail | 30/12/2026 | msg: "fix it" |
 | SC-fix1 | done | 1 | base: ff6896c9d6a9a57b2407c960f3a0f2cf59cf7dfe, head: 9f09501d8d5db34efc9f9277ac48c0f9fb1a419f, code: PASS, sec: PASS, 8 deferred, closed: code-1@1d, code-2@1d, code-3@1d, code-4@1d, code-5@1d, sec-1@1d, sec-2@1d, sec-3@1d, msg: "Approved" msg: "Yes" |
 
-Renumbered on 30/12/2026 so the numbers do not clash with main: crab tasks T70 to T76 became T85 to T91, and crab criteria AC-50 to AC-65 became AC-67 to AC-82. Commit messages before this date and quoted messages use the old numbers. msg: "approved"
+Renumbered on 30/12/2026 so the numbers do not clash with main: crab tasks T70 to T76 became T85 to T91, and crab criteria AC-50 to AC-65 became AC-101 to AC-116. Commit messages before this date and quoted messages use the old numbers. msg: "approved"
