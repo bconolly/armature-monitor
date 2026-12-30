@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 1b32d5a2a7178ae499e8d9159325b6f8d12c4f7a85b8e5474031023ab979f92f # shrinks to steps = [([], 0.0), ([(true, true), (true, false)], 0.0)], extra = 7185.775215583764
+cc 419ca5af8511d4732a7a87c1759275e3f282b2f41de9e59eeab8a07437e19697 # shrinks to steps = [([], 0.0), ([(true, true), (true, false)], 33559.86218711398)], extra = 0.0

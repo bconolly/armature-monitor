@@ -114,9 +114,12 @@ impl Tracker {
     ///
     /// The server does not say who spawned whom, so it is inferred: an agent other than the
     /// main one that wakes while the page is watching was spawned by the one other crab that is
-    /// delegating. The first look says nothing about when anyone woke.
+    /// delegating. The page is watching only if its last look is no older than [`STALE_MS`]:
+    /// the first look, the first after a gap and the first after the clock steps back say
+    /// nothing about when anyone woke.
     pub fn update(&mut self, specs: &[CrabSpec], now_ms: f64) {
-        let watching = self.updated_ms.replace(now_ms).is_some();
+        let last = self.updated_ms.replace(now_ms);
+        let watching = last.is_some_and(|t| (0.0..=STALE_MS).contains(&(now_ms - t)));
         let delegating: Vec<bool> = specs
             .iter()
             .map(|s| s.state != AgentState::Asleep && s.kind == ActivityKind::Delegating)
@@ -347,6 +350,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_crab_that_woke_during_a_gap_in_the_feed_is_not_linked() {
+        for (gap, want) in [
+            (STALE_MS, vec![(0, 1)]),
+            (STALE_MS + 1.0, vec![]),
+            (20_000.0, vec![]),
+        ] {
+            let mut t = Tracker::default();
+            t.update(&family(Working)[..1], 0.0);
+            let specs = family(Working);
+            t.update(&specs, gap);
+            assert_eq!(links(&t, &specs, gap, false), want, "after {gap} ms");
+            t.update(&specs, gap + 1_000.0);
+            assert_eq!(links(&t, &specs, gap + 1_000.0, false), want);
+        }
+    }
+
+    #[test]
+    fn a_clock_that_steps_back_starts_no_link_and_the_next_step_is_watched() {
+        let mut t = Tracker::default();
+        t.update(&family(Asleep), 10_000.0);
+        let specs = family(Working);
+        t.update(&specs, 9_000.0);
+        assert!(links(&t, &specs, 9_000.0, false).is_empty());
+        t.update(&family(Asleep), 9_500.0);
+        t.update(&specs, 10_000.0);
+        assert_eq!(links(&t, &specs, 10_000.0, false), [(0, 1)]);
+    }
+
     fn crab(key: u64, state: AgentState, kind: ActivityKind) -> CrabSpec {
         CrabSpec {
             look: persona_for(""),
@@ -494,7 +526,15 @@ mod tests {
         #[test]
         fn a_link_is_drawn_only_while_the_spawn_is_under_six_seconds_old(
             steps in prop::collection::vec(
-                (prop::collection::vec((any::<bool>(), any::<bool>()), 0..5), 0.0f64..4_000.0),
+                (
+                    prop::collection::vec((any::<bool>(), any::<bool>()), 0..5),
+                    // Mostly live ticks, with gaps well past the stall and steps back.
+                    prop_oneof![
+                        3 => 0.0..STALE_MS,
+                        2 => STALE_MS..60_000.0,
+                        1 => -10_000.0..0.0,
+                    ],
+                ),
                 1..10,
             ),
             extra in 0.0f64..8_000.0,
@@ -505,7 +545,9 @@ mod tests {
             let mut born = [None::<f64>; 5];
             let mut was_awake = [false; 5];
             for (step, (on, dt)) in steps.iter().enumerate() {
+                let before = now;
                 now += dt;
+                let watched = step > 0 && (0.0..=STALE_MS).contains(&(now - before));
                 let specs: Vec<CrabSpec> = on.iter().enumerate().map(|(i, (awake, delegating))| {
                     let kind = if *delegating { ActivityKind::Delegating } else { ActivityKind::Idle };
                     let key = if i == 0 { key_of(MAIN_AGENT) } else { i as u64 };
@@ -516,7 +558,7 @@ mod tests {
                     let awake = on.get(i).is_some_and(|c| c.0);
                     if !awake {
                         born[i] = None;
-                    } else if !was_awake[i] && step > 0 && i > 0 {
+                    } else if !was_awake[i] && watched && i > 0 {
                         born[i] = Some(now);
                     }
                     was_awake[i] = awake;
