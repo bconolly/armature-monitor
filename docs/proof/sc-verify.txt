@@ -6,10 +6,10 @@ Rebuild
   name or host name; registry paths are remapped to /cargo.
 
 AC-64 performance note
-  Budget: the criterion says "the existing budget", but no frame-time number is written in docs/plan/,
-  docs/dev/ or README.md. No pass or fail is claimed against a budget. The only related number in the
-  code is the frame cap: FRAME_GAP_MS = 30 in crates/monitor-core/src/anim.rs, which on a 60 Hz display
-  draws every second refresh (about 33.3 ms apart).
+  Budget, accepted by the owner on 30/12/2026, each at p95: time between drawn frames at most 35 ms,
+  and main-thread animation work at most 8 ms per drawn frame. Measured 33.4 ms and 0.3 ms: MET.
+  The frame cap behind the first figure is FRAME_GAP_MS = 30 in crates/monitor-core/src/anim.rs, which
+  on a 60 Hz display draws every second refresh (about 33.3 ms apart).
 
   Method: the debug-build server over a fake Claude home with six subagents (developer, code-reviewer,
   security-reviewer, designer, reader, architect), each with one tool call giving a different detail;
@@ -36,12 +36,19 @@ AC-64 performance note
 
   docs/proof/sc-fake-scene.png: the scene and roster from that run. FAKE DATA, not a real session.
 
-SC criteria and the tests that prove them
+Proof screenshots (FAKE DATA, not a real session)
+  Taken in headless Chrome from the release build with the committed web/dist, by a throwaway script
+  outside the repo that writes fake transcripts laid out as the test rig lays them out. Each is cropped
+  to the scene and the roster. Roster labels were the same just before and after each capture.
+
+SC criteria, the tests and screenshots that prove them
 AC-50 idle loop (monitor-core anim::tests, monitor-client gpu::anim)
   the_idle_loop_bobs_blinks_and_taps, the_idle_bob_repeats_every_period_and_stays_small,
   a_sleeper_breathes_slower_and_floats_its_z, each_kind_moves_as_the_mockup_draws_it,
   crabs_with_different_keys_do_not_bob_as_one, each_crab_moves_by_its_state_and_kind,
   frames_are_drawn_about_thirty_times_a_second
+  sc-ac50-awake-and-asleep.png: developer and code-reviewer awake, reader and architect asleep on the
+  bench, smaller, greyed, eyes shut, each with a "z". A still image cannot show the loop itself.
 AC-51 one kind per awake agent (monitor-core activity_kind, event)
   the row_* table tests, priority_runs_error_delegating_editing_running_searching_reading_thinking,
   any_line_sequence_yields_exactly_one_kind_and_holds_are_never_shortened,
@@ -61,14 +68,27 @@ AC-54 DOM labels (monitor-client roster, browser_s2)
 AC-55 poses and props (monitor-client gpu::prop, monitor-core props)
   each_kind_draws_its_own_shape_even_at_rest_and_idle_draws_none, props_keep_clear_of_accessories_and_each_other,
   a_frame_has_one_prop_per_kind_and_a_beam_only_for_editing
-  Not done: the 390px and 1440px screenshots the criterion names.
+  sc-ac55-kinds-1440.png and sc-ac55-kinds-390.png: nine crabs at viewport widths 1440px and 390px.
+  Props seen: bell (waiting), page and pencil with the beam (editing), open book (reading), book under a
+  lens (searching), three dots with eyes up (thinking), terminal (running), small crab (delegating),
+  warning triangle (error), nothing (idle). No prop covers a persona accessory.
+  Compared with direction A of mockups/crab-activity.html:
+  - props sit beside the crab; the mockup holds the book and terminal in front of it;
+  - the waiting raised claw is only about 2 screen pixels at this scene size and the delegating
+    pointing claw cannot be made out, so those two read by their prop and not by their pose;
+  - scanning eyes, typing claws and the error shake are motion, which a still cannot show;
+  - at 390px the props are about 12 pixels: the bell, triangle, dots, page and terminal are clear, while
+    the book, lens and small crab are hard to tell apart without zooming.
 AC-56 holds (activity_kind)
   a_quick_result_leaves_the_kind_up_for_the_hold, a_change_after_the_hold_shows_at_once,
   an_error_shows_for_four_seconds_then_returns_to_the_current_kind
 AC-57 spawn link (monitor-client gpu, monitor-core props)
   a_spawn_seen_in_the_event_stream_is_linked_to_its_parent_until_it_is_six_seconds_old,
   a_link_is_drawn_only_while_the_spawn_is_under_six_seconds_old, the_link_lasts_under_six_seconds
-  Not done: a screenshot of the link.
+  sc-ac57-link.png: main delegating, with a dashed link to the developer that woke 1.35 s earlier.
+  sc-ac57-after-6s.png: the same scene at 7.86 s, main still delegating, no link; the frame loop was
+  still running, so the link went because of its age. The small crab beside main is the delegating
+  prop, not a second agent. The hop-in is motion and is not in either still.
 AC-58 silence ends in asleep (event)
   silence_past_the_window_is_asleep_with_no_kind_whatever_came_last,
   a_snapshot_left_silent_past_the_window_has_no_kind
@@ -79,12 +99,15 @@ AC-59 live region (monitor-core announce, monitor-client roster, browser_s2)
 AC-60 not by colour alone
   every_kind_but_idle_has_a_prop_of_its_own_and_a_sleeper_only_the_z,
   each_kind_has_its_own_words_with_detail_only_where_allowed
-  Not done: the greyscale screenshot.
+  sc-ac60-kinds-greyscale.png: the nine-crab scene with a CSS greyscale filter. Each of the eight
+  non-idle kinds keeps its own prop shape and its own words; idle has neither.
 AC-61 reduced motion
   every_pose_curve_rests_under_reduced_motion, resting_poses_still_tell_waiting_delegating_and_thinking_apart,
   a_link_is_a_dashed_line_between_the_two_crabs_even_when_still,
   reduced_motion_schedules_no_frames_and_draws_a_solid_beam_at_once (browser_s4)
-  Not done: a resting-pose screenshot.
+  sc-ac61-reduced-motion.png: the nine-crab scene with prefers-reduced-motion emulated. All eight
+  props show at rest and the beam is solid. No animation frame was requested over 2 s. The pose limits
+  under AC-55 apply here too.
 AC-62 contrast (monitor-core tests/contrast_tokens.rs)
   every_text_pair_is_at_least_4_5_to_1, every_non_text_pair_is_at_least_3_to_1,
   token_file_agrees_with_the_palette
