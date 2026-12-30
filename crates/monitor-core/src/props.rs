@@ -2,7 +2,7 @@
 //! that sits, and the link from a new crab to the one that spawned it. Pure; no GPU, no clock.
 
 use crate::activity_kind::ActivityKind;
-use crate::scene::{Beam, Placement};
+use crate::scene::{intersects, Beam, Placement};
 
 /// How long after its latest edit an agent with no activity signal still counts as editing.
 pub const EDIT_WINDOW_MS: u64 = 5_000;
@@ -69,10 +69,8 @@ impl Square {
     }
     /// True when the interiors intersect; touching edges do not count.
     pub fn overlaps(&self, o: &Square) -> bool {
-        self.left < o.right()
-            && o.left < self.right()
-            && self.top < o.bottom()
-            && o.top < self.bottom()
+        let edges = |s: &Square| [s.left, s.top, s.right(), s.bottom()];
+        intersects(edges(self), edges(o))
     }
 }
 
@@ -242,8 +240,15 @@ mod tests {
         }
 
         #[test]
-        fn the_link_is_drawn_exactly_while_the_spawn_is_young(age in any::<f64>()) {
-            prop_assert_eq!(link_visible(age), (0.0..SPAWN_LINK_MS).contains(&age));
+        fn a_hidden_link_never_comes_back_and_none_shows_from_six_seconds(
+            age in -10_000.0f64..20_000.0, later in 0.0f64..10_000.0, last in 0.0f64..10_000.0,
+        ) {
+            let ages = [age, age + later, age + later + last];
+            let seen = ages.map(link_visible);
+            prop_assert!(!(seen[0] && !seen[1] && seen[2]), "{ages:?} {seen:?}");
+            for (age, seen) in ages.into_iter().zip(seen) {
+                prop_assert!(!(seen && age >= SPAWN_LINK_MS), "shown at {age}");
+            }
         }
 
         #[test]

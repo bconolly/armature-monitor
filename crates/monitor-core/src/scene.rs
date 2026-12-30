@@ -46,11 +46,15 @@ impl Placement {
     }
     /// True when the interiors intersect; touching edges do not count.
     pub fn overlaps(&self, other: &Placement) -> bool {
-        self.left < other.right()
-            && other.left < self.right()
-            && self.top() < other.bottom
-            && other.top() < self.bottom
+        // Not by way of a square: top plus size need not round back to the stored bottom.
+        let edges = |p: &Placement| [p.left, p.top(), p.right(), p.bottom];
+        intersects(edges(self), edges(other))
     }
+}
+
+/// True when the interiors of two rectangles, each left, top, right, bottom, intersect.
+pub(crate) fn intersects(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
 /// The bench plank sleepers rest on, in viewport pixels (y down).
@@ -185,6 +189,15 @@ mod tests {
 
     fn state() -> impl Strategy<Value = AgentState> {
         prop_oneof![Just(Asleep), Just(Working), Just(Writing)]
+    }
+
+    #[test]
+    fn rectangles_overlap_only_where_their_interiors_meet() {
+        let a = [0.0, 0.0, 2.0, 2.0];
+        assert!(intersects(a, [1.0, 1.0, 3.0, 3.0]));
+        for touching in [[2.0, 0.0, 4.0, 2.0], [0.0, 2.0, 2.0, 4.0]] {
+            assert!(!intersects(a, touching) && !intersects(touching, a));
+        }
     }
 
     #[test]
