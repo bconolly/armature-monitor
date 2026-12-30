@@ -11,10 +11,13 @@
 
 #[path = "common/lsof.rs"]
 mod lsof;
+#[path = "common/page_http.rs"]
+mod page_http;
 mod plugin_support;
 #[path = "common/short_dir.rs"]
 mod short_dir;
 
+use page_http::{code_of, host_of, redeem};
 use plugin_support::*;
 use std::io::{Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -421,38 +424,6 @@ fn ac55_an_end_then_a_start_inside_the_grace_keeps_the_monitor_running() {
     assert_eq!(s.opened().len(), 1);
     // The 30 minute idle exit is not waited for here: the instance state machine tests in
     // monitor-core (plugin::instance) and the fake-clock tests in app::managed cover it.
-}
-
-fn code_of(url: &str) -> &str {
-    url.split("?launch=").nth(1).expect("a launch url")
-}
-
-fn host_of(url: &str) -> String {
-    let rest = url.trim_start_matches("http://");
-    rest.split('/').next().unwrap().to_owned()
-}
-
-/// GET `/?launch=<code>` on the monitor's HTTP port as the browser would. Returns the status
-/// line and, for a 200, the browser token the page carries.
-fn redeem(url: &str, code: &str) -> (String, Option<String>) {
-    let host = host_of(url);
-    let mut c = std::net::TcpStream::connect(&host).unwrap();
-    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    write!(
-        c,
-        "GET /?launch={code} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-    )
-    .unwrap();
-    let mut body = String::new();
-    c.read_to_string(&mut body).unwrap();
-    let status = body.lines().next().unwrap_or_default().to_owned();
-    let token = body
-        .split("name=\"monitor-token\" content=\"")
-        .nth(1)
-        .and_then(|t| t.split('"').next())
-        .map(str::to_owned)
-        .filter(|t| !t.is_empty());
-    (status, token)
 }
 
 /// Waits until the one-per-second `open` limit has certainly passed since `since`.
