@@ -4,20 +4,21 @@
 use super::accessory;
 use super::anim::{CrabAnim, FrameAnim};
 use super::space::{clip, viewport};
-use monitor_core::anim::{hop_offset, Pose};
+use monitor_core::anim::{hop_offset, right_claw, Pose};
 use monitor_core::palette::Rgb;
 use monitor_core::persona::{persona_for, Persona, INK};
 use monitor_core::scene::{AgentState, Placement, Scene};
 
-/// Floats per instance: rect, body, shade, ink, look, accent, pose (4 each).
-pub const FLOATS: usize = 28;
+/// Floats per instance: rect, body, shade, ink, look, accent, pose, claw (4 each).
+pub const FLOATS: usize = 32;
 /// Bytes per instance, the vertex buffer stride.
 pub const STRIDE: usize = FLOATS * 4;
 
 /// One crab as the shader reads it. `rect` is left, top, right, bottom in clip space; `look`
 /// is asleep (0 or 1), accessory id, glow (0 to 1) and how far the eyes are open; `accent`
 /// colours the accessory; `pose` is the pupils' offset (shares of the width) and the two claws'
-/// turn in radians, clockwise on screen.
+/// turn in radians, clockwise on screen; `claw` is the right claw's centre and radii, its turn
+/// already applied, so the shader reads only the left one from `pose`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Instance {
     pub rect: [f32; 4],
@@ -27,6 +28,7 @@ pub struct Instance {
     pub look: [f32; 4],
     pub accent: [f32; 4],
     pub pose: [f32; 4],
+    pub claw: [f32; 4],
 }
 
 impl Instance {
@@ -40,6 +42,7 @@ impl Instance {
             self.look,
             self.accent,
             self.pose,
+            self.claw,
         ];
         for (i, part) in parts.iter().enumerate() {
             out[i * 4..i * 4 + 4].copy_from_slice(part);
@@ -86,6 +89,8 @@ pub(super) fn drawable(pose: Pose) -> Pose {
         pose.gaze_y,
         pose.claw_left,
         pose.claw_right,
+        pose.raise,
+        pose.point,
         pose.shake_x,
         pose.tool_x,
         pose.tool_y,
@@ -119,6 +124,7 @@ fn instance(
     pose: Pose,
 ) -> Instance {
     let pose = drawable(pose);
+    let claw = right_claw(pose);
     let (size, shelf_top) = view;
     let asleep = p.state == AgentState::Asleep;
     let (dx, dy) = offset(p, shelf_top, a, pose);
@@ -152,6 +158,7 @@ fn instance(
             pose.claw_left.to_radians(),
             pose.claw_right.to_radians(),
         ],
+        claw: [claw.x, claw.y, claw.rx, claw.ry],
     }
 }
 
@@ -188,9 +195,11 @@ pub fn instances_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use monitor_core::anim::Pose;
+    use crate::gpu::{CANVAS_H, CANVAS_W};
+    use monitor_core::anim::{pose, Pose};
     use monitor_core::persona::NAMED;
     use monitor_core::scene::layout;
+    use monitor_core::ActivityKind;
     use proptest::prelude::*;
 
     fn state() -> impl Strategy<Value = AgentState> {
@@ -289,6 +298,17 @@ mod tests {
     }
 
     #[test]
+    fn the_right_claw_reaches_the_shader_where_the_core_rule_puts_it() {
+        let pose = Pose {
+            raise: 1.0,
+            claw_right: -20.0,
+            ..Pose::REST
+        };
+        let c = right_claw(pose);
+        assert_eq!(posed(pose).claw, [c.x, c.y, c.rx, c.ry]);
+    }
+
+    #[test]
     fn a_breath_widens_and_flattens_the_shell_from_its_base() {
         let (rest, full) = (
             posed(Pose::REST),
@@ -328,6 +348,23 @@ mod tests {
     }
 
     proptest! {
+        /// At the height of its bob and at any point of its hop, the canvas holds the top of a
+        /// raised claw.
+        #[test]
+        fn a_raised_claw_stays_on_the_canvas_through_the_bob_and_the_hop(
+            n in 1usize..=32, t in any::<f64>(), hop in 0.0f32..=1.0,
+        ) {
+            let (w, h) = (CANVAS_W as f32, CANVAS_H as f32);
+            let scene = layout(w, h, (w, 0.0), &vec![AgentState::Working; n]);
+            let pose = pose(ActivityKind::Waiting, t, false);
+            let claw = right_claw(pose);
+            for c in &scene.crabs {
+                let (_, dy) = offset(c, scene.shelf_top, CrabAnim { hop, glow: 0.0 }, pose);
+                let top = c.top() + dy + (claw.y - claw.ry) * c.size;
+                prop_assert!(top >= 0.0, "{n} crabs, crab {}: {top}", c.index);
+            }
+        }
+
         #[test]
         fn instances_are_finite_ordered_and_inside_clip_space(
             w in 1.0f32..4000.0, h in 1.0f32..4000.0,

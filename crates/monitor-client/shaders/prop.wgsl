@@ -61,31 +61,50 @@ fn dots(p: vec2<f32>, phase: f32, aa: f32) -> vec4<f32> {
   return o;
 }
 
-// Two pages meeting at the spine; `turn` (0 to 1) sweeps the right page over to the left.
+// `p` folded onto the left half, for shapes whose two sides are one side mirrored.
+fn mirrored(p: vec2<f32>) -> vec2<f32> {
+  return vec2<f32>(0.5 - abs(p.x - 0.5), p.y);
+}
+
+// One page of an open book, the left one; the right is its mirror. The outer corners stand
+// higher than the spine, so the book reads by its outline.
+fn leaf(p: vec2<f32>) -> f32 {
+  let q = mirrored(p);
+  let outer_top = vec2<f32>(0.04, 0.16);
+  let spine_top = vec2<f32>(0.5, 0.38);
+  let spine_base = vec2<f32>(0.5, 0.82);
+  let outer_base = vec2<f32>(0.04, 0.62);
+  return max(max(edge(q, outer_top, spine_top), edge(q, spine_top, spine_base)),
+             max(edge(q, spine_base, outer_base), edge(q, outer_base, outer_top)));
+}
+
+// A wide open book; `turn` (0 to 1) sweeps the right page over to the left.
 fn book(p: vec2<f32>, turn: f32, aa: f32) -> vec4<f32> {
-  var o = prop_part(vec4<f32>(0.0), sd_box(p, vec2<f32>(0.5, 0.66), vec2<f32>(0.4, 0.22)), PROP_PAPER, aa);
-  o = stroke(o, p, vec2<f32>(0.5, 0.45), vec2<f32>(0.5, 0.87), 0.025, PROP_INK, aa);
-  for (var k = 0; k < 3; k = k + 1) {
-    let y = 0.56 + f32(k) * 0.1;
-    o = stroke(o, p, vec2<f32>(0.19, y), vec2<f32>(0.41, y), 0.022, PROP_INK, aa);
-    o = stroke(o, p, vec2<f32>(0.59, y), vec2<f32>(0.81, y), 0.022, PROP_INK, aa);
+  var o = prop_part(vec4<f32>(0.0), leaf(p - vec2<f32>(0.0, 0.11)), PROP_ACCENT, aa);
+  o = prop_part(o, leaf(p), PROP_PAPER, aa);
+  o = stroke(o, p, vec2<f32>(0.5, 0.38), vec2<f32>(0.5, 0.84), 0.03, PROP_INK, aa);
+  for (var k = 0; k < 2; k = k + 1) {
+    let y = f32(k) * 0.17;
+    o = stroke(o, p, vec2<f32>(0.14, 0.34 + y), vec2<f32>(0.38, 0.46 + y), 0.025, PROP_INK, aa);
+    o = stroke(o, p, vec2<f32>(0.62, 0.46 + y), vec2<f32>(0.86, 0.34 + y), 0.025, PROP_INK, aa);
   }
   if (turn > 0.0 && turn < 1.0) {
     let w = 0.4 * (1.0 - 2.0 * turn);
-    let page = sd_box(p, vec2<f32>(0.5 + w / 2.0, 0.63), vec2<f32>(abs(w) / 2.0, 0.22));
+    let page = sd_box(p, vec2<f32>(0.5 + w / 2.0, 0.52), vec2<f32>(abs(w) / 2.0, 0.22));
     o = part(o, page, PROP_PAPER, PROP_INK, 0.025, aa);
   }
   return o;
 }
 
-// Searching: the same book, under a large glass.
+// Searching: a large magnifier standing over a book lying open and flat.
 fn lens(p: vec2<f32>, aa: f32) -> vec4<f32> {
-  var o = book(p, 0.0, aa);
-  let c = vec2<f32>(0.42, 0.36);
-  o = prop_part(o, sd_capsule(p, c + vec2<f32>(0.18, 0.18), vec2<f32>(0.87, 0.82), 0.07), PROP_ACCENT, aa);
-  let glass = length(p - c) - 0.28;
-  o = prop_part(o, abs(glass) - 0.05, PROP_ACCENT, aa);
-  return over(o, PROP_RIM, 0.5 * cover(glass + 0.05, aa));
+  var o = prop_part(vec4<f32>(0.0), sd_box(p, vec2<f32>(0.36, 0.83), vec2<f32>(0.3, 0.09)), PROP_PAPER, aa);
+  o = stroke(o, p, vec2<f32>(0.36, 0.75), vec2<f32>(0.36, 0.91), 0.025, PROP_INK, aa);
+  let c = vec2<f32>(0.4, 0.34);
+  o = prop_part(o, sd_capsule(p, c + vec2<f32>(0.2, 0.2), vec2<f32>(0.87, 0.81), 0.085), PROP_ACCENT, aa);
+  let glass = length(p - c) - 0.27;
+  o = prop_part(o, abs(glass) - 0.065, PROP_ACCENT, aa);
+  return over(o, PROP_RIM, 0.35 * cover(glass + 0.065, aa));
 }
 
 fn terminal(p: vec2<f32>, phase: f32, aa: f32) -> vec4<f32> {
@@ -119,17 +138,21 @@ fn page(p: vec2<f32>, drawn: f32, shift: vec2<f32>, turn: f32, aa: f32) -> vec4<
   return stroke(o, q, tip, neck, 0.035, PROP_INK, aa);
 }
 
-// A tiny new crab.
+// A tiny new crab: two pincers held high, well apart, so it reads by its outline.
 fn hatchling(p: vec2<f32>, phase: f32, aa: f32) -> vec4<f32> {
   let q = p + vec2<f32>(0.0, 0.05 * sin(TAU * phase));
+  let m = mirrored(q);
   var o = vec4<f32>(0.0);
-  let claws = min(length(q - vec2<f32>(0.16, 0.48)), length(q - vec2<f32>(0.84, 0.48))) - 0.1;
-  o = prop_part(o, claws, PROP_ACCENT, aa);
-  o = prop_part(o, sd_ellipse(q, vec2<f32>(0.5, 0.68), vec2<f32>(0.32, 0.22)), PROP_ACCENT, aa);
-  let eyes = min(length(q - vec2<f32>(0.37, 0.34)), length(q - vec2<f32>(0.63, 0.34))) - 0.11;
+  let legs = min(sd_capsule(m, vec2<f32>(0.34, 0.76), vec2<f32>(0.12, 0.9), 0.04),
+                 sd_capsule(m, vec2<f32>(0.4, 0.8), vec2<f32>(0.3, 0.95), 0.04));
+  o = prop_part(o, min(legs, sd_capsule(m, vec2<f32>(0.34, 0.66), vec2<f32>(0.17, 0.34), 0.045)), PROP_ACCENT, aa);
+  // Each pincer is a ball with a notch cut into its top.
+  let notch = sd_capsule(m, vec2<f32>(0.19, 0.26), vec2<f32>(0.24, 0.06), 0.045);
+  o = prop_part(o, max(length(m - vec2<f32>(0.17, 0.26)) - 0.15, -notch), PROP_ACCENT, aa);
+  o = prop_part(o, sd_ellipse(q, vec2<f32>(0.5, 0.7), vec2<f32>(0.26, 0.19)), PROP_ACCENT, aa);
+  let eyes = length(m - vec2<f32>(0.4, 0.5)) - 0.09;
   o = part(o, eyes, PROP_PAPER, PROP_INK, 0.03, aa);
-  let pupils = min(length(q - vec2<f32>(0.37, 0.35)), length(q - vec2<f32>(0.63, 0.35))) - 0.045;
-  return over(o, PROP_INK, cover(pupils, aa));
+  return over(o, PROP_INK, cover(length(m - vec2<f32>(0.4, 0.51)) - 0.04, aa));
 }
 
 // A warning triangle with "!", swelling as it pops.

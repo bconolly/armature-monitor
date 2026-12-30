@@ -72,13 +72,13 @@ impl WgpuRenderer {
             .get_default_config(&adapter, width, height)
             .ok_or(Unavailable::NoDevice)?;
         surface.configure(&device, &config);
-        let crab_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4];
+        let crab_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
         let beam_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
         let pipeline = pipeline_for(
             &device,
             config.format,
             "crab",
-            shaders::CRAB,
+            &shaders::crab(),
             crab::STRIDE,
             &crab_attrs,
         );

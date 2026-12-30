@@ -6,7 +6,8 @@ fn ring(p: vec2<f32>, c: vec2<f32>, r: f32, w: f32) -> f32 {
   return abs(length(p - c) - r) - w;
 }
 
-fn accessory(o_in: vec4<f32>, p: vec2<f32>, id: f32, accent: vec3<f32>, ink: vec3<f32>, ow: f32, aa: f32) -> vec4<f32> {
+// `held` is `p` as seen by whatever the right claw holds.
+fn accessory(o_in: vec4<f32>, p: vec2<f32>, held: vec2<f32>, id: f32, accent: vec3<f32>, ink: vec3<f32>, ow: f32, aa: f32) -> vec4<f32> {
   var o = o_in;
   let el = vec2<f32>(0.41, 0.5);
   let er = vec2<f32>(0.59, 0.5);
@@ -30,9 +31,9 @@ fn accessory(o_in: vec4<f32>, p: vec2<f32>, id: f32, accent: vec3<f32>, ink: vec
   } else if (id < 3.5) {
     // Magnifier raised in the right claw.
     let c = vec2<f32>(0.8, 0.14);
-    o = part(o, sd_capsule(p, c + vec2<f32>(0.07, 0.07), vec2<f32>(0.87, 0.3), 0.022), vec3<f32>(0.45, 0.3, 0.18), ink, ow, aa);
-    o = over(o, accent, 0.45 * cover(length(p - c) - 0.1, aa));
-    o = over(o, ink, cover(ring(p, c, 0.1, 0.014), aa));
+    o = part(o, sd_capsule(held, c + vec2<f32>(0.07, 0.07), vec2<f32>(0.87, 0.3), 0.022), vec3<f32>(0.45, 0.3, 0.18), ink, ow, aa);
+    o = over(o, accent, 0.45 * cover(length(held - c) - 0.1, aa));
+    o = over(o, ink, cover(ring(held, c, 0.1, 0.014), aa));
   } else if (id < 4.5) {
     // Shield on the left claw, a visor band across the eyes.
     let sc = vec2<f32>(0.12, 0.38);
@@ -50,10 +51,10 @@ fn accessory(o_in: vec4<f32>, p: vec2<f32>, id: f32, accent: vec3<f32>, ink: vec
     wig = min(wig, sd_ellipse(p, vec2<f32>(0.7, 0.46), vec2<f32>(0.05, 0.09)));
     o = part(o, wig, accent, ink, ow, aa);
     let wood = vec3<f32>(0.55, 0.35, 0.2);
-    o = part(o, sd_capsule(p, vec2<f32>(0.9, 0.3), vec2<f32>(0.9, 0.12), 0.018), wood, ink, ow, aa);
-    o = part(o, sd_capsule(p, vec2<f32>(0.81, 0.1), vec2<f32>(0.97, 0.1), 0.05), wood * 1.15, ink, ow, aa);
+    o = part(o, sd_capsule(held, vec2<f32>(0.9, 0.3), vec2<f32>(0.9, 0.12), 0.018), wood, ink, ow, aa);
+    o = part(o, sd_capsule(held, vec2<f32>(0.81, 0.1), vec2<f32>(0.97, 0.1), 0.05), wood * 1.15, ink, ow, aa);
   } else {
-    o = accessory_extra(o, p, id, accent, ink, ow, aa);
+    o = accessory_extra(o, p, held, id, accent, ink, ow, aa);
   }
   return o;
 }
