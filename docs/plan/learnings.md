@@ -5,3 +5,4 @@ Lasting corrections the owner chose to keep. Only the owner's own message or car
 Format, one line each:
 `- L<n> (dd/mm/yyyy, scope: <narrowest scope>): <one sentence in the owner's words>`
 
+- L1 (30/12/2026, scope: this project, before any push): Clean out any of the local hostname or memory info from any of the commits before pushing
