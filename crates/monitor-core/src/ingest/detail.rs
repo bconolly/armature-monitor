@@ -1,9 +1,10 @@
 //! What one transcript line or hook body shows its agent doing, and the only
 //! text from a tool input that may go to the browser with it. Pure, no IO.
 
-use super::extract::{cleaned, cleaned_by, denied_path, scannable, tool_id};
+use super::extract::{cleaned, cleaned_by, denied_path, scannable, tool_id, MAIN_AGENT};
 use crate::activity_kind::{line_kind, Observation, Signal, ToolLink};
 use crate::redact::{invisible, redact_body, MARK};
+use crate::Event;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -119,7 +120,7 @@ fn first_line<'a>(raw: &str, redacted: &'a str) -> &'a str {
 }
 
 /// One thing a transcript line or hook body says happened. Names, ids and inputs
-/// are raw: [`observation`] cleans whatever it forwards.
+/// are raw: [`activity`] cleans whatever it forwards.
 pub(crate) enum Fact<'a> {
     Thinking,
     ToolUse {
@@ -145,11 +146,24 @@ impl<'a> Fact<'a> {
     }
 }
 
-/// The kind, detail and tool link of one record. Both ingest paths build them
-/// here, so both give the same kind and the same redaction. A record links one
-/// tool: the one that gave the kind, else the newest used, else the failed or
-/// newest finished.
-pub(crate) fn observation(main: bool, facts: &[Fact]) -> Observation {
+/// The activity event of one record. Both ingest paths build it only here, so
+/// both give the same kind and redaction, and neither can give a detail to a
+/// kind that may not carry one.
+pub(crate) fn activity(agent: &str, ts_ms: u64, facts: &[Fact]) -> Event {
+    let Observation { kind, detail, tool } = observation(agent == MAIN_AGENT, facts);
+    Event::Activity {
+        agent: agent.to_string(),
+        ts_ms,
+        kind,
+        detail,
+        tool,
+    }
+}
+
+/// The kind, detail and tool link of one record. A record links one tool: the
+/// one that gave the kind, else the newest used, else the failed or newest
+/// finished.
+fn observation(main: bool, facts: &[Fact]) -> Observation {
     let signals: Vec<Signal> = facts.iter().filter_map(Fact::signal).collect();
     let kind = line_kind(main, &signals);
     let uses = facts.iter().filter_map(|f| match *f {
@@ -181,7 +195,7 @@ pub(crate) fn observation(main: bool, facts: &[Fact]) -> Observation {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ingest::fake_secret;
     use crate::redact::visible::tests::{has_cf, leaks, noisy};
@@ -411,25 +425,25 @@ mod tests {
         }
     }
 
-    mod transcript {
+    pub(crate) mod transcript {
         use super::*;
         use crate::ingest::extract::tests::{tool_line, AID, T};
         use crate::ingest::extract::{Extractor, MAX_ID_CHARS};
-        use crate::{Event, Snapshot, ToolLink};
+        use crate::{Snapshot, ToolLink};
         use ActivityKind::*;
 
         type Seen = (ActivityKind, Option<String>, Option<ToolLink>);
 
-        fn line(ty: &str, content: Value) -> Value {
+        pub(crate) fn line(ty: &str, content: Value) -> Value {
             json!({"type":ty,"timestamp":T,"message":{"content":content}})
         }
 
-        fn use_line(name: &str, id: &str, input: Value) -> Value {
+        pub(crate) fn use_line(name: &str, id: &str, input: Value) -> Value {
             let block = json!({"type":"tool_use","id":id,"name":name,"input":input});
             tool_line(None, Some(T), block)
         }
 
-        fn result_line(id: &str, failed: bool) -> Value {
+        pub(crate) fn result_line(id: &str, failed: bool) -> Value {
             line(
                 "user",
                 json!([{"type":"tool_result","tool_use_id":id,"is_error":failed,"content":"out"}]),

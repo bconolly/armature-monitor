@@ -7,7 +7,7 @@
 //! Only `user` and `assistant` lines are read. Edit events come from the
 //! assistant `tool_use` input alone, never from `toolUseResult`.
 
-use super::detail::{observation, Fact};
+use super::detail::{activity, Fact};
 use crate::redact::{invisible, path_denied, redact, redact_line, Redacted, MAX_SCANNED_BYTES};
 use crate::{Edit, EditSource, Event};
 use serde_json::Value;
@@ -29,7 +29,8 @@ pub const MAIN_AGENT: &str = "main";
 pub const UNNAMED_AGENT: &str = "subagent";
 
 const MAX_NAME_CHARS: usize = 64;
-pub(crate) const MAX_ID_CHARS: usize = 128;
+/// Longest tool id forwarded.
+pub const MAX_ID_CHARS: usize = 128;
 const MAX_PATH_CHARS: usize = 512;
 /// Longest tool name shown; real names (including `mcp__server__tool`) are shorter.
 const MAX_TOOL_CHARS: usize = 64;
@@ -399,14 +400,7 @@ impl Extractor {
             return Vec::new();
         };
         let facts = facts_of(ty == Some("user"), &v, blocks);
-        let doing = observation(agent == MAIN_AGENT, &facts);
-        let mut out = vec![Event::Activity {
-            agent: agent.clone(),
-            ts_ms,
-            kind: doing.kind,
-            detail: doing.detail,
-            tool: doing.tool,
-        }];
+        let mut out = vec![activity(&agent, ts_ms, &facts)];
         if ty == Some("assistant") {
             for b in blocks.iter().filter(|b| b["type"] == "tool_use") {
                 if let Some(name) = tool_name(b) {
