@@ -93,7 +93,37 @@ AC-63 beam only while editing
 AC-64 see the performance note above.
 
 AC-65 real-session screenshot
-  Not done yet.
+  Image: docs/proof/sc-real-session.png (1440x1100), one real Claude Code 2.1.358 session, nothing faked
+  or edited. The release build with the committed web/dist watched only a throwaway git repo (sc7demo,
+  in the temp area) holding a small plan and three project subagents: developer, code-reviewer and
+  architect. No hook was used, so activity came from the transcripts. The one session was run as
+
+    claude -p "<prompt>" --model sonnet --setting-sources project,local --strict-mcp-config
+      --tools Agent,Read,Grep,Edit,Write,Bash --permission-mode acceptEdits
+      --allowedTools "Agent,Read,Grep,Bash(ping -c 20 127.0.0.1)" --max-budget-usd 2
+
+  with CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 in a clean environment. The prompt asked for the three
+  subagents at once: developer adds six small functions, code-reviewer greps and reads, architect runs
+  the ping and writes a short design note. It exited 0.
+
+  Roster labels read from the DOM immediately before and after the capture, identical both times:
+    main            working    using Agent  delegating
+    developer       working    using Read   reading /private/tmp/claude-501/sc7demo/src/lib.rs
+    code-reviewer   reviewing  using Read   searching for fn
+    architect       working    using Bash   running ping -c 20 127.0.0.1
+  Four distinct kinds at once: delegating, reading, searching, running. The scene shows the matching
+  props (open book, magnifier, terminal) and dashed spawn links from main to the three subagents.
+  No WebGPU alert and no console error.
+
+  Limits
+  - code-reviewer shows "using Read" beside "searching for fn": the activity words hold a kind for at
+    least 1.5 s (AC-56) while the tool name changes at once.
+  - The frame was taken before the first edit, so "Recent edits" is empty and editing is not in it.
+    "editing src/lib.rs" did appear in the DOM later in the same session.
+  - Later the architect showed "tool failed" while its command was the latest one; the cause was not
+    checked. docs/design.md was written afterwards.
+  - The read path is the throwaway repo's absolute temp path, including the numeric user id 501.
+  - The task list reads "not started" for all three: the scratch progress file was not updated.
 
 Test runs (all 1272 tests passed)
   monitor-core and monitor-client               894
