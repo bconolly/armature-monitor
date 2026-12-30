@@ -76,6 +76,7 @@ Mockups: `docs/plan/mockups/` (screenshots in `docs/plan/mockups/screenshots/`).
 - AC-64: Tests that look at processes work inside the Bash sandbox without `ps` or `pgrep`: they find a monitor by who holds its lock file and read a process group with `lsof`. The clean-up leaves no monitor running, sandboxed or not. The nine affected `plugin_e2e` tests and `the_detached_child_gets_a_cleared_environment_its_own_group_and_null_stdio` fail inside the sandbox before the fix and pass inside and outside it after, and the full suite passes. The check that a monitor follows the session the hook named is made on what the monitor serves, not on its command line. No test is deleted, skipped or weakened.
 - AC-65: Browser tests run inside the Bash sandbox on macOS with a pinned `chrome-headless-shell`, and with normal Chrome everywhere else. The regression tests `a_sandboxed_mac_launch_uses_the_pinned_shell_and_flags` and `a_sandboxed_mac_launch_without_the_shell_fails_and_names_the_script` pass, they fail for the reported bug before the fix, and the full suite passes. A missing shell inside the sandbox is a failure that names the download script, never a skip. The four `browser_s4` drawing tests really draw there. The download script refuses a file whose SHA-256 is not `8f64b835cbc04ab0a6f6cf014fcf5b1acd97bc386045e96d5e3d8fddc9714a54` and leaves nothing installed. No test is deleted, skipped or weakened.
 - AC-66: With the two settings documented in the README, `cargo nextest run --locked --workspace` passes on the owner's Mac inside the sandbox and outside it, no monitor or test Chrome process is left behind, and `bash .github/scripts/check-sandbox.sh` still passes inside. A test that only misses a time limit in the full run and passes when run again is listed by name in `deferred.md`; no limit is loosened. No product code changes.
+- AC-67: The regression test `lsof_tells_who_runs_a_program_who_holds_a_file_and_when_they_are_gone` passes, it fails for the reported bug before the fix, and the full suite passes. It runs its fresh copy of the monitor once to the end before the start whose file name it removes, so macOS does not stop that monitor. If an assertion fails, the test still stops both monitors it started. The check that a running program is found by its second name after the first is gone stays. No test is deleted, skipped or weakened. No product code changes.
 
 ## Architecture
 
@@ -195,6 +196,7 @@ SH Hardening holds the deferred review findings the owner planned (T47 to T69). 
 | FIX-11 | BUG-11 Socket folders in the sandbox | AC-63 | One shared short-folder helper for tests that follows the sandbox's temp folder | crates/monitor-server/tests/common/short_dir.rs, crates/monitor-server/src/main.rs, crates/monitor-server/src/app/control.rs, crates/monitor-server/src/app/managed.rs, crates/monitor-server/src/adapters/instance.rs, crates/monitor-server/tests/managed_process.rs, crates/monitor-server/tests/plugin_e2e.rs | 120 | for any temp path and either sandbox state the base is the temp path when sandboxed and `/tmp` when not | planned |
 | FIX-12 | BUG-12 Process checks in the sandbox | AC-64 | Find and stop test processes without ps or pgrep | crates/monitor-server/tests/plugin_e2e.rs, crates/monitor-server/tests/plugin_support/mod.rs, crates/monitor-server/src/adapters/spawn.rs, crates/monitor-server/tests/browser_s4.rs | 300 | the `lsof` output parser never panics on any text and returns only positive process ids | planned |
 | FIX-13 | BUG-13 Browser tests in the sandbox | AC-65, AC-66 | Pinned headless shell for sandboxed Mac runs, its download script and the README section | crates/monitor-server/tests/common/browser.rs, crates/monitor-server/tests/browser_smoke.rs, crates/monitor-server/tests/scripts.rs, scripts/get-test-chrome.sh, README.md, docs/dev/browser-tests.md, docs/plan/dependencies.md, docs/plan/security.md, docs/proof/sandbox-tests.txt | 380 | for any sandbox state, system and flag list, the sandbox-only flags appear exactly when sandboxed on macOS, and the software drawing flags never appear with `DisableGpu` | planned |
+| FIX-14 | BUG-14 Fresh copy killed by macOS | AC-67 | Run the copied monitor once before the test removes its name, and stop both test monitors when the test fails | crates/monitor-server/tests/plugin_e2e.rs | 60 | n/a: test-only change around one real process; no pure logic | planned |
 | T70 | S7 Claude Code plugin | AC-52, AC-53, AC-55, AC-56, AC-57 | Spike: Claude Code plugin and hook mechanics | docs/dev/plugin-mechanics.md | 120 | n/a: spike; records mechanics, field names and a yes or no per question, never session content | planned |
 | T71 | S7 Claude Code plugin | AC-55, AC-56, AC-60 | Control protocol and hook input parsers | crates/monitor-core/src/plugin/{mod,control,hook_input}.rs | 320 | `parse(format(r)) == r` for every request; `parse` never panics on arbitrary bytes and refuses input over 256 bytes; a session id is accepted if and only if it matches `[A-Za-z0-9-]{1,64}`; the hook input parser never panics, refuses input over 64 KiB, never returns `transcript_path`, and returns a project only when it is an absolute path with no NUL | planned |
 | T72 | S7 Claude Code plugin | AC-54, AC-55 | Instance lifecycle and instance key | crates/monitor-core/src/plugin/{instance,key}.rs | 300 | transitions stay legal; `Stopped` is terminal; never `Stopped` while a session is attached unless the idle limit passed (D-14); `Attach` in `Draining` returns to `Attached`; `Detach` of an unknown id changes nothing; `Attach` is idempotent; the attached set never exceeds 64; the key is total, deterministic and 24 lowercase hex, and the full 40-hex key is what `attach` checks | planned |
@@ -222,6 +224,14 @@ Bug: `cargo nextest run --workspace` fails 248 of 1,357 tests inside the Bash sa
 - FIX-12 stops for the owner if `lsof` inside the sandbox cannot show who holds a monitor's lock file. So far only `lsof` on a process's own files has been tried there.
 - FIX-13 downloads `chrome-headless-shell` 159.0.8154.112 for `mac-arm64` from Google's Chrome for Testing store (105,866,992 bytes) into `target/`. The owner runs the script once, outside the sandbox. Sandbox flags: `--single-process --enable-unsafe-webgpu --use-webgpu-adapter=swiftshader --use-angle=swiftshader`, the last three left out with `DisableGpu`.
 - Not covered: Linux and Windows sandboxes, and Intel Macs.
+
+### Fresh copy killed by macOS (BUG-14)
+
+Bug: the test in AC-67 failed in one of five full runs inside the sandbox on the owner's Mac on 30/12/2026 (one other failed run lost its test names). macOS stops a freshly copied program whose file name is removed right after its first start. Measured inside the sandbox: 120 of 120 copies stopped when the name was removed 0.05 s after the first start, 0 of 320 when the copy had been run once first.
+
+- Red step: the failing-before and passing-after runs are made on the owner's Mac, because Linux does not stop the copy.
+- FIX-14 also closes FIX-12-sec-2: the failed run left one test monitor running.
+- `docs/proof/sandbox-tests.txt`, listed in FIX-13, is written after these runs.
 
 ### Deferred finding ids per task
 
@@ -257,13 +267,13 @@ Choices made where a finding offered options (the owner may overturn any before 
 
 ## Deferred acceptance criteria
 
-None. Every AC from AC-1 to AC-66 is owned by a task above.
+None. Every AC from AC-1 to AC-67 is owned by a task above.
 
 ## Planning gate checklist
 
 - [x] Intent framed through the interview: `docs/plan/intent.md`, owner confirmed 02/12/2026
 - [x] UX mocked up: `docs/plan/mockups/` and screenshots, owner approved
-- [x] Goals and acceptance criteria written from the mockups: AC-1 to AC-66 above, all owned (check-owners.sh)
+- [x] Goals and acceptance criteria written from the mockups: AC-1 to AC-67 above, all owned (check-owners.sh)
 - [x] Architecture uses DDD and vertical slices: bounded contexts and slices S1 to S7 in `architecture.md`; SH Hardening (deferred findings, no new boundary) is in this plan only
 - [x] SOLID principles applied: logic in the domain crate, ports and adapters, fakes per port
 - [x] ACID transactions wherever there is a data store: no database; each plan-document write and the approval transaction are atomic (temp file, sync, rename) under a mutex with compare-and-write and crash ordering (T23, T25, T46)

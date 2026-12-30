@@ -21,7 +21,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -640,10 +640,20 @@ fn no_monitor_outlives_its_site() {
     });
 }
 
+/// A child that is killed and collected when dropped, so a failed assertion leaves none.
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// A process running `program`, which serves a temp project until it is killed, with `file`
 /// open as its input.
-fn serving(program: &Path, dir: &Path, file: &Path) -> std::process::Child {
-    Command::new(program)
+fn serving(program: &Path, dir: &Path, file: &Path) -> KillOnDrop {
+    let child = Command::new(program)
         .args(["--port", "0", "--project"])
         .arg(dir)
         .arg("--claude-home")
@@ -653,7 +663,8 @@ fn serving(program: &Path, dir: &Path, file: &Path) -> std::process::Child {
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
-        .unwrap()
+        .unwrap();
+    KillOnDrop(child)
 }
 
 // The site's own lookups, on real processes and on any system, not only where the plugin runs.
@@ -668,31 +679,41 @@ fn lsof_tells_who_runs_a_program_who_holds_a_file_and_when_they_are_gone() {
     let (program, link, lock) = (dir.join("monitor"), dir.join("link"), dir.join("x.lock"));
     assert_eq!(lsof::running(&program), Ok(vec![]), "not downloaded yet");
     std::fs::copy(REAL, &program).unwrap();
+    // macOS kills a fresh copy whose name is removed right after its first start, so the
+    // first start is this one: a bad argument makes it run to the end at once.
+    let first = Command::new(&program)
+        .arg("--no-such-flag")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(first.code(), Some(2), "the first run: {first:?}");
     std::fs::write(&lock, "").unwrap();
     assert_eq!(lsof::holders(&lock), Ok(vec![]));
 
     let mut run = serving(&program, &dir, &lock);
     // Another program that only reads the file.
     let mut reader = serving(Path::new(REAL), &dir, &program);
-    assert_eq!(lsof::running(&program), Ok(vec![run.id()]));
-    assert!(lsof::holders(&program).unwrap().contains(&reader.id()));
-    assert_eq!(lsof::holders(&lock), Ok(vec![run.id()]));
-    assert_eq!(lsof::group_members(run.id()), Ok(vec![run.id()]));
-    assert_eq!(lsof::lsof_group_members(run.id()), Ok(vec![run.id()]));
+    assert_eq!(lsof::running(&program), Ok(vec![run.0.id()]));
+    assert!(lsof::holders(&program).unwrap().contains(&reader.0.id()));
+    assert_eq!(lsof::holders(&lock), Ok(vec![run.0.id()]));
+    assert_eq!(lsof::group_members(run.0.id()), Ok(vec![run.0.id()]));
+    assert_eq!(lsof::lsof_group_members(run.0.id()), Ok(vec![run.0.id()]));
 
     // Found by a second name after the first is gone, as after a site's folder is removed.
     std::fs::hard_link(&program, &link).unwrap();
     std::fs::remove_file(&program).unwrap();
-    assert_eq!(lsof::running(&link), Ok(vec![run.id()]));
+    assert_eq!(lsof::running(&link), Ok(vec![run.0.id()]));
 
     // Not yet collected by its parent, it is already gone to every lookup.
-    run.kill().unwrap();
+    run.0.kill().unwrap();
     wait_for("the process to go", 10, || {
-        lsof::running(&link) == Ok(vec![]) && lsof::group_members(run.id()) == Ok(vec![])
+        lsof::running(&link) == Ok(vec![]) && lsof::group_members(run.0.id()) == Ok(vec![])
     });
-    assert_eq!(lsof::lsof_group_members(run.id()), Ok(vec![]));
+    assert_eq!(lsof::lsof_group_members(run.0.id()), Ok(vec![]));
     assert_eq!(lsof::holders(&lock), Ok(vec![]));
-    run.wait().unwrap();
-    reader.kill().unwrap();
-    reader.wait().unwrap();
+    run.0.wait().unwrap();
+    reader.0.kill().unwrap();
+    reader.0.wait().unwrap();
 }
