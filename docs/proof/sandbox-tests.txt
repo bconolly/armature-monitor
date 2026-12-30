@@ -1,0 +1,49 @@
+Tests inside Claude Code's Bash sandbox, on the owner's Mac (AC-63 to AC-67)
+30/12/2026. Times are UTC. "inside" is a command run by Claude Code's Bash tool with
+SANDBOX_RUNTIME=1; "outside" is the same command with no sandbox.
+
+macOS 27.2.1 (26B131), Apple M1 Pro, Claude Code 2.1.358, cargo-nextest 0.9.152,
+chrome-headless-shell 159.0.8154.112.
+Settings, in the Git-ignored .claude/settings.local.json only:
+  sandbox.network.allowLocalBinding: true
+  sandbox.network.allowUnixSockets: ["/private/tmp/claude-501"]
+Full suite: cargo nextest run --locked --workspace --no-fail-fast
+
+Before BUG-11 to BUG-13 (29/12/2026): 248 of 1,357 failed inside, 0 failed outside.
+
+After BUG-13, commit c049949e0d7617733189d1de6b3bb191da7de38b
+02:10:37  outside, full suite       exit 0    1378 tests run: 1378 passed (1 slow), 0 skipped
+02:10:46  inside, check-sandbox.sh  exit 0    7 passed, 0 failed
+02:12:39  inside, full suite 1      exit 100  summary and failed names lost: the output was cut
+02:16:07  inside, browser_s4        exit 0    9 tests run: 9 passed, 0 skipped, no SKIP line
+02:17:10  inside, full suite 2      exit 100  1378 tests run: 1377 passed (1 slow), 1 failed, 0 skipped
+02:28:44  inside, full suite 3      exit 0    1378 tests run: 1378 passed, 0 skipped
+02:30:45  inside, full suite 4      exit 0    1378 tests run: 1378 passed, 0 skipped
+02:41:01  inside, full suite 5      exit 0    1378 tests run: 1378 passed (1 slow), 0 skipped
+
+The failure in run 2 is BUG-14, in
+lsof_tells_who_runs_a_program_who_holds_a_file_and_when_they_are_gone:
+  crates/monitor-server/tests/plugin_e2e.rs:686  left: Ok([])  right: Ok([31829])
+macOS had stopped the monitor: syspolicyd logged "Terminating process" for pid 31829.
+What failed in run 1 is not known.
+
+Fresh copies of the monitor stopped by macOS, inside, by how the file name was removed
+  0.05 s after the first start                          120 of 120
+  0.05 s after a second start, copy run once before       0 of 320
+Every stopped copy had a "Terminating process" line in the macOS log; none of the others had.
+
+After BUG-14, commit eac7a474f26228e954a3e424c3d46c45e9f24f30
+The one test, repeated (old is the test at c049949)
+  old,   inside, one at a time     0 of 100 failed
+  fixed, inside, one at a time     0 of 100 failed
+  fixed, outside, one at a time    0 of 30 failed
+  old,   inside, 8 at once        61 of 400 failed, each leaving one monitor running
+  fixed, inside, 8 at once         0 of 400 failed, no monitor left running
+02:55:11  inside, full suite 1      exit 0    1378 tests run: 1378 passed, 0 skipped
+02:57:27  inside, full suite 2      exit 0    1378 tests run: 1378 passed, 0 skipped
+02:59:23  outside, full suite       exit 0    1378 tests run: 1378 passed (1 slow), 0 skipped
+02:59:23  inside, check-sandbox.sh  exit 0    7 passed, 0 failed
+No monitor or test Chrome process was left running.
+
+Not covered: other Macs or macOS versions, Intel Macs, and Linux or Windows sandboxes. The
+clean-up after a failed assertion was shown on Linux with a forced failure, not on the Mac.
