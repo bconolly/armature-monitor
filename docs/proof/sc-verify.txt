@@ -1,4 +1,4 @@
-SC VERIFY (T76): crab activity. Rebuilt client, performance note, criteria and tests.
+SC VERIFY (T91): crab activity. Rebuilt client, performance note, criteria and tests.
 
 Rebuild
   web/dist was rebuilt with scripts/build.sh (wasm-bindgen 0.2.129) and committed with web/dist.sha256.
@@ -6,7 +6,7 @@ Rebuild
   and props. Neither built file holds a home path, user name or host name; registry paths are remapped
   to /cargo.
 
-AC-64 performance note
+AC-81 performance note
   Budget, accepted by the owner on 30/12/2026, each at p95: time between drawn frames at most 35 ms,
   and main-thread animation work at most 8 ms per drawn frame. Measured again with the larger claws and
   props: 33.4 ms and 0.3 ms, for six agents and for 32: MET.
@@ -29,7 +29,7 @@ AC-64 performance note
   Work in a callback skipped by the cap       900     0.0   0.1   0.3  900     0.0   0.1   0.3
 
   The 32 agent run is the six above and 25 more, each with one of the same six tool calls; it is the
-  most the scene draws, beyond what AC-64 asks.
+  most the scene draws, beyond what AC-81 asks.
 
   Reading: the loop held the 30 frames a second cap with no late frame in either sample, and the work
   per frame is a small part of the 33.3 ms between frames.
@@ -49,30 +49,30 @@ Proof screenshots (FAKE DATA, not a real session)
   to the scene and the roster. Roster labels were the same just before and after each capture.
 
 SC criteria, the tests and screenshots that prove them
-AC-50 idle loop (monitor-core anim::tests, monitor-client gpu::anim)
+AC-67 idle loop (monitor-core anim::tests, monitor-client gpu::anim)
   the_idle_loop_bobs_blinks_and_taps, the_idle_bob_repeats_every_period_and_stays_small,
   a_sleeper_breathes_slower_and_floats_its_z, each_kind_moves_as_the_mockup_draws_it,
   crabs_with_different_keys_do_not_bob_as_one, each_crab_moves_by_its_state_and_kind,
   frames_are_drawn_about_thirty_times_a_second
-  sc-ac50-awake-and-asleep.png: developer and code-reviewer awake, reader and architect asleep on the
+  sc-ac67-awake-and-asleep.png: developer and code-reviewer awake, reader and architect asleep on the
   bench, smaller, greyed, eyes shut, each with a "z". A still image cannot show the loop itself.
-AC-51 one kind per awake agent (monitor-core activity_kind, event)
+AC-68 one kind per awake agent (monitor-core activity_kind, event)
   the row_* table tests, priority_runs_error_delegating_editing_running_searching_reading_thinking,
   any_line_sequence_yields_exactly_one_kind_and_holds_are_never_shortened,
   only_the_main_agent_waits_for_the_owner
-AC-52 redacted detail (monitor-core ingest::detail and ingest::hook, monitor-server http::ws)
+AC-69 redacted detail (monitor-core ingest::detail and ingest::hook, monitor-server http::ws)
   detail_comes_only_from_the_four_tools, only_the_allowed_field_is_forwarded_and_no_planted_secret_is,
   redaction_runs_before_the_cap, a_denied_path_never_shows, any_input_gives_a_short_clean_detail_or_none,
   a_hook_and_the_transcript_show_a_tool_input_the_same_way, a_field_ac_52_does_not_name_never_reaches_an_event,
   delta_and_snapshot_frames_carry_the_allowed_detail_and_no_planted_secret,
   hook_frames_carry_the_allowed_detail_and_no_planted_secret
-AC-53 thinking from the block's presence only
+AC-70 thinking from the block's presence only
   thinking_and_the_end_of_a_turn_are_read_from_the_line,
   delta_and_snapshot_frames_carry_the_allowed_detail_and_no_planted_secret
-AC-54 DOM labels (monitor-client roster, browser_s2)
+AC-71 DOM labels (monitor-client roster, browser_s2)
   the a_*_crab_is_labelled_* tests, a_sleeping_or_done_crab_has_no_activity_words,
   each_crab_is_labelled_with_its_activity_and_the_live_region_never_speaks_a_detail
-AC-55 poses and props (monitor-client gpu, monitor-core anim, props and scene)
+AC-72 poses and props (monitor-client gpu, monitor-core anim, props and scene)
   each_kind_draws_its_own_shape_even_at_rest_and_idle_draws_none, props_keep_clear_of_accessories_and_each_other,
   a_frame_has_one_prop_per_kind_and_a_beam_only_for_editing,
   a_still_waiting_claw_is_raised_and_a_still_delegating_one_points_out,
@@ -81,8 +81,8 @@ AC-55 poses and props (monitor-client gpu, monitor-core anim, props and scene)
   props_stay_big_enough_to_read_with_the_most_agents_awake, no_other_column_count_would_draw_the_crowd_larger,
   the_right_claw_reaches_the_shader_where_the_core_rule_puts_it,
   a_raised_claw_stays_on_the_canvas_through_the_bob_and_the_hop
-  sc-ac55-kinds-1440.png and sc-ac55-kinds-390.png: nine crabs at viewport widths 1440px and 390px.
-  sc-ac55-smallest-1440.png and sc-ac55-smallest-390.png: 32 awake crabs, the most the scene draws,
+  sc-ac72-kinds-1440.png and sc-ac72-kinds-390.png: nine crabs at viewport widths 1440px and 390px.
+  sc-ac72-smallest-1440.png and sc-ac72-smallest-390.png: 32 awake crabs, the most the scene draws,
   so the smallest crabs it draws awake. Main waits; the other 31 cycle through the seven other kinds.
 
   Sizes in screen pixels at device scale 1, computed from the layout and the claw curves:
@@ -117,46 +117,46 @@ AC-55 poses and props (monitor-client gpu, monitor-core anim, props and scene)
   raised claw or prop touches its edge in these images, and the two canvas tests above cover every
   crowd size.
   Error held for 4s: each capture fails the command again just before the shot.
-AC-56 holds (activity_kind)
+AC-73 holds (activity_kind)
   a_quick_result_leaves_the_kind_up_for_the_hold, a_change_after_the_hold_shows_at_once,
   an_error_shows_for_four_seconds_then_returns_to_the_current_kind
-AC-57 spawn link (monitor-client gpu, monitor-core props)
+AC-74 spawn link (monitor-client gpu, monitor-core props)
   a_spawn_seen_in_the_event_stream_is_linked_to_its_parent_until_it_is_six_seconds_old,
   a_link_is_drawn_only_while_the_spawn_is_under_six_seconds_old, the_link_lasts_under_six_seconds
-  sc-ac57-link.png: main delegating, with a dashed link to the developer that woke 1.35 s earlier.
-  sc-ac57-after-6s.png: the same scene at 7.86 s, main still delegating, no link; the frame loop was
+  sc-ac74-link.png: main delegating, with a dashed link to the developer that woke 1.35 s earlier.
+  sc-ac74-after-6s.png: the same scene at 7.86 s, main still delegating, no link; the frame loop was
   still running, so the link went because of its age. The small crab beside main is the delegating
   prop, not a second agent. The hop-in is motion and is not in either still.
-AC-58 silence ends in asleep (event)
+AC-75 silence ends in asleep (event)
   silence_past_the_window_is_asleep_with_no_kind_whatever_came_last,
   a_snapshot_left_silent_past_the_window_has_no_kind
-AC-59 live region (monitor-core announce, monitor-client roster, browser_s2)
+AC-76 live region (monitor-core announce, monitor-client roster, browser_s2)
   only_changes_into_the_four_kinds_are_announced, one_agent_is_never_spoken_of_twice_within_the_gap,
   a_rapid_event_stream_is_announced_sparingly_and_without_any_detail,
   no_event_stream_speaks_a_detail_or_one_agent_twice_within_the_gap
-AC-60 not by colour alone
+AC-77 not by colour alone
   every_kind_but_idle_has_a_prop_of_its_own_and_a_sleeper_only_the_z,
   each_kind_has_its_own_words_with_detail_only_where_allowed
-  sc-ac60-kinds-greyscale.png: the nine-crab scene with a CSS greyscale filter. Each of the eight
+  sc-ac77-kinds-greyscale.png: the nine-crab scene with a CSS greyscale filter. Each of the eight
   non-idle kinds keeps its own prop shape and its own words; idle has neither.
-AC-61 reduced motion
+AC-78 reduced motion
   every_pose_curve_rests_under_reduced_motion, resting_poses_still_tell_waiting_delegating_and_thinking_apart,
   a_link_is_a_dashed_line_between_the_two_crabs_even_when_still,
   reduced_motion_schedules_no_frames_and_draws_a_solid_beam_at_once (browser_s4)
-  sc-ac61-reduced-motion.png: the nine-crab scene with prefers-reduced-motion emulated. All eight
+  sc-ac78-reduced-motion.png: the nine-crab scene with prefers-reduced-motion emulated. All eight
   props show at rest and the beam is solid. No animation frame was requested over 2 s. The pose limits
-  under AC-55 apply here too.
-AC-62 contrast (monitor-core tests/contrast_tokens.rs)
+  under AC-72 apply here too.
+AC-79 contrast (monitor-core tests/contrast_tokens.rs)
   every_text_pair_is_at_least_4_5_to_1, every_non_text_pair_is_at_least_3_to_1,
   token_file_agrees_with_the_palette
-AC-63 beam only while editing
+AC-80 beam only while editing
   a_beam_follows_the_editing_kind_and_nothing_else, beam_only_for_writing_crab_ending_at_anchor,
   a_beam_passes_above_the_claws_of_the_crab_beside_the_writer
   The beam now starts at the top right corner of the page being written, so the larger page does not
   cover it and it passes above the crab beside the writer.
-AC-64 see the performance note above.
+AC-81 see the performance note above.
 
-AC-65 real-session screenshot
+AC-82 real-session screenshot
   Image: docs/proof/sc-real-session.png (1440x1100), one real Claude Code 2.1.358 session, nothing faked
   or edited. The release build with the committed web/dist watched only a throwaway git repo (sc7demo,
   in the temp area) holding a small plan and three project subagents: developer, code-reviewer and
@@ -181,7 +181,7 @@ AC-65 real-session screenshot
 
   Limits
   - code-reviewer shows "using Read" beside "searching for fn": the activity words hold a kind for at
-    least 1.5 s (AC-56) while the tool name changes at once.
+    least 1.5 s (AC-73) while the tool name changes at once.
   - The frame was taken before the first edit, so "Recent edits" is empty and editing is not in it.
     "editing src/lib.rs" did appear in the DOM later in the same session.
   - Later the architect showed "tool failed" while its command was the latest one; the cause was not

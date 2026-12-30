@@ -420,7 +420,7 @@ mod tests {
         }
     }
 
-    /// AC-52 and AC-53 at the wire: what the browser is sent for planted transcript lines,
+    /// AC-69 and AC-70 at the wire: what the browser is sent for planted transcript lines,
     /// as deltas and as the snapshot a late viewer gets.
     #[test]
     fn delta_and_snapshot_frames_carry_the_allowed_detail_and_no_planted_secret() {
