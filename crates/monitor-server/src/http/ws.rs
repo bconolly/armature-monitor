@@ -240,7 +240,7 @@ async fn serve(mut socket: impl Peer, state: StateHandle, _slot: OwnedSemaphoreP
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::state::{spawn_state_with, StateHandle};
+    use crate::app::state::{spawn_state_with, State, StateHandle};
     use axum::extract::ws::Message as Frame;
     use futures_util::{SinkExt, StreamExt};
     use monitor_core::{Edit, Event};
@@ -340,6 +340,139 @@ mod tests {
             new: "x".into(),
             ts_ms: 1,
         })
+    }
+
+    /// The time of every planted record.
+    const TS: &str = "2026-01-01T10:00:00.000Z";
+
+    /// Built from pieces so no secret-shaped literal sits in the source.
+    fn planted_secret() -> String {
+        ["sk", "_live_", &"X".repeat(24)].concat()
+    }
+
+    /// The delta frames for `batches` of events, and a snapshot frame taken after each
+    /// batch, because a snapshot keeps only the newest activity.
+    fn wire_frames(batches: impl Iterator<Item = Vec<Event>>) -> (String, String) {
+        let mut state = State::new(30_000);
+        let mut sub = state.subscribe();
+        state.tick(monitor_core::ingest::extract::parse_ts(TS).unwrap());
+        let mut snapshots = String::new();
+        for events in batches {
+            state.observed(events);
+            snapshots.extend(snapshot_frame(&state.subscribe()));
+        }
+        let mut deltas = String::new();
+        while let Ok(d) = sub.rx.try_recv() {
+            deltas.extend(delta_frame(d.seq, &d.event));
+        }
+        (deltas, snapshots)
+    }
+
+    /// The same at the wire for hook bodies, with the secret planted in every field.
+    #[test]
+    fn hook_frames_carry_the_allowed_detail_and_no_planted_secret() {
+        let secret = planted_secret();
+        let at = |place: &str| format!("{place} {secret}");
+        let long_id = format!("{} {}", "i".repeat(100), at("ID"));
+        let body = |event: &str, tool: &str, id: &str| {
+            let input = json!({
+                "file_path": at("IN_file_path"), "pattern": at("IN_pattern"),
+                "command": format!("{}\nSECOND", at("IN_command")),
+                "description": at("OTHER"), "prompt": at("OTHER"), "content": at("OTHER"),
+                "old_string": at("OTHER"), "new_string": at("OTHER"), "path": at("OTHER"),
+            });
+            json!({
+                "hook_event_name": event, "tool_name": tool, "tool_use_id": id,
+                "tool_input": input, "agent_type": at("AGENT"),
+                "tool_response": {"stdout": at("OUTPUT"), "content": at("OUTPUT")},
+                "session_id": at("OTHER"), "transcript_path": at("OTHER"), "cwd": at("OTHER"),
+                "permission_mode": at("OTHER"), "message": at("OTHER"), "prompt": at("OTHER"),
+                "error": at("OTHER"), "source": at("OTHER"),
+            })
+        };
+        let mut bodies = vec![body(&at("EVENT"), &at("TOOL"), &at("ID"))];
+        for tool in ["Bash", "Grep", "Read", "WebFetch"] {
+            bodies.push(body("PreToolUse", tool, &long_id));
+            bodies.push(body("PostToolUse", tool, &long_id));
+        }
+        let now = monitor_core::ingest::extract::parse_ts(TS).unwrap();
+        let batches = bodies
+            .iter()
+            .map(|b| monitor_core::ingest::hook::map(b.to_string().as_bytes(), now).unwrap());
+        let (deltas, snapshots) = wire_frames(batches);
+        for allowed in ["IN_command", "IN_pattern", "IN_file_path"] {
+            let want = format!(r#""detail":"{allowed} [REDACTED]""#);
+            assert!(deltas.contains(&want), "{want} {deltas}");
+            assert!(snapshots.contains(&want), "{want} {snapshots}");
+        }
+        // The long id is forwarded redacted and capped, on the use and on its result.
+        let kept: String = format!("{} ID [REDACTED]", "i".repeat(100))
+            .chars()
+            .take(monitor_core::ingest::extract::MAX_ID_CHARS)
+            .collect();
+        for side in ["Use", "Result"] {
+            let want = format!(r#""tool":{{"{side}":"{kept}"}}"#);
+            assert!(deltas.contains(&want), "{want} {deltas}");
+        }
+        for hidden in [secret.as_str(), "SECOND", "OTHER", "OUTPUT", "EVENT"] {
+            assert!(!deltas.contains(hidden), "{hidden} {deltas}");
+            assert!(!snapshots.contains(hidden), "{hidden} {snapshots}");
+        }
+    }
+
+    /// AC-103 and AC-104 at the wire: what the browser is sent for planted transcript lines,
+    /// as deltas and as the snapshot a late viewer gets.
+    #[test]
+    fn delta_and_snapshot_frames_carry_the_allowed_detail_and_no_planted_secret() {
+        let secret = planted_secret();
+        let line = |ty: &str, block: Value| {
+            let v = json!({"type":ty,"timestamp":TS,"message":{"content":[block]}});
+            format!("{v}\n").into_bytes()
+        };
+        let lines = [
+            line(
+                "assistant",
+                json!({"type":"thinking","thinking":format!("THOUGHT {secret}")}),
+            ),
+            line(
+                "assistant",
+                json!({"type":"tool_use","id":format!("t {secret}"),"name":"Bash",
+                    "input":{"command":format!("make {secret}\nSECOND"),"description":"OTHER"}}),
+            ),
+            line(
+                "user",
+                json!({"type":"tool_result","tool_use_id":format!("t {secret}"),
+                    "content":format!("OUTPUT {secret}")}),
+            ),
+            line(
+                "assistant",
+                json!({"type":"tool_use","id":"r","name":"Read",
+                    "input":{"file_path":"/p/DENIED/.env","content":"OTHER"}}),
+            ),
+            line(
+                "assistant",
+                json!({"type":"tool_use","id":"g","name":"Grep",
+                    "input":{"pattern":format!("find {secret}"),"path":"OTHER"}}),
+            ),
+        ];
+        let mut ingest = monitor_core::ingest::Ingest::new();
+        let (deltas, snapshots) = wire_frames(lines.iter().map(|l| ingest.feed(l)));
+        for allowed in ["make [REDACTED]", "a protected file", "find [REDACTED]"] {
+            let want = format!(r#""detail":"{allowed}""#);
+            assert!(deltas.contains(&want), "{want} {deltas}");
+            assert!(snapshots.contains(&want), "{want} {snapshots}");
+        }
+        let frames = [deltas, snapshots];
+        for hidden in [
+            secret.as_str(),
+            "THOUGHT",
+            "SECOND",
+            "OTHER",
+            "OUTPUT",
+            "DENIED",
+        ] {
+            assert!(frames.iter().all(|f| !f.contains(hidden)), "{hidden}");
+        }
     }
 
     #[tokio::test]

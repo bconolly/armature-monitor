@@ -1,5 +1,6 @@
 //! Agent activity lifecycle: Asleep, Working, Reviewing. Pure, no IO.
 
+use crate::activity_kind::{derive_kind, ActivityKind, KindState, Observation};
 use serde::{Deserialize, Serialize};
 
 /// Default time after the last activity during which an agent counts as awake.
@@ -73,6 +74,9 @@ pub struct AgentActivity {
     /// Name of the tool the agent last used, only while it is awake.
     #[serde(default)]
     pub last_tool: Option<String>,
+    /// What the agent is doing, only while it is awake.
+    #[serde(default)]
+    pub kind_state: Option<KindState>,
 }
 
 /// Reviewer roles show `Reviewing`, every other role `Working`.
@@ -80,9 +84,16 @@ pub fn is_reviewer(name: &str) -> bool {
     name.to_ascii_lowercase().contains("reviewer")
 }
 
+/// Whether a time leads the clock by at most [`MAX_SKEW_MS`] and trails it by at
+/// most `window_ms`. Nothing is fresh before there is a clock.
+fn is_fresh(ts_ms: u64, now_ms: Option<u64>, window_ms: u64) -> bool {
+    now_ms.is_some_and(|n| {
+        ts_ms.saturating_sub(n) <= MAX_SKEW_MS && n.saturating_sub(ts_ms) <= window_ms
+    })
+}
+
 /// Next state. `last_ms` already includes this input. Awake only when the last
-/// activity leads the clock by at most [`MAX_SKEW_MS`] and trails it by at
-/// most `window_ms`, so replayed history is judged by timestamps and never
+/// activity is fresh, so replayed history is judged by timestamps and never
 /// leaves an agent awake.
 pub fn transition(
     state: Activity,
@@ -92,8 +103,7 @@ pub fn transition(
     now_ms: Option<u64>,
     window_ms: u64,
 ) -> Activity {
-    let fresh = matches!((last_ms, now_ms), (Some(l), Some(n))
-            if l.saturating_sub(n) <= MAX_SKEW_MS && n.saturating_sub(l) <= window_ms);
+    let fresh = last_ms.is_some_and(|l| is_fresh(l, now_ms, window_ms));
     if !fresh || (input == ActivityInput::Tick && state == Activity::Asleep) {
         Activity::Asleep
     } else if reviewer {
@@ -110,6 +120,7 @@ impl AgentActivity {
             state: Activity::Asleep,
             last_ms: None,
             last_tool: None,
+            kind_state: None,
         }
     }
 
@@ -127,7 +138,47 @@ impl AgentActivity {
         );
         if self.state == Activity::Asleep {
             self.last_tool = None;
+            self.kind_state = None;
+        } else if input == ActivityInput::Tick {
+            self.kind_state = derive_kind(self.kind_state.as_ref(), None, now_ms);
         }
+    }
+
+    /// Takes in what a record stamped `ts_ms` shows. A sleeper has no kind, and a
+    /// stale record replayed beside a live one says nothing about now.
+    pub fn observe(
+        &mut self,
+        doing: &Observation,
+        ts_ms: u64,
+        now_ms: Option<u64>,
+        window_ms: u64,
+    ) {
+        if self.state == Activity::Asleep {
+            return;
+        }
+        let plain = Observation::default();
+        let doing = if is_fresh(ts_ms, now_ms, window_ms) {
+            doing
+        } else if self.kind_state.is_none() {
+            // Woken by an earlier time than this one: awake agents always have a kind.
+            &plain
+        } else {
+            return;
+        };
+        self.kind_state = derive_kind(self.kind_state.as_ref(), Some(doing), now_ms);
+    }
+
+    /// The one kind an awake agent shows; `None` when it is asleep.
+    pub fn kind(&self) -> Option<ActivityKind> {
+        (self.state != Activity::Asleep).then(|| {
+            self.kind_state
+                .as_ref()
+                .map_or_else(Default::default, |k| k.shown.kind)
+        })
+    }
+
+    pub fn detail(&self) -> Option<&str> {
+        Some(self.kind_state.as_ref()?.shown.detail.as_ref()?.as_str())
     }
 }
 

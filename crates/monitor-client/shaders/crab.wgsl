@@ -1,5 +1,6 @@
 // Cel-shaded crab. One instance per crab; a quad is built from the vertex index and the crab is
 // drawn as signed-distance shapes in the fragment stage. Only numbers reach this file.
+// common.wgsl and the core's reach and claw constants come before this.
 // accessory.wgsl is appended to this file when the module is built.
 
 struct Instance {
@@ -9,6 +10,8 @@ struct Instance {
   @location(3) ink: vec4<f32>,
   @location(4) look: vec4<f32>,   // x: asleep (0 or 1), y: accessory id, z: glow (0 to 1)
   @location(5) accent: vec4<f32>, // accessory colour
+  @location(6) pose: vec4<f32>,   // xy: pupil offset, z: left claw turn in radians
+  @location(7) claw: vec4<f32>,   // right claw: xy centre, zw radii, already turned
 };
 
 struct Varying {
@@ -17,16 +20,24 @@ struct Varying {
   @location(1) body: vec4<f32>,
   @location(2) shade: vec4<f32>,
   @location(3) ink: vec4<f32>,
+  @location(8) pose: vec4<f32>,
+  @location(9) eyes: f32,
   @location(4) asleep: f32,
   @location(5) accessory: f32,
   @location(6) glow: f32,
   @location(7) accent: vec4<f32>,
+  @location(10) claw: vec4<f32>,
 };
+
+// The quad is this much larger than the crab's square, and reaches ART_TOP above it and to
+// ART_RIGHT, so a raised or pointing claw is not cut off.
+const PAD: f32 = 0.05;
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32, inst: Instance) -> Varying {
   // Triangle strip: (0,0) (1,0) (0,1) (1,1).
-  let c = vec2<f32>(f32(i & 1u), f32(i >> 1u));
+  let corner = vec2<f32>(-PAD, -ART_TOP);
+  let c = mix(corner, vec2<f32>(ART_RIGHT, 1.0 + PAD), vec2<f32>(f32(i & 1u), f32(i >> 1u)));
   let x = mix(inst.rect.x, inst.rect.z, c.x);
   let y = mix(inst.rect.y, inst.rect.w, c.y);
   var out: Varying;
@@ -39,35 +50,10 @@ fn vs_main(@builtin(vertex_index) i: u32, inst: Instance) -> Varying {
   out.accessory = inst.look.y;
   out.glow = inst.look.z;
   out.accent = inst.accent;
+  out.pose = inst.pose;
+  out.claw = inst.claw;
+  out.eyes = inst.look.w;
   return out;
-}
-
-fn sd_ellipse(p: vec2<f32>, c: vec2<f32>, r: vec2<f32>) -> f32 {
-  return (length((p - c) / r) - 1.0) * min(r.x, r.y);
-}
-
-fn sd_capsule(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
-  let pa = p - a;
-  let ba = b - a;
-  let h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
-  return length(pa - ba * h) - r;
-}
-
-fn cover(d: f32, aa: f32) -> f32 {
-  return 1.0 - smoothstep(-aa, aa, d);
-}
-
-// Source-over of a straight-alpha colour.
-fn over(dst: vec4<f32>, rgb: vec3<f32>, a: f32) -> vec4<f32> {
-  let oa = a + dst.a * (1.0 - a);
-  let c = (rgb * a + dst.rgb * dst.a * (1.0 - a)) / max(oa, 0.00001);
-  return vec4<f32>(c, oa);
-}
-
-// A shape with an ink outline: outline first, then the fill inside it.
-fn part(dst: vec4<f32>, d: f32, fill: vec3<f32>, ink: vec3<f32>, ow: f32, aa: f32) -> vec4<f32> {
-  let outlined = over(dst, ink, cover(d - ow, aa));
-  return over(outlined, fill, cover(d, aa));
 }
 
 // Three flat tones, no gradient: highlight, body, shade.
@@ -98,15 +84,18 @@ fn fs_main(v: Varying) -> @location(0) vec4<f32> {
     o = part(o, min(dl, dr), v.shade.rgb, v.ink.rgb, ow, aa);
   }
 
-  // Arms and claws.
-  let arm_l = sd_capsule(p, vec2<f32>(0.3, 0.5), vec2<f32>(0.16, 0.34), 0.03);
-  let arm_r = sd_capsule(p, vec2<f32>(0.7, 0.5), vec2<f32>(0.84, 0.34), 0.03);
+  // Arms and claws, each turning around its shoulder.
+  let shoulder_l = vec2<f32>(1.0 - SHOULDER.x, SHOULDER.y);
+  let pl = turned(p, shoulder_l, v.pose.z);
+  let arm_l = sd_capsule(pl, shoulder_l, vec2<f32>(0.16, 0.34), 0.03);
+  // A stretched arm is thicker, so it still shows when the crab is small.
+  let stretch = max(distance(v.claw.xy, SHOULDER) - distance(CLAW_REST, SHOULDER), 0.0);
+  let arm_r = sd_capsule(p, SHOULDER, mix(SHOULDER, v.claw.xy, 0.8), 0.03 + 0.25 * stretch);
   o = part(o, min(arm_l, arm_r), v.shade.rgb, v.ink.rgb, ow, aa);
-  let claw_c_l = vec2<f32>(0.14, 0.27);
-  let claw_c_r = vec2<f32>(0.86, 0.27);
-  let claw = min(sd_ellipse(p, claw_c_l, vec2<f32>(0.1, 0.11)), sd_ellipse(p, claw_c_r, vec2<f32>(0.1, 0.11)));
-  let cc = select(claw_c_r, claw_c_l, p.x < 0.5);
-  o = part(o, claw, cel((p - cc) / vec2<f32>(0.1, 0.11), v.body.rgb, v.shade.rgb), v.ink.rgb, ow, aa);
+  let claw_c_l = vec2<f32>(1.0 - CLAW_REST.x, CLAW_REST.y);
+  let claw = min(sd_ellipse(pl, claw_c_l, CLAW_R), sd_ellipse(p, v.claw.xy, v.claw.zw));
+  let from_claw = select((p - v.claw.xy) / v.claw.zw, (pl - claw_c_l) / CLAW_R, p.x < 0.5);
+  o = part(o, claw, cel(from_claw, v.body.rgb, v.shade.rgb), v.ink.rgb, ow, aa);
 
   // Shell.
   let sc = vec2<f32>(0.5, 0.6);
@@ -117,15 +106,19 @@ fn fs_main(v: Varying) -> @location(0) vec4<f32> {
   // Eyes: open with a pupil when awake, a closed line when asleep.
   let el = vec2<f32>(0.41, 0.5);
   let er = vec2<f32>(0.59, 0.5);
-  if (v.asleep > 0.5) {
+  if (v.asleep > 0.5 || v.eyes < 0.4) {
     let lid = min(sd_capsule(p, el - vec2<f32>(0.05, 0.0), el + vec2<f32>(0.05, 0.0), 0.012),
                   sd_capsule(p, er - vec2<f32>(0.05, 0.0), er + vec2<f32>(0.05, 0.0), 0.012));
     o = over(o, v.ink.rgb, cover(lid, aa));
   } else {
-    let eye = min(length(p - el), length(p - er)) - 0.062;
+    let lids = vec2<f32>(0.062, 0.062 * min(v.eyes, 1.0));
+    let eye = min(sd_ellipse(p, el, lids), sd_ellipse(p, er, lids));
     o = part(o, eye, vec3<f32>(0.97), v.ink.rgb, ow * 0.8, aa);
-    let pupil = min(length(p - el - vec2<f32>(0.0, 0.012)), length(p - er - vec2<f32>(0.0, 0.012))) - 0.03;
+    let look = vec2<f32>(0.0, 0.012) + v.pose.xy;
+    let pupil = max(min(length(p - el - look), length(p - er - look)) - 0.03, eye);
     o = over(o, v.ink.rgb, cover(pupil, aa));
   }
-  return accessory(o, p, v.accessory, v.accent.rgb, v.ink.rgb, ow, aa);
+  // Whatever the right claw holds goes where the claw goes.
+  let held = p - (v.claw.xy - CLAW_REST);
+  return accessory(o, p, held, v.accessory, v.accent.rgb, v.ink.rgb, ow, aa);
 }

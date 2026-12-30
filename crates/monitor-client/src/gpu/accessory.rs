@@ -14,8 +14,7 @@ pub fn id(a: Accessory) -> f32 {
         Accessory::Magnifier => 3.0,
         Accessory::ShieldAndVisor => 4.0,
         Accessory::WigAndGavel => 5.0,
-        Accessory::BeretAndBrush => 6.0,
-        Accessory::Book => 7.0,
+        _ => accessory_extra::spec(a).map_or(0.0, |s| s.id),
     }
 }
 

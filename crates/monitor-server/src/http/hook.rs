@@ -1,12 +1,13 @@
 //! `POST /hook`: one Claude Code hook payload in, activity and edit events out. This layer checks
-//! the guard (exact Host, absent or exact Origin, the separate hook token), the content type and
-//! the body cap, then hands the bytes to `monitor_core::ingest::hook`, which holds the rules. The
+//! the guard (exact Host, absent or exact Origin, the separate hook token), the content type, the
+//! body cap and the time the body may take, then hands the bytes to `monitor_core::ingest::hook`, which holds the rules. The
 //! handler holds the state handle and a clock and nothing else: no gate, no plan store, so no
 //! payload can approve or write. The hook token is not the browser token, so neither unlocks the
 //! other's routes.
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -26,6 +27,9 @@ pub const TOKEN_HEADER: &str = "x-monitor-hook-token";
 
 /// A token shorter than this is refused at start, so a guessable one is never accepted.
 pub const MIN_TOKEN_BYTES: usize = 32;
+
+/// A hook body is a few kilobytes from this machine, so one still arriving after this is stalled.
+const BODY_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct HookRoute {
     /// `None` when no hook token was given: the route then refuses everything.
@@ -63,9 +67,11 @@ async fn ingest(State(st): State<Arc<HookRoute>>, req: Request<Body>) -> Respons
     if !allowed(&st, &parts.headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let bytes = match json_body(&parts.headers, body, MAX_BODY_BYTES).await {
-        Ok(b) => b,
-        Err(refusal) => return refusal,
+    let read = json_body(&parts.headers, body, MAX_BODY_BYTES);
+    let bytes = match tokio::time::timeout(BODY_TIMEOUT, read).await {
+        Ok(Ok(b)) => b,
+        Ok(Err(refusal)) => return refusal,
+        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
     };
     match hook::map(&bytes, st.clock.now_ms()) {
         Ok(events) => {
@@ -84,7 +90,8 @@ mod tests {
     use monitor_core::EditSource;
     use proptest::prelude::*;
     use std::net::SocketAddr;
-    use tokio::net::TcpListener;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
 
     const HOOK: &str = "hookhookhookhookhookhookhookhook";
     const BROWSER: &str = "0123456789abcdef0123456789abcdef";
@@ -212,6 +219,26 @@ mod tests {
         assert_eq!(r.good(&big).await.status, 413);
         let snap = r.state.subscribe().await.unwrap().snapshot;
         assert!(snap.activity.is_empty());
+    }
+
+    // Paused time runs both waits out at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_never_finishes_is_given_up_with_408() {
+        let r = rig(Some(HOOK)).await;
+        let head = format!(
+            "POST /hook HTTP/1.1\r\nhost: {}\r\ncontent-type: application/json\r\n\
+             {TOKEN_HEADER}: {HOOK}\r\ncontent-length: 100\r\n\r\n{{",
+            r.host
+        );
+        let mut socket = TcpStream::connect(r.addr).await.unwrap();
+        socket.write_all(head.as_bytes()).await.unwrap();
+        let mut status = [0; 12];
+        let read = socket.read_exact(&mut status);
+        tokio::time::timeout(Duration::from_secs(600), read)
+            .await
+            .expect("the server never gave up")
+            .unwrap();
+        assert_eq!(&status, b"HTTP/1.1 408");
     }
 
     #[tokio::test]

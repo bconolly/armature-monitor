@@ -105,6 +105,7 @@ The gate state is always derived from disk (`plan.md` hash against marker line 2
 ## Lifecycles modelled as enums (in `monitor-core`, each with a tested transition function)
 
 - **Agent activity**: `Asleep`, `Working`, `Reviewing`. Inputs `Activity(ts)` and `Tick(now)`. A tick never wakes an agent; silence longer than the active window always ends in `Asleep` (AC-4). Reviewer roles show `Reviewing`, others `Working`.
+- **Activity kind** (SC, AC-102): `Idle`, `Thinking`, `Reading`, `Searching`, `Running`, `Editing`, `Delegating`, `Error`, `Waiting`, held per awake agent beside the lifecycle above, never instead of it. A pure `derive_kind(prev, observation, now)` in `monitor-core` applies the priority in AC-102 and the 1.5 s and 4 s holds in AC-107; `Asleep` from the lifecycle always wins (AC-109). The detail string (AC-103) is built in `monitor-core/src/ingest` from the raw tool input: the redactor runs on the raw text first, then the cap, then the denied-path check for Read paths. `AgentState` gains `kind` and an optional `detail`, held in a type that can only be built from redacted, capped text and does not print its content in `Debug`; `ActivityObserved` gains the same two fields and `tool: Option<ToolLink>`, the id of the tool use this record starts or finishes. Ingest must set `tool` for every tool use and tool result, cleaned and capped, so that a tool's kind ends only on its own result or a newer signal. The transcript and the hook map through the same function, so both sources give the same kind and the same redaction.
 - **Gate state**: `Hidden`, `ReviewAndApprove`, `Approved { date }`, `PlanChanged`, derived by `derive_gate(plan_hash: Option<Hash>, approval_ticked: bool, marker: Option<&[u8]>)`. No `plan.md` gives `Hidden`; line 2 equal to the plan hash gives `Approved`; no marker, or a marker that does not parse, gives `PlanChanged` when the approval line is ticked and `ReviewAndApprove` when it is not; any other marker gives `PlanChanged`. A ticked line never yields `Approved` without a matching marker (D-8, option b).
 - **Approval nonce**: `Issued { source_hash, approved_hash, expires_at }` to `Consumed`, `Expired` or `Superseded` (a new dialog supersedes an older nonce; one outstanding at a time). TTL 10 minutes.
 - **Approval tick** (pure, no lifecycle): `tick_plan_approved(bytes) -> Result<Ticked { bytes, changed }, TickError>`. It finds the approval line inside `## Planning gate checklist`: `- [ ] Plan approved` becomes `- [x] Plan approved`, and every other byte, including line endings, is kept. An already ticked line (`[x]` or `[X]`) returns the bytes unchanged with `changed = false`. It refuses with `Missing` when there is no approval line, `Duplicated` when there is more than one (ticked or not), and `NotUtf8` for invalid text.
@@ -163,6 +164,9 @@ Hook ingest and snippet, README, SBOM and audit, VERIFY against a real session.
 
 ### S7 Claude Code plugin
 Package the built monitor as a Claude Code plugin installed from this repo's marketplace: a SessionStart hook downloads a pinned, hash-checked Apple Silicon binary on first use and starts (or reuses) one monitor per project, which opens its own browser tab; a SessionEnd hook stops it; `/armature-monitor:open` makes the running monitor open a fresh tab. A tag push builds and publishes the binary. Design in "Plugin addendum (S7)" below. Added 17/12/2026; nothing above is renumbered.
+
+### SC Crab activity
+Added 29/12/2026 at the owner's request, after S6. Working crabs get a looping idle animation, and each crab acts out what its agent is doing (direction A in `mockups/crab-activity.html`). New in the domain: the activity kind and its redacted detail (see Lifecycles). New across the browser boundary: the kind, and for reading, searching and running a redacted, capped detail string (owner decision D-17). No new route, port, store or dependency. Tasks T85 to T91 in `plan.md`.
 
 ## Slices and tasks
 
@@ -414,6 +418,8 @@ Answered by the owner (card clicks, 02/12/2026), all eight:
 - D-7 (answered): stack at 840px and below, as in AC-34 (T36).
 
 - D-8 (answered, option b, owner ruling 02/12/2026, supersedes option a): when the approval line is ticked but there is no marker (interrupted approval, or marker deleted after a plan change), the gate is never Approved and shows "Plan changed: re-approve" (AC-17 as refined). `derive_gate` takes the approval-ticked flag as a third input; AC-15 and AC-17 were refined in `plan.md` and the gate-display tasks (T22, T26, T28) test the state.
+
+- D-17 (answered, owner 29/12/2026): crab activity detail is forwarded for Read file paths, Grep and Glob patterns and the first line of Bash commands, redacted then capped at 80 characters, Read paths also through the denied-path check (AC-103). The assistant recommended against forwarding command text, because commands often carry secrets the pattern redactor does not recognise; the owner chose to forward it. The residual risk is a STRIDE row in `security.md`. `docs/dev/transcript-shape.md` ("never forward `command`") is updated in T86 to match.
 
 Decided by the architect for S7 (17/12/2026), all open to the owner's override:
 

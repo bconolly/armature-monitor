@@ -1,7 +1,7 @@
 // Designer and Reader accessories. Appended after accessory.wgsl, so it uses crab.wgsl's helpers.
 // Ids: 6 beret and brush, 7 book. Any other id draws nothing.
 
-fn accessory_extra(o_in: vec4<f32>, p: vec2<f32>, id: f32, accent: vec3<f32>, ink: vec3<f32>, ow: f32, aa: f32) -> vec4<f32> {
+fn accessory_extra(o_in: vec4<f32>, p: vec2<f32>, held: vec2<f32>, id: f32, accent: vec3<f32>, ink: vec3<f32>, ow: f32, aa: f32) -> vec4<f32> {
   var o = o_in;
   if (id > 5.5 && id < 6.5) {
     // Beret tilted on top with a stalk, a brush in the right claw with a paint-dipped tip.
@@ -9,8 +9,8 @@ fn accessory_extra(o_in: vec4<f32>, p: vec2<f32>, id: f32, accent: vec3<f32>, in
     o = part(o, beret, accent, ink, ow, aa);
     o = part(o, length(p - vec2<f32>(0.5, 0.215)) - 0.022, accent * 0.8, ink, ow, aa);
     let wood = vec3<f32>(0.6, 0.42, 0.25);
-    o = part(o, sd_capsule(p, vec2<f32>(0.9, 0.34), vec2<f32>(0.82, 0.1), 0.017), wood, ink, ow, aa);
-    o = part(o, sd_capsule(p, vec2<f32>(0.82, 0.1), vec2<f32>(0.8, 0.04), 0.03), accent, ink, ow, aa);
+    o = part(o, sd_capsule(held, vec2<f32>(0.9, 0.34), vec2<f32>(0.82, 0.1), 0.017), wood, ink, ow, aa);
+    o = part(o, sd_capsule(held, vec2<f32>(0.82, 0.1), vec2<f32>(0.8, 0.04), 0.03), accent, ink, ow, aa);
   } else if (id > 6.5 && id < 7.5) {
     // Open book held at the front: two pages with a spine and a few text lines.
     let c = vec2<f32>(0.5, 0.86);

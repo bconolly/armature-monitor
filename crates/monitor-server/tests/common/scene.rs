@@ -156,6 +156,9 @@ pub fn expected_view(rows: &[(String, String)], writer: &str) -> FrameView {
                 _ if name == writer => AgentState::Writing,
                 _ => AgentState::Working,
             },
+            // A settled frame reads neither.
+            key: 0,
+            kind: Default::default(),
         })
         .collect();
     FrameView::build(CANVAS_W as f32, CANVAS_H as f32, &specs)

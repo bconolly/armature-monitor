@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use monitor_core::contrast::contrast_ratio;
-use monitor_core::palette::{Rgb, TokenKind, CODE_BG};
+use monitor_core::palette::{Rgb, TokenKind, CODE_BG, PROP_TOKENS, STAGE_BG};
 
 const TOKENS: &str = include_str!("../../../web/tokens.css");
 
@@ -179,6 +179,25 @@ fn pairs(t: &Tokens) -> (Pairs, Pairs) {
     ] {
         nt(l, t.opaque("--focus-ring"), t.opaque(bg));
     }
+    // Every prop is outlined in the rim colour against the stage; inside it, ink on paper and
+    // the terminal's prompt on its screen. The link to a new crab is a line on the stage.
+    for (l, fg) in [
+        ("prop rim on stage", "--prop-rim"),
+        ("prop paper on stage", "--prop-paper"),
+        ("prop accent on stage", "--prop-accent"),
+        ("prop alert on stage", "--prop-alert"),
+        ("spawn link on stage", "--spawn-link"),
+    ] {
+        nt(l, t.opaque(fg), STAGE_BG);
+    }
+    for (l, fg, bg) in [
+        ("prop ink on paper", "--prop-ink", "--prop-paper"),
+        ("prop ink on accent", "--prop-ink", "--prop-accent"),
+        ("prop prompt on screen", "--prop-code", "--prop-screen"),
+        ("prop alert on screen", "--prop-alert", "--prop-screen"),
+    ] {
+        nt(l, t.opaque(fg), t.opaque(bg));
+    }
     (text, non)
 }
 
@@ -217,6 +236,9 @@ fn the_pairs_include_the_tinted_lines_and_the_inactive_tab() {
 fn token_file_agrees_with_the_palette() {
     let t = tokens();
     assert_eq!(t.opaque("--code-bg"), CODE_BG);
+    for (name, colour) in PROP_TOKENS {
+        assert_eq!(t.opaque(&format!("--{name}")), colour, "{name}");
+    }
     for k in TokenKind::ALL {
         let name = format!("--tok-{}", format!("{k:?}").to_ascii_lowercase());
         assert_eq!(t.opaque(&name), k.colour(), "{name}");

@@ -5,7 +5,8 @@
 mod common;
 
 use common::browser::{Browser, Page};
-use common::rig::{Rig, SECOND_ID};
+use common::rig::{Rig, DEV_ID, SECOND_ID};
+use common::shared::shot;
 use serde_json::json;
 
 const PLAN: &str =
@@ -400,14 +401,14 @@ async fn roster_labels_and_the_polite_live_region_announce_a_state_change_once()
         .eval("(() => { const r = document.getElementById('announcer'); return [r.getAttribute('aria-live'), r.children.length]; })()")
         .await;
     assert_eq!(region, json!(["polite", 0]));
-    rig.append_text("building");
+    rig.append_edit("src/before.rs", "fn before() {}");
     page.wait_for_js("document.querySelectorAll('#announcer p').length === 1")
         .await;
     let said = page
         .eval("[...document.querySelectorAll('#announcer p')].map(p => p.innerText)")
         .await;
     let said = said[0].as_str().unwrap().to_owned();
-    assert!(said.ends_with("started working"), "{said}");
+    assert!(said.ends_with("started editing src/before.rs"), "{said}");
     // Each agent has a text label in the roster, and the canvas (when there is one) is hidden
     // from assistive technology so nothing is read twice.
     let labels = page
@@ -419,15 +420,49 @@ async fn roster_labels_and_the_polite_live_region_announce_a_state_change_once()
         .eval("[...document.querySelectorAll('#stage canvas')].every(c => c.getAttribute('aria-hidden') === 'true' && c.tabIndex < 0)")
         .await;
     assert_eq!(canvas, json!(true));
-    // The same state again adds nothing.
+    // The same activity again says nothing.
     rig.append_text("still building");
     // Updates reach the page in order, so once a later edit is drawn the same-state line
     // before it has been handled (and ignored).
-    rig.append_edit_by(common::rig::DEV_ID, "src/after.rs", "x", "fn after() {}");
+    rig.append_edit_by(DEV_ID, "src/after.rs", "x", "fn after() {}");
     page.wait_for_text("src/after.rs").await;
-    let count = page
-        .eval("document.querySelectorAll('#announcer p').length")
+    let now = page
+        .eval("[...document.querySelectorAll('#announcer p')].map(p => p.innerText)")
         .await;
-    assert_eq!(count, json!(1));
+    assert_eq!(now, json!([said]));
+    assert_no_console_errors(&mut page).await;
+}
+
+#[tokio::test]
+async fn each_crab_is_labelled_with_its_activity_and_the_live_region_never_speaks_a_detail() {
+    let browser = chrome_or_skip!();
+    let rig = Rig::start_with(30, &[("r1", "code-reviewer"), ("s1", "security-reviewer")]);
+    let mut page = browser.open(&rig.launch_url()).await;
+    page.wait_for_text("Connected").await;
+    page.eval("(() => { window.__said = []; const r = document.getElementById('announcer'); new MutationObserver(() => window.__said.push(r.innerText)).observe(r, {childList: true}); })()")
+        .await;
+    rig.append_tool_by("r1", "Read", json!({"file_path": "/work/src/parser.rs"}));
+    rig.append_tool_by("s1", "Grep", json!({"pattern": "<b>parse_row"}));
+    rig.append_tool_by(DEV_ID, "Bash", json!({"command": "cargo test"}));
+    // The row's last part is the activity; the roster holds text only, never markup.
+    page.wait_for_js(
+        "['reading /work/src/parser.rs', 'searching for <b>parse_row', 'running cargo test']\
+         .every(w => [...document.querySelectorAll('#roster li span:last-child')]\
+         .some(s => s.innerText === w))",
+    )
+    .await;
+    assert_eq!(
+        page.eval("document.querySelectorAll('#roster b').length")
+            .await,
+        json!(0)
+    );
+    shot(&mut page, "t75-labels.png", "#roster").await;
+    rig.append_edit("src/after.rs", "fn after() {}");
+    page.wait_for_js("window.__said.some(t => t === 'developer started editing src/after.rs')")
+        .await;
+    let said = page.eval("window.__said.join(' ')").await.to_string();
+    for detail in ["parser.rs", "parse_row", "cargo test"] {
+        assert!(!said.contains(detail), "{said}");
+    }
     assert_no_console_errors(&mut page).await;
 }

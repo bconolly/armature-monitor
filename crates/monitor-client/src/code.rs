@@ -206,6 +206,9 @@ mod tests {
         s.apply(&Event::Activity {
             agent: "Developer".into(),
             ts_ms: 1,
+            kind: Default::default(),
+            detail: None,
+            tool: None,
         });
         s.apply(&edit("1", "a.rs", None, "", "x"));
         s.apply(&edit("2", "b.rs", Some("Developer"), "", "x"));
@@ -425,6 +428,9 @@ mod tests {
         s.apply(&Event::Activity {
             agent: "Developer".into(),
             ts_ms: 1,
+            kind: Default::default(),
+            detail: None,
+            tool: None,
         });
         let after = build(&s);
         assert_ne!(before.tabs, after.tabs, "the chip changed");

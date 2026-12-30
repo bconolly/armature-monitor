@@ -124,7 +124,7 @@ const MAX_BYTES: usize = 16 * 1024;
 const SCAN_MARGIN: usize = 4 * 1024;
 /// The most input any redaction reads.
 pub const MAX_SCANNED_BYTES: usize = MAX_BYTES + SCAN_MARGIN;
-const MARK: &str = "[REDACTED]";
+pub(crate) const MARK: &str = "[REDACTED]";
 const TRUNC: &str = "…[truncated]";
 /// Cap on identifier-tail scanning so pathological input stays linear-ish.
 const IDENT_SCAN_CAP: usize = 64;

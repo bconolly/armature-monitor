@@ -2,13 +2,15 @@
 //!
 //! A hook body comes from a process that holds a token agents can read, so it is held to less
 //! than a transcript line: it can only yield activity, a tool name and edits, never agents,
-//! tasks, the clock or the gate. Edits go through the same redaction and path check as the
-//! transcript's ([`edits_of`]) and always carry `EditSource::Hook`, set here and never read from
-//! the body. Which fields the body has is taken from Claude Code's hook input: `hook_event_name`,
+//! tasks, the clock or the gate. The activity is built as the transcript's is ([`activity`]):
+//! `PreToolUse` is a tool use, `PostToolUse` its result. Edits go through the same redaction and
+//! path check as the transcript's ([`edits_of`]) and always carry `EditSource::Hook`, set here
+//! and never read from the body. Which fields the body has is taken from Claude Code's hook input: `hook_event_name`,
 //! `tool_name`, `tool_input`, `tool_use_id` and, inside a subagent, `agent_type`. The body has no
 //! time, so the caller's clock reading stands in.
 
-use super::extract::{cleaned, edits_of, name_of, tool_name, MAIN_AGENT, MAX_ID_CHARS};
+use super::detail::{activity, Fact};
+use super::extract::{edits_of, name_of, tool_id, tool_name, MAIN_AGENT};
 use crate::{EditSource, Event};
 use serde_json::Value;
 
@@ -26,12 +28,19 @@ pub fn map(body: &[u8], now_ms: u64) -> Result<Vec<Event>, NotAnObject> {
     let agent = v["agent_type"]
         .as_str()
         .map_or_else(|| MAIN_AGENT.to_string(), name_of);
-    let mut out = vec![Event::Activity {
-        agent: agent.clone(),
-        ts_ms: now_ms,
-    }];
     let event = v["hook_event_name"].as_str().unwrap_or("");
-    if !matches!(event, "PreToolUse" | "PostToolUse") {
+    let id = v["tool_use_id"].as_str();
+    let fact = match event {
+        "PreToolUse" => v["tool_name"].as_str().map(|name| Fact::ToolUse {
+            name,
+            id,
+            input: &v["tool_input"],
+        }),
+        "PostToolUse" => Some(Fact::ToolResult { id, failed: false }),
+        _ => None,
+    };
+    let mut out = vec![activity(&agent, now_ms, fact.as_slice())];
+    if fact.is_none() {
         return Ok(out);
     }
     if let Some(name) = tool_name(&serde_json::json!({ "name": v["tool_name"] })) {
@@ -41,10 +50,7 @@ pub fn map(body: &[u8], now_ms: u64) -> Result<Vec<Event>, NotAnObject> {
         });
     }
     // Only a finished tool use is an edit, and only one with an id: ids de-duplicate a repeat.
-    let id = v["tool_use_id"]
-        .as_str()
-        .and_then(|s| cleaned(s, MAX_ID_CHARS))
-        .filter(|s| !s.is_empty());
+    let id = id.and_then(tool_id);
     if let (Some(id), "PostToolUse", Some(tool)) = (id, event, v["tool_name"].as_str()) {
         let (edits, _) = edits_of(tool, &v["tool_input"], id, &agent, now_ms, EditSource::Hook);
         out.extend(edits.into_iter().map(Event::Edit));
@@ -55,8 +61,12 @@ pub fn map(body: &[u8], now_ms: u64) -> Result<Vec<Event>, NotAnObject> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ingest::detail::tests::transcript::{result_line, use_line};
+    use crate::ingest::extract::tests::{AID, T};
+    use crate::ingest::extract::{parse_ts, Extractor, MAX_ID_CHARS};
     use crate::ingest::fake_secret;
-    use crate::Edit;
+    use crate::redact::visible::tests::noisy;
+    use crate::{ActivityKind, Edit, Snapshot, ToolLink};
     use proptest::prelude::*;
     use serde_json::json;
 
@@ -65,10 +75,8 @@ mod tests {
     }
 
     fn edit_body(path: &str, old: &str, new: &str) -> Value {
-        json!({
-            "hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "toolu_1",
-            "tool_input": { "file_path": path, "old_string": old, "new_string": new }
-        })
+        let input = json!({ "file_path": path, "old_string": old, "new_string": new });
+        hook_body("PostToolUse", "Edit", "toolu_1", &input)
     }
 
     fn edits(events: &[Event]) -> Vec<&Edit> {
@@ -89,7 +97,10 @@ mod tests {
             [
                 Event::Activity {
                     agent: "main".into(),
-                    ts_ms: 5_000
+                    ts_ms: 5_000,
+                    kind: Default::default(),
+                    detail: None,
+                    tool: Some(ToolLink::Result("toolu_1".into())),
                 },
                 Event::Tool {
                     agent: "main".into(),
@@ -180,13 +191,24 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_use_id_is_held_to_the_same_bound_as_on_a_transcript_line() {
+        // Within the cap in characters and over the bound in bytes.
+        let mut v = edit_body("/p/a.rs", "o", "n");
+        v["tool_use_id"] = json!("\u{e9}".repeat(128));
+        assert!(edits(&run(&v)).is_empty());
+    }
+
+    #[test]
     fn another_event_is_only_activity() {
         let ev = run(&json!({ "hook_event_name": "Stop" }));
         assert_eq!(
             ev,
             vec![Event::Activity {
                 agent: "main".into(),
-                ts_ms: 5_000
+                ts_ms: 5_000,
+                kind: Default::default(),
+                detail: None,
+                tool: None,
             }]
         );
     }
@@ -249,6 +271,173 @@ mod tests {
                 }
                 Value::Object(o)
             })
+    }
+
+    /// The activity one transcript line shows for the agent called `agent`.
+    fn from_line(agent: &str, mut line: Value) -> Event {
+        let mut ex = Extractor::new();
+        if agent != MAIN_AGENT {
+            assert!(ex.name_agent(AID, agent));
+            line["agentId"] = json!(AID);
+        }
+        ex.line(line.to_string().as_bytes()).remove(0)
+    }
+
+    /// The activity one hook body shows, read at the transcript lines' time.
+    fn from_hook(agent: &str, mut body: Value) -> Event {
+        if agent != MAIN_AGENT {
+            body["agent_type"] = json!(agent);
+        }
+        let now = parse_ts(T).unwrap();
+        map(body.to_string().as_bytes(), now).unwrap().remove(0)
+    }
+
+    fn hook_body(event: &str, tool: &str, id: &str, input: &Value) -> Value {
+        json!({"hook_event_name":event,"tool_name":tool,"tool_use_id":id,"tool_input":input})
+    }
+
+    #[test]
+    fn a_hook_tool_use_runs_until_its_own_result() {
+        let mut s = Snapshot::default();
+        s.apply(&crate::Event::Tick {
+            now_ms: parse_ts(T).unwrap(),
+        });
+        let feed = |event: &str, id: &str, s: &mut Snapshot| {
+            let body = hook_body(event, "Bash", id, &json!({"command":"make"}));
+            let events = map(body.to_string().as_bytes(), parse_ts(T).unwrap()).unwrap();
+            events.iter().for_each(|e| s.apply(e));
+            let state = s.activity[0].kind_state.as_ref().unwrap();
+            (state.shown.kind, state.open.clone())
+        };
+        let running = (ActivityKind::Running, Some("t1".to_string()));
+        assert_eq!(feed("PreToolUse", "t1", &mut s), running);
+        // Neither an event with no tool nor another tool's result ends it.
+        assert_eq!(feed("Notification", "t1", &mut s), running);
+        assert_eq!(feed("PostToolUse", "t0", &mut s), running);
+        assert_eq!(feed("PostToolUse", "t1", &mut s).1, None);
+    }
+
+    fn any_tool() -> impl Strategy<Value = &'static str> {
+        prop::sample::select(vec![
+            "Read",
+            "Grep",
+            "Glob",
+            "Bash",
+            "Edit",
+            "Write",
+            "MultiEdit",
+            "Agent",
+            "WebFetch",
+            "mcp__a__b",
+            "Nope",
+            "",
+        ])
+    }
+
+    fn any_text() -> impl Strategy<Value = String> {
+        prop_oneof![
+            noisy(),
+            "\\PC{0,120}",
+            "(?s).{0,120}",
+            "[a-z ]{0,200}".prop_map(|t| format!("/p/{t}/.env")),
+            "[a-z ]{0,120}".prop_map(|t| format!("{t} {}\nnext", fake_secret())),
+        ]
+    }
+
+    /// Ids of every sort: plain, secret-shaped, and longer than an id may be.
+    fn any_id() -> impl Strategy<Value = String> {
+        prop_oneof![
+            "[a-zA-Z0-9_]{0,40}",
+            "\\PC{0,200}",
+            Just(format!("toolu_ {}", fake_secret())),
+            Just("i".repeat(MAX_ID_CHARS + 50)),
+            Just("\u{e9}".repeat(MAX_ID_CHARS)),
+        ]
+    }
+
+    fn any_input() -> impl Strategy<Value = Value> {
+        let field = || prop_oneof![3 => any_text().prop_map(Value::from), 1 => json_value()];
+        prop_oneof![
+            4 => (field(), field(), field()).prop_map(|(f, p, c)| {
+                json!({"file_path":f,"pattern":p,"command":c})
+            }),
+            1 => json_value(),
+        ]
+    }
+
+    /// Text that must be nowhere in an event: it sits only in fields AC-103 does not name.
+    const HIDDEN: &str = "ZZHIDDEN";
+
+    fn hidden_fields() -> impl Strategy<Value = serde_json::Map<String, Value>> {
+        let key = prop_oneof![
+            "[a-z_]{1,14}",
+            prop::sample::select(vec![
+                "description",
+                "prompt",
+                "content",
+                "old_string",
+                "new_string",
+                "path",
+                "url",
+                "tool_response",
+                "cwd",
+                "session_id",
+                "transcript_path",
+                "message",
+                "source",
+            ])
+            .prop_map(String::from),
+        ];
+        // The names a body is read by are left to their own tests.
+        let named = [
+            "hook_event_name",
+            "tool_name",
+            "tool_use_id",
+            "tool_input",
+            "agent_type",
+            "file_path",
+            "pattern",
+            "command",
+        ];
+        proptest::collection::vec((key, "[a-z]{0,8}"), 0..8).prop_map(move |kv| {
+            kv.into_iter()
+                .filter(|(k, _)| !named.contains(&k.as_str()))
+                .map(|(k, v)| (k, json!(format!("{HIDDEN}{v}"))))
+                .collect()
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn a_hook_and_the_transcript_show_a_tool_input_the_same_way(
+            agent in prop::sample::select(vec![MAIN_AGENT, "developer"]),
+            tool in any_tool(),
+            id in any_id(),
+            input in any_input(),
+        ) {
+            let pre = from_hook(agent, hook_body("PreToolUse", tool, &id, &input));
+            prop_assert_eq!(pre, from_line(agent, use_line(tool, &id, input.clone())));
+            let post = from_hook(agent, hook_body("PostToolUse", tool, &id, &input));
+            prop_assert_eq!(post, from_line(agent, result_line(&id, false)));
+        }
+
+        #[test]
+        fn a_field_ac_52_does_not_name_never_reaches_an_event(
+            event in prop::sample::select(vec!["PreToolUse", "PostToolUse", "Stop"]),
+            tool in any_tool(),
+            top in hidden_fields(),
+            inside in hidden_fields(),
+        ) {
+            let mut input = json!({"file_path":"/p/a","pattern":"x","command":"ls"});
+            input.as_object_mut().unwrap().extend(inside);
+            let mut body = hook_body(event, tool, "t1", &input);
+            body.as_object_mut().unwrap().extend(top);
+            // An edit's bodies are the code panel's, not an activity field.
+            let shown: Vec<Event> =
+                run(&body).into_iter().filter(|e| !matches!(e, Event::Edit(_))).collect();
+            let wire = serde_json::to_string(&shown).unwrap();
+            prop_assert!(!wire.contains(HIDDEN), "{}", wire);
+        }
     }
 
     proptest! {

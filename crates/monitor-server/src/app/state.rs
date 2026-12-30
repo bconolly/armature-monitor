@@ -224,17 +224,27 @@ pub fn spawn_ticker(state: StateHandle, clock: Arc<dyn Clock>, period: Duration)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use monitor_core::{Activity, Edit, MAX_NEW_NAMES, NEW_NAME_WINDOW_MS};
-    use proptest::prelude::*;
+pub(crate) mod testing {
+    use monitor_core::Event;
 
-    fn seen(agent: &str, ts_ms: u64) -> Event {
+    /// A record that says only who was active and when.
+    pub(crate) fn seen(agent: &str, ts_ms: u64) -> Event {
         Event::Activity {
             agent: agent.into(),
             ts_ms,
+            kind: Default::default(),
+            detail: None,
+            tool: None,
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::seen;
+    use super::*;
+    use monitor_core::{Activity, Edit, MAX_NEW_NAMES, NEW_NAME_WINDOW_MS};
+    use proptest::prelude::*;
 
     fn edit(id: &str) -> Event {
         Event::Edit(Edit {
