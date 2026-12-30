@@ -1,0 +1,105 @@
+SC VERIFY (T76): crab activity. Rebuilt client, performance note, criteria and tests.
+
+Rebuild
+  web/dist was rebuilt with scripts/build.sh (wasm-bindgen 0.2.129) and committed with web/dist.sha256.
+  monitor_client_bg.wasm went from 947363 to 997831 bytes. Neither built file holds a home path, user
+  name or host name; registry paths are remapped to /cargo.
+
+AC-64 performance note
+  Budget: the criterion says "the existing budget", but no frame-time number is written in docs/plan/,
+  docs/dev/ or README.md. No pass or fail is claimed against a budget. The only related number in the
+  code is the frame cap: FRAME_GAP_MS = 30 in crates/monitor-core/src/anim.rs, which on a 60 Hz display
+  draws every second refresh (about 33.3 ms apart).
+
+  Method: the debug-build server over a fake Claude home with six subagents (developer, code-reviewer,
+  security-reviewer, designer, reader, architect), each with one tool call giving a different detail;
+  the client is the committed release-profile wasm. Headless Chrome 159, window 1280x900, device scale
+  1, canvas 960x360, Apple M1 Pro GPU (Metal 3, not a fallback adapter), on mains power. A throwaway
+  script outside the repo wrapped requestAnimationFrame and timed each callback; a callback that
+  submitted to the GPU queue counts as a drawn frame. Sampled for 30 s after 4 s of settling. All six
+  agents were awake at the start and end of the sample.
+
+  Milliseconds                                  n    median    p95    max
+  Time between drawn frames                   899      33.3   33.4   33.5
+  Main-thread work in a drawn frame           900       0.2    0.3    0.9
+  Submit to queue.onSubmittedWorkDone         900       1.2    1.3    6.9
+  Work in a callback skipped by the cap       900       0.0    0.1    0.3
+
+  Reading: the loop held the 30 frames a second cap with no late frame in the sample, and the work per
+  frame is a small part of the 33.3 ms between frames.
+
+  Limits: headless Chrome has no real display, so refresh timing is simulated and presentation, window
+  compositing and a high-density screen are not measured. The main-thread figure covers the animation
+  callback only, not style, layout or paint. The submit-to-done figure is a latency that includes queueing
+  and callback delivery, not pure GPU time. Timer resolution is about 0.1 ms (page not cross-origin
+  isolated). One run on one Mac.
+
+  docs/proof/sc-fake-scene.png: the scene and roster from that run. FAKE DATA, not a real session.
+
+SC criteria and the tests that prove them
+AC-50 idle loop (monitor-core anim::tests, monitor-client gpu::anim)
+  the_idle_loop_bobs_blinks_and_taps, the_idle_bob_repeats_every_period_and_stays_small,
+  a_sleeper_breathes_slower_and_floats_its_z, each_kind_moves_as_the_mockup_draws_it,
+  crabs_with_different_keys_do_not_bob_as_one, each_crab_moves_by_its_state_and_kind,
+  frames_are_drawn_about_thirty_times_a_second
+AC-51 one kind per awake agent (monitor-core activity_kind, event)
+  the row_* table tests, priority_runs_error_delegating_editing_running_searching_reading_thinking,
+  any_line_sequence_yields_exactly_one_kind_and_holds_are_never_shortened,
+  only_the_main_agent_waits_for_the_owner
+AC-52 redacted detail (monitor-core ingest::detail and ingest::hook, monitor-server http::ws)
+  detail_comes_only_from_the_four_tools, only_the_allowed_field_is_forwarded_and_no_planted_secret_is,
+  redaction_runs_before_the_cap, a_denied_path_never_shows, any_input_gives_a_short_clean_detail_or_none,
+  a_hook_and_the_transcript_show_a_tool_input_the_same_way, a_field_ac_52_does_not_name_never_reaches_an_event,
+  delta_and_snapshot_frames_carry_the_allowed_detail_and_no_planted_secret,
+  hook_frames_carry_the_allowed_detail_and_no_planted_secret
+AC-53 thinking from the block's presence only
+  thinking_and_the_end_of_a_turn_are_read_from_the_line,
+  delta_and_snapshot_frames_carry_the_allowed_detail_and_no_planted_secret
+AC-54 DOM labels (monitor-client roster, browser_s2)
+  the a_*_crab_is_labelled_* tests, a_sleeping_or_done_crab_has_no_activity_words,
+  each_crab_is_labelled_with_its_activity_and_the_live_region_never_speaks_a_detail
+AC-55 poses and props (monitor-client gpu::prop, monitor-core props)
+  each_kind_draws_its_own_shape_even_at_rest_and_idle_draws_none, props_keep_clear_of_accessories_and_each_other,
+  a_frame_has_one_prop_per_kind_and_a_beam_only_for_editing
+  Not done: the 390px and 1440px screenshots the criterion names.
+AC-56 holds (activity_kind)
+  a_quick_result_leaves_the_kind_up_for_the_hold, a_change_after_the_hold_shows_at_once,
+  an_error_shows_for_four_seconds_then_returns_to_the_current_kind
+AC-57 spawn link (monitor-client gpu, monitor-core props)
+  a_spawn_seen_in_the_event_stream_is_linked_to_its_parent_until_it_is_six_seconds_old,
+  a_link_is_drawn_only_while_the_spawn_is_under_six_seconds_old, the_link_lasts_under_six_seconds
+  Not done: a screenshot of the link.
+AC-58 silence ends in asleep (event)
+  silence_past_the_window_is_asleep_with_no_kind_whatever_came_last,
+  a_snapshot_left_silent_past_the_window_has_no_kind
+AC-59 live region (monitor-core announce, monitor-client roster, browser_s2)
+  only_changes_into_the_four_kinds_are_announced, one_agent_is_never_spoken_of_twice_within_the_gap,
+  a_rapid_event_stream_is_announced_sparingly_and_without_any_detail,
+  no_event_stream_speaks_a_detail_or_one_agent_twice_within_the_gap
+AC-60 not by colour alone
+  every_kind_but_idle_has_a_prop_of_its_own_and_a_sleeper_only_the_z,
+  each_kind_has_its_own_words_with_detail_only_where_allowed
+  Not done: the greyscale screenshot.
+AC-61 reduced motion
+  every_pose_curve_rests_under_reduced_motion, resting_poses_still_tell_waiting_delegating_and_thinking_apart,
+  a_link_is_a_dashed_line_between_the_two_crabs_even_when_still,
+  reduced_motion_schedules_no_frames_and_draws_a_solid_beam_at_once (browser_s4)
+  Not done: a resting-pose screenshot.
+AC-62 contrast (monitor-core tests/contrast_tokens.rs)
+  every_text_pair_is_at_least_4_5_to_1, every_non_text_pair_is_at_least_3_to_1,
+  token_file_agrees_with_the_palette
+AC-63 beam only while editing
+  a_beam_follows_the_editing_kind_and_nothing_else
+AC-64 see the performance note above.
+
+AC-65 real-session screenshot
+  Not done yet.
+
+Test runs (all 1272 tests passed)
+  monitor-core and monitor-client               894
+  monitor-core timing tests, run alone            2
+  monitor-server, not browser                   296
+  monitor-server browser                         79
+  browser_smoke, run alone                        1
+  cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings and
+  scripts/dist-hash.sh check are clean.
