@@ -138,6 +138,10 @@ pub struct Pose {
     pub gaze_y: f32,
     pub claw_left: f32,
     pub claw_right: f32,
+    /// How far, 0 to 1, the right claw is held up over the head.
+    pub raise: f32,
+    /// How far, 0 to 1, the right claw is stretched out to point.
+    pub point: f32,
     /// Sideways jolt of the whole crab.
     pub shake_x: f32,
     /// Offset and turn of the held prop: the pencil or the bell.
@@ -159,6 +163,8 @@ impl Pose {
         gaze_y: 0.0,
         claw_left: 0.0,
         claw_right: 0.0,
+        raise: 0.0,
+        point: 0.0,
         shake_x: 0.0,
         tool_x: 0.0,
         tool_y: 0.0,
@@ -182,6 +188,68 @@ impl Default for Pose {
     }
 }
 
+/// The right claw as an ellipse in shares of the crab's square: centre and radii, y down.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Claw {
+    pub x: f32,
+    pub y: f32,
+    pub rx: f32,
+    pub ry: f32,
+}
+
+/// Where the right claw is when nothing moves it.
+pub const CLAW_REST: Claw = Claw {
+    x: 0.86,
+    y: 0.27,
+    rx: 0.1,
+    ry: 0.11,
+};
+/// The joint both the arm and the claw turn around.
+pub const SHOULDER: (f32, f32) = (0.7, 0.5);
+
+/// The claw held up: bigger, and turned by the waiting wave to end up over the head.
+const CLAW_RAISED: Claw = Claw {
+    x: 1.1,
+    y: 0.12,
+    rx: 0.14,
+    ry: 0.15,
+};
+/// The claw stretched out sideways, long and narrow like a pointing finger.
+const CLAW_POINTED: Claw = Claw {
+    x: 1.12,
+    y: 0.5,
+    rx: 0.2,
+    ry: 0.09,
+};
+
+impl Claw {
+    /// This claw `share` of the way to `to`.
+    fn towards(self, to: Claw, share: f32) -> Claw {
+        let share = share.clamp(0.0, 1.0);
+        let mix = |a: f32, b: f32| a + (b - a) * share;
+        Claw {
+            x: mix(self.x, to.x),
+            y: mix(self.y, to.y),
+            rx: mix(self.rx, to.rx),
+            ry: mix(self.ry, to.ry),
+        }
+    }
+}
+
+/// The right claw in `pose`: raised or stretched out as it says, then turned about the shoulder.
+pub fn right_claw(pose: Pose) -> Claw {
+    let c = CLAW_REST
+        .towards(CLAW_RAISED, pose.raise)
+        .towards(CLAW_POINTED, pose.point);
+    let (sin, cos) = pose.claw_right.to_radians().sin_cos();
+    let (dx, dy) = (c.x - SHOULDER.0, c.y - SHOULDER.1);
+    Claw {
+        x: SHOULDER.0 + dx * cos - dy * sin,
+        y: SHOULDER.1 + dx * sin + dy * cos,
+        ..c
+    }
+}
+
 /// The still pose that shows `kind` when motion is reduced.
 pub fn rest_pose(kind: ActivityKind) -> Pose {
     let rest = Pose::REST;
@@ -194,10 +262,12 @@ pub fn rest_pose(kind: ActivityKind) -> Pose {
         ActivityKind::Editing => Pose { prop: 1.0, ..rest },
         ActivityKind::Delegating => Pose {
             claw_right: 8.0,
+            point: 1.0,
             ..rest
         },
         ActivityKind::Waiting => Pose {
             claw_right: -20.0,
+            raise: 1.0,
             gaze_y: WAIT_GAZE_Y,
             ..rest
         },
@@ -259,6 +329,7 @@ fn act_out(kind: ActivityKind, now_ms: f64, idle: Pose) -> Pose {
         ActivityKind::Editing => writing(cycle(now_ms, 1600.0), now_ms, idle),
         ActivityKind::Delegating => Pose {
             claw_right: swing(now_ms, 1400.0, 0.0, 14.0),
+            point: 1.0,
             prop: cycle(now_ms, 1000.0),
             ..idle
         },
@@ -281,6 +352,7 @@ fn act_out(kind: ActivityKind, now_ms: f64, idle: Pose) -> Pose {
         ActivityKind::Waiting => Pose {
             gaze_y: WAIT_GAZE_Y,
             claw_right: swing(now_ms, 1100.0, -26.0, -8.0),
+            raise: 1.0,
             tool_turn: swing(now_ms, 500.0, -10.0, 10.0),
             ..idle
         },
@@ -431,7 +503,19 @@ mod tests {
         prop::sample::select(ActivityKind::ALL.to_vec())
     }
 
-    fn values(p: Pose) -> [f32; 12] {
+    /// The shell's right edge, as `crab.wgsl` draws it.
+    const SHELL_RIGHT: f32 = 0.84;
+
+    #[test]
+    fn a_still_waiting_claw_is_raised_and_a_still_delegating_one_points_out() {
+        let up = right_claw(rest_pose(ActivityKind::Waiting));
+        assert!(CLAW_REST.y - up.y >= 0.2, "lift {up:?}");
+        let out = right_claw(rest_pose(ActivityKind::Delegating));
+        assert!(out.x + out.rx - SHELL_RIGHT >= 0.35, "reach {out:?}");
+        assert!(out.rx >= 1.8 * out.ry, "a finger, not a ball: {out:?}");
+    }
+
+    fn values(p: Pose) -> [f32; 14] {
         [
             p.bob_px,
             p.breath,
@@ -440,6 +524,8 @@ mod tests {
             p.gaze_y,
             p.claw_left,
             p.claw_right,
+            p.raise,
+            p.point,
             p.shake_x,
             p.tool_x,
             p.tool_y,
@@ -499,6 +585,24 @@ mod tests {
                 }
                 prop_assert!((0.0..=1.0).contains(&p.eyes_open) && (0.0..=1.0).contains(&p.prop));
             }
+        }
+
+        /// Shares of the crab's size, so they hold at every size it is drawn.
+        #[test]
+        fn a_waiting_claw_stays_raised_and_bigger_clear_of_the_face(t in any::<f64>(), r in any::<bool>()) {
+            let c = right_claw(pose(ActivityKind::Waiting, t, r));
+            prop_assert!(CLAW_REST.y - c.y >= 0.18, "{c:?}");
+            prop_assert!(c.rx * c.ry >= 1.5 * CLAW_REST.rx * CLAW_REST.ry, "{c:?}");
+            // Above the eyes, the wig and the beret.
+            prop_assert!(c.y + c.ry <= 0.3 || c.x - c.rx >= 0.75, "{c:?}");
+        }
+
+        #[test]
+        fn a_delegating_claw_stays_pointed_past_the_shell(t in any::<f64>(), r in any::<bool>()) {
+            let c = right_claw(pose(ActivityKind::Delegating, t, r));
+            prop_assert!(c.x + c.rx - SHELL_RIGHT >= 0.35, "{c:?}");
+            prop_assert!(c.x - c.rx >= 0.88, "clear of the headset cup: {c:?}");
+            prop_assert!((0.35..=0.7).contains(&c.y), "level with the small crab: {c:?}");
         }
 
         #[test]

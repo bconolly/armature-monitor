@@ -3,7 +3,7 @@
 //! The viewport splits vertically into the stage (working crabs, top 60%), a bench band
 //! and, below it, the shelf whose top is where sleepers rest.
 
-use crate::props::FIGURE_SPAN;
+use crate::props::{prop_square, Prop, ART_PAD, ART_TOP, FIGURE_HEIGHT, FIGURE_WIDTH};
 
 /// What an agent is doing in the current window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,12 +94,12 @@ pub fn layout(width: f32, height: f32, code_anchor: (f32, f32), agents: &[AgentS
 
     let working = agents.iter().filter(|a| **a != AgentState::Asleep).count();
     let asleep = agents.len() - working;
-    let cols = (working as f32).sqrt().ceil().max(1.0);
-    let rows = (working as f32 / cols).ceil().max(1.0);
-    let (cell_w, cell_h) = (w / cols, stage_h / rows);
+    let (cols, fit) = grid(working, w, stage_h);
+    let rows = rows_for(working, cols);
+    let (cell_w, cell_h) = (w / cols as f32, stage_h / rows as f32);
 
     // One unit for both states keeps asleep strictly smaller than working at any viewport.
-    let mut unit = ((cell_w / FIGURE_SPAN).min(cell_h)).min(bench_h / ASLEEP_SCALE);
+    let mut unit = fit.min(bench_h / ASLEEP_SCALE);
     if asleep > 0 {
         unit = unit.min(w / asleep as f32 / ASLEEP_SCALE);
     }
@@ -122,14 +122,14 @@ pub fn layout(width: f32, height: f32, code_anchor: (f32, f32), agents: &[AgentS
                 scale: ASLEEP_SCALE,
             }
         } else {
-            let (col, row) = (
-                (w_slot % cols as usize) as f32,
-                (w_slot / cols as usize) as f32,
-            );
+            let (col, row) = ((w_slot % cols) as f32, (w_slot / cols) as f32);
             w_slot += 1;
             let size = unit * WORKING_SCALE;
-            let left = col * cell_w + (cell_w - size) / 2.0;
-            let bottom = row * cell_h + (cell_h + size) / 2.0;
+            // Across, the whole figure is centred in the cell, not the crab alone.
+            let left = col * cell_w + (cell_w - FIGURE_WIDTH * size) / 2.0 + ART_PAD * size;
+            // Centred too, and pushed down only as far as a raised claw needs, which keeps
+            // the bench band clear for a sleeper's "z".
+            let bottom = row * cell_h + ((cell_h - size) / 2.0).max(ART_TOP * size) + size;
             Placement {
                 index,
                 state,
@@ -145,9 +145,14 @@ pub fn layout(width: f32, height: f32, code_anchor: (f32, f32), agents: &[AgentS
     let beams = crabs
         .iter()
         .filter(|c| c.state == AgentState::Writing)
-        .map(|c| Beam {
-            from: (c.right(), c.bottom - c.size / 2.0),
-            to: anchor,
+        .map(|c| {
+            // From the top corner of the page being written: the page never hides the start,
+            // and the line runs above the crabs beside the writer.
+            let page = prop_square(c, Prop::Page);
+            Beam {
+                from: (page.right(), page.top),
+                to: anchor,
+            }
         })
         .collect();
     Scene {
@@ -161,6 +166,28 @@ pub fn layout(width: f32, height: f32, code_anchor: (f32, f32), agents: &[AgentS
         crabs,
         beams,
     }
+}
+
+/// The rows `n` figures fill in `cols` columns; an empty stage still has one.
+fn rows_for(n: usize, cols: usize) -> usize {
+    n.div_ceil(cols).max(1)
+}
+
+/// The number of columns that draws `n` working figures largest on a `w` by `h` stage, and
+/// that size. Of equal sizes the fewest columns win.
+fn grid(n: usize, w: f32, h: f32) -> (usize, f32) {
+    let fit = |cols: usize| {
+        let rows = rows_for(n, cols);
+        (w / cols as f32 / FIGURE_WIDTH).min(h / rows as f32 / FIGURE_HEIGHT)
+    };
+    (2..=n).fold((1, fit(1)), |best, cols| {
+        let size = fit(cols);
+        if size > best.1 {
+            (cols, size)
+        } else {
+            best
+        }
+    })
 }
 
 /// Viewport sizes below 1 px or non-finite become 1 px.
@@ -183,6 +210,7 @@ fn finite(v: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::CLAW_REST;
     use proptest::prelude::*;
 
     use AgentState::{Asleep, Working, Writing};
@@ -225,7 +253,19 @@ mod tests {
         assert_eq!(s.beams.len(), 1);
         assert_eq!(s.beams[0].to, (700.0, 100.0));
         let c = s.crabs[1];
-        assert_eq!(s.beams[0].from, (c.right(), c.bottom - c.size / 2.0));
+        let page = prop_square(&c, Prop::Page);
+        assert_eq!(s.beams[0].from, (page.right(), page.top));
+    }
+
+    /// Crabs are drawn over beams, so a beam that dips into a neighbour is broken by it.
+    #[test]
+    fn a_beam_passes_above_the_claws_of_the_crab_beside_the_writer() {
+        let s = layout(960.0, 360.0, (960.0, 0.0), &[Writing, Working]);
+        let (beam, next) = (s.beams[0], s.crabs[1]);
+        let along = (next.left - beam.from.0) / (beam.to.0 - beam.from.0);
+        let y = beam.from.1 + (beam.to.1 - beam.from.1) * along;
+        let claws = next.top() + (CLAW_REST.y - CLAW_REST.ry) * next.size;
+        assert!(y < claws, "the beam is at {y}, the claws start at {claws}");
     }
 
     #[test]
@@ -241,6 +281,16 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn no_other_column_count_would_draw_the_crowd_larger(
+            n in 1usize..=32, w in 1.0f32..4000.0, h in 1.0f32..4000.0, other in 1usize..=32,
+        ) {
+            let other = other.min(n);
+            let rows = n.div_ceil(other) as f32;
+            let size = (w / other as f32 / FIGURE_WIDTH).min(h / rows / FIGURE_HEIGHT);
+            prop_assert!(grid(n, w, h).1 >= size);
+        }
+
         #[test]
         fn no_overlap_and_finite(
             w in 1.0f32..4000.0, h in 1.0f32..4000.0,

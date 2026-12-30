@@ -7,3 +7,5 @@
 cc 52f34f050139f89dc001bea53aab0033ae1eb1cf4cf9a885f2fa461747251889 # shrinks to child = 3, flags = [true]
 cc 6c5984bca574628914c11b3610819eaf7228b277b0499914fbe2cae187f36d99 # shrinks to age = 0.0
 cc 5908af4f25e1816c6409236502f0791fbba3c895bc3f951d23d23bee653720ca # shrinks to w = 1486.5652, aspect = 1.1669637, crabs = [(Working, Idle), (Working, Idle), (Working, Idle), (Working, Idle), (Working, Idle), (Asleep, Idle)]
+cc 3b8b1e8544627db3b2086ab0d15f42e4a80d4306fa752d76277f38d282d9ac48 # shrinks to k = Delegating, t = 0.0, r = false
+cc 9c8115ca270371a119f1e41e86a9a950e5d98c89b56120d6a89a930c8bba3f07 # shrinks to w = 100.0, aspect = 0.25, crabs = [(Asleep, Idle), (Asleep, Idle), (Working, Reading), (Asleep, Idle)]

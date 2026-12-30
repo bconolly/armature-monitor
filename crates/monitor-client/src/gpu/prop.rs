@@ -134,7 +134,7 @@ mod tests {
             Pose {
                 bob_px: -3.0,
                 shake_x: 0.1,
-                tool_x: 0.052,
+                tool_x: 0.08,
                 tool_turn: 90.0,
                 prop: 0.5,
                 ..Pose::REST

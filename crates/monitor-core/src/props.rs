@@ -83,23 +83,35 @@ pub fn art(crab: &Placement) -> Square {
     }
 }
 
-/// A held prop's side, as a share of the crab's size.
-const PROP: f32 = 0.52;
+/// How far right of its square a crab's claws, and what they hold, reach, in crab sizes.
+pub const ART_RIGHT: f32 = 1.36;
+/// How far above its square a raised claw, and what it holds, reach, in crab sizes.
+pub const ART_TOP: f32 = 0.32;
+
+/// A held prop's side, as a share of the crab's size: as big as it can be and still sit
+/// beside the crab, so it reads when the scene is crowded and small.
+const PROP: f32 = 0.8;
 /// Where a held prop starts, to the right of the crab and clear of its art.
-const PROP_LEFT: f32 = 1.06;
+const PROP_LEFT: f32 = 1.22;
+/// The small crab stands further out, leaving room for the claw that points at it.
+const HATCHLING_LEFT: f32 = 1.38;
 /// The "z" is smaller and sits over the sleeper, where the bench band is free.
 const ZED: f32 = 0.36;
 
-/// The width a working crab needs, in crab sizes, to stay centred with its prop beside it.
-pub const FIGURE_SPAN: f32 = 2.0 * (PROP_LEFT + PROP - 0.5);
+/// The box a working crab needs with its claws and its prop, in crab sizes. It starts
+/// `ART_PAD` left of the crab's square and `ART_TOP` above it, and ends on the square's base.
+pub const FIGURE_WIDTH: f32 = ART_PAD + HATCHLING_LEFT + PROP;
+pub const FIGURE_HEIGHT: f32 = ART_TOP + 1.0;
 
-/// Where `prop` is drawn beside, or over, `crab`. Every accessory is inside the crab's art,
-/// so a prop outside it can never hide one.
+/// Where `prop` is drawn beside, or over, `crab`. A held prop is further right than any claw,
+/// or anything held in one, reaches, so it can never hide an accessory.
 pub fn prop_square(crab: &Placement, prop: Prop) -> Square {
     let (dx, dy, side) = match prop {
         // A second pad of clearance, so rounding never puts it on the art.
         Prop::Zed => (1.0 - ZED, -(ZED + 2.0 * ART_PAD), ZED),
         Prop::Dots | Prop::Alert | Prop::Bell => (PROP_LEFT, 0.0, PROP),
+        // Level with the claw that points at it.
+        Prop::Hatchling => (HATCHLING_LEFT, 0.5 - PROP / 2.0, PROP),
         _ => (PROP_LEFT, 1.0 - PROP, PROP),
     };
     Square {
@@ -137,7 +149,9 @@ pub fn link(parent: &Placement, child: &Placement) -> Beam {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{layout, AgentState};
+    use crate::anim::{pose, right_claw};
+    use crate::scene::{intersects, layout, AgentState};
+    use crate::MAX_AGENTS;
     use proptest::prelude::*;
     use ActivityKind::*;
 
@@ -165,6 +179,18 @@ mod tests {
         }
         for k in ActivityKind::ALL {
             assert_eq!(prop_for(true, k), Some(Prop::Zed));
+        }
+    }
+
+    /// Canvas pixels; the page shows the 960 wide canvas at 366 on a 390 wide screen.
+    #[test]
+    fn props_stay_big_enough_to_read_with_the_most_agents_awake() {
+        for (n, least) in [(9, 55.0), (MAX_AGENTS, 27.0)] {
+            let s = layout(960.0, 360.0, (960.0, 0.0), &vec![AgentState::Working; n]);
+            for p in [Prop::Book, Prop::Lens, Prop::Hatchling, Prop::Bell] {
+                let side = prop_square(&s.crabs[0], p).size;
+                assert!(side >= least, "{n} agents: {p:?} is {side}");
+            }
         }
     }
 
@@ -205,6 +231,40 @@ mod tests {
     }
 
     proptest! {
+        /// Each awake crab, its raised claw and its prop have a box no other crab's touches.
+        #[test]
+        fn awake_figures_never_touch_and_stay_on_the_canvas(
+            w in 100.0f32..4000.0, aspect in 0.25f32..4.0, n in 1usize..=32,
+        ) {
+            let h = w * aspect;
+            let s = layout(w, h, (w, 0.0), &vec![AgentState::Working; n]);
+            let boxes: Vec<[f32; 4]> = s.crabs.iter().map(|c| {
+                let held = prop_square(c, Prop::Hatchling);
+                [c.left - ART_PAD * c.size, c.top() - ART_TOP * c.size, held.right(), c.bottom]
+            }).collect();
+            for (i, a) in boxes.iter().enumerate() {
+                prop_assert!(a[0] >= 0.0 && a[1] >= -0.01 && a[2] <= w && a[3] <= h, "{a:?}");
+                for b in &boxes[i + 1..] {
+                    prop_assert!(!intersects(*a, *b), "{a:?} and {b:?}");
+                }
+            }
+        }
+
+        /// In any pose the right claw stays inside its crab's reach and short of the prop.
+        #[test]
+        fn the_right_claw_never_covers_the_prop_or_leaves_the_crabs_reach(
+            k in prop::sample::select(ActivityKind::ALL.to_vec()),
+            t in any::<f64>(), r in any::<bool>(),
+        ) {
+            let c = right_claw(pose(k, t, r));
+            prop_assert!(c.x + c.rx <= ART_RIGHT && c.y - c.ry >= -ART_TOP, "{c:?}");
+            let crab = layout(960.0, 360.0, (0.0, 0.0), &[AgentState::Working]).crabs[0];
+            if let Some(p) = prop_for(false, k) {
+                let at = prop_square(&crab, p);
+                prop_assert!(crab.left + (c.x + c.rx) * crab.size < at.left, "{k:?} {c:?}");
+            }
+        }
+
         /// A prop never covers any crab's art, so never the accessory, nor another prop, and
         /// it stays on the canvas. From a canvas a quarter as tall as it is wide up to 4:1.
         #[test]
