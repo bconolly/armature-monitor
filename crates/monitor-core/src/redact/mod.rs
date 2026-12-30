@@ -31,9 +31,9 @@
 //!   by a lone `=` only; a value that ends in `=` joins the next link, so
 //!   base64 padding before a word is over-redacted). A backtick value is
 //!   hidden to its closing run of backticks (a markdown span of the same run
-//!   length), and a key in single backticks is read (a key inside a
-//!   double-backtick span is not). `Authorization` with a type
-//!   annotation (`: string =`) or a compound operator is read for `Basic`. A
+//!   length), and a key in a backtick span is read. `Authorization` with a type
+//!   annotation (`: string =`), a `?:` or `!:` mark or a compound operator is
+//!   read for `Basic`. A
 //!   YAML continuation at the key's own indent is a sibling, not part of the
 //!   value.
 //!   Accepted over-redaction (fail closed): a JWT segment longer than 1 KiB

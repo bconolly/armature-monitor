@@ -1,0 +1,15 @@
+S7 plugin end-to-end proof (T80)
+Produced by: cargo nextest run -p monitor-server --test plugin_e2e --no-capture (lines filtered to test results and the secret-search line; nothing hand-written below the header)
+Date: 17/12/2026  Host: Darwin arm64
+
+PASS [   1.187s] (1/9) monitor-server::plugin_e2e ac53_first_start_opens_one_tab_following_the_session_the_hook_named
+PASS [   1.285s] (2/9) monitor-server::plugin_e2e ac54_second_start_attaches_without_a_process_or_a_tab_and_projects_stay_apart
+PASS [  12.874s] (3/9) monitor-server::plugin_e2e ac55_an_end_then_a_start_inside_the_grace_keeps_the_monitor_running
+PASS [  11.658s] (4/9) monitor-server::plugin_e2e ac55_the_last_session_ending_stops_the_monitor_and_leaves_nothing_behind
+PASS [   2.563s] (5/9) monitor-server::plugin_e2e ac56_open_reissues_a_new_code_and_the_old_one_stops_working
+PASS [   0.733s] (6/9) monitor-server::plugin_e2e ac56_with_no_monitor_open_says_so_in_one_line_and_starts_nothing
+secret search: 2 codes, 11 captured outputs, 7 files: no match
+PASS [  13.652s] (7/9) monitor-server::plugin_e2e ac57_no_launch_code_or_token_reaches_any_output_or_file
+PASS [   0.956s] (8/9) monitor-server::plugin_e2e ac60_run_directory_and_socket_are_private_and_answer_only_the_four_verbs
+PASS [   1.671s] (9/9) monitor-server::plugin_e2e no_monitor_outlives_its_site
+Summary [  46.579s] 9 tests run: 9 passed, 0 skipped

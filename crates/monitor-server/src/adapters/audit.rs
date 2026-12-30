@@ -19,7 +19,7 @@ impl StreamAudit {
 impl AuditLog for StreamAudit {
     fn record(&self, line: AuditLine) {
         // Control characters would let a value forge a second log line.
-        let clean: String = line.0.chars().filter(|c| !c.is_control()).collect();
+        let clean: String = super::log::visible(&line.0).collect();
         if let Ok(mut out) = self.out.lock() {
             let _ = writeln!(out, "armature-monitor: audit {clean}");
         }
@@ -58,6 +58,13 @@ mod tests {
         let t = text(&buf);
         assert_eq!(t.lines().count(), 1, "{t:?}");
         assert!(!t.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn a_record_loses_line_separators_and_bidi_marks() {
+        let (buf, audit) = sink();
+        audit.record(AuditLine("a\u{2028}b\u{2029}c\u{202e}d".into()));
+        assert_eq!(text(&buf), "armature-monitor: audit abcd\n");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Traits between the application and the outside world. Each has a real
 //! adapter in `adapters/` and a fake in the tests.
 
+use monitor_core::plugin::SessionId;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -64,6 +65,13 @@ pub struct SessionFiles {
 pub trait SessionLocator {
     /// The newest session filed under any of `projects`, the paths naming one project.
     fn newest(&self, projects: &[PathBuf], claude_home: &Path) -> Option<SessionFiles>;
+    /// The session named `pin` filed under any of `projects`, and no other, however new.
+    fn pinned(
+        &self,
+        projects: &[PathBuf],
+        claude_home: &Path,
+        pin: &SessionId,
+    ) -> Option<SessionFiles>;
     /// The files now of the session whose main transcript is `main`, as `newest` gave it.
     fn files(&self, main: &Path) -> Option<SessionFiles>;
 }
@@ -71,6 +79,82 @@ pub trait SessionLocator {
 /// Opens a URL in the owner's browser.
 pub trait BrowserOpener {
     fn open(&self, url: &str) -> io::Result<()>;
+}
+
+/// Starts the managed monitor in a process that outlives the caller.
+pub trait Spawner {
+    fn spawn_detached(&self, args: &[std::ffi::OsString]) -> io::Result<()>;
+}
+
+/// The fixed replies on the control socket. A closed set of static lines, so no
+/// reply can carry a launch code, a token or a URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reply {
+    Ok,
+    Err,
+    /// `open` came again inside the rate-limit window.
+    Rate,
+    /// A further distinct session was refused: the attached set is full.
+    Full,
+}
+
+impl Reply {
+    pub fn line(self) -> &'static str {
+        match self {
+            Reply::Ok => "ok",
+            Reply::Err => "err",
+            Reply::Rate => "err rate",
+            Reply::Full => "err full",
+        }
+    }
+}
+
+/// What the control socket serves. It only ever sees a parsed request.
+pub trait ControlHandler: Send + Sync {
+    fn handle(&self, request: monitor_core::plugin::control::Request) -> Reply;
+}
+
+/// Why a claim failed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClaimError {
+    /// The key is already served by a live monitor.
+    Busy,
+    /// The run directory or socket path is not safe to use.
+    Unsafe(&'static str),
+    Io(io::ErrorKind),
+}
+
+/// The note that a session has ended, for a monitor that was not listening when the
+/// detach was sent. Best effort: nothing here fails, blocks or prints, so a hook never
+/// depends on it.
+pub trait EndedMarks: Send + Sync {
+    fn mark_ended(&self, key: &monitor_core::plugin::control::InstanceKey, session: &SessionId);
+    /// A resumed session is not ended.
+    fn clear_ended(&self, key: &monitor_core::plugin::control::InstanceKey, session: &SessionId);
+    fn is_ended(
+        &self,
+        key: &monitor_core::plugin::control::InstanceKey,
+        session: &SessionId,
+    ) -> bool;
+}
+
+/// One monitor per instance key: claim the key, bind its socket, or connect to
+/// the monitor that holds it.
+pub trait InstanceRegistry: EndedMarks {
+    /// Proof of holding the key; releases it on drop.
+    type Claim;
+    type Listener;
+    type Conn;
+    fn claim(
+        &self,
+        key: &monitor_core::plugin::control::InstanceKey,
+    ) -> Result<Self::Claim, ClaimError>;
+    fn bind(&self, claim: &Self::Claim) -> io::Result<Self::Listener>;
+    fn connect(&self, key: &monitor_core::plugin::control::InstanceKey) -> Option<Self::Conn>;
+    /// Removes this key's ended notes that are `min_age` old or older. The claim proves no
+    /// other monitor is reading them. Younger ones stay: a process for that session may
+    /// still be starting.
+    fn sweep_ended(&self, claim: &Self::Claim, min_age: std::time::Duration);
 }
 
 /// The text of the two planning files; `None` when a file is absent or

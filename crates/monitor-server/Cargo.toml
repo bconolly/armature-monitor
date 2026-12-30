@@ -2,6 +2,7 @@
 name = "monitor-server"
 version = "0.1.0"
 edition = "2021"
+publish = false # not published to crates.io; cargo-deny treats it as private
 
 [[bin]]
 name = "armature-monitor"

@@ -7,6 +7,8 @@
 //! pixels are counted inside boxes computed from the client's own scene layout.
 
 mod common;
+#[path = "common/lsof.rs"]
+mod lsof;
 
 use std::time::{Duration, Instant};
 
@@ -64,7 +66,7 @@ const WORKERS: [&str; 3] = [REVIEWER_ID, SECURITY_ID, DESIGNER_ID];
 async fn scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_beam() {
     let browser = chrome_or_skip!();
     let (rig, mut page) = persona_session(&browser).await;
-    if page.eval("!!navigator.gpu").await != json!(true) || !has_adapter(&mut page).await {
+    if !has_adapter(&mut page).await {
         return;
     }
     keep_busy(&rig, &WORKERS);
@@ -214,7 +216,7 @@ async fn scene_draws_one_distinct_persona_per_agent_sleepers_on_the_bench_and_a_
 async fn a_bench_shelf_is_drawn_directly_under_each_sleeper_with_no_gap() {
     let browser = chrome_or_skip!();
     let (_rig, mut page) = persona_session(&browser).await;
-    if page.eval("!!navigator.gpu").await != json!(true) || !has_adapter(&mut page).await {
+    if !has_adapter(&mut page).await {
         return;
     }
     page.eval("document.querySelector('#stage').scrollIntoView({block: 'center'})")
@@ -467,8 +469,31 @@ fn shelf_solidity_is_judged_in_sampled_pixels() {
     assert!(err.contains("no shelf under sleeper 0"), "{err}");
 }
 
+/// How long the killed processes of the group get to stop running. They were measured at
+/// under 20 ms; the rest is room for a loaded machine. The wait ends as soon as they have.
+const GROUP_EXIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Members of process group `pgid` that are still running. A zombie has finished and only
+/// waits for its parent to collect it, which some machines' PID 1 takes seconds to do.
+fn running_in_group(pgid: u32) -> usize {
+    lsof::group_members(pgid).unwrap().len()
+}
+
+/// Polls `done` until it is true or the deadline passes.
+fn within_deadline(mut done: impl FnMut() -> bool) -> bool {
+    let end = std::time::Instant::now() + GROUP_EXIT_DEADLINE;
+    while !done() {
+        if std::time::Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    true
+}
+
 #[test]
 fn dropping_the_browser_kills_its_whole_process_group() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
     let browser = chrome_or_skip!();
     let pid = browser.pid();
     let alive = |pid: u32| {
@@ -481,6 +506,38 @@ fn dropping_the_browser_kills_its_whole_process_group() {
             .success()
     };
     assert!(alive(pid), "group {pid} should be running before the drop");
+    // Chrome's helpers exit on their own once the main process dies, so their going proves
+    // nothing about the group. This member only ends if the group itself is signalled.
+    let mut sentinel = std::process::Command::new("sleep")
+        .arg("60")
+        // A leftover one must not hold the test runner's output pipes open.
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(pid as i32)
+        .spawn()
+        .unwrap();
+    assert!(
+        running_in_group(pid) >= 2,
+        "group {pid} is not seen as running"
+    );
     drop(browser);
-    assert!(!alive(pid), "group {pid} outlived the Browser");
+    let mut ended = None;
+    within_deadline(|| {
+        ended = sentinel.try_wait().unwrap();
+        ended.is_some()
+    });
+    if ended.is_none() {
+        sentinel.kill().unwrap();
+        sentinel.wait().unwrap();
+    }
+    assert_eq!(
+        ended.and_then(|s| s.signal()),
+        Some(9),
+        "group {pid} was not killed: a member kept running after the drop"
+    );
+    assert!(
+        within_deadline(|| running_in_group(pid) == 0),
+        "group {pid} still has running processes after {GROUP_EXIT_DEADLINE:?}"
+    );
 }

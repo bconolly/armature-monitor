@@ -1,0 +1,12 @@
+{
+  "name": "armature-monitor",
+  "owner": { "name": "bconolly" },
+  "description": "A localhost monitor for a live Claude Code session under the Armature harness.",
+  "plugins": [
+    {
+      "name": "armature-monitor",
+      "source": "./plugin",
+      "description": "Starts the armature-monitor for your session and opens it on request."
+    }
+  ]
+}

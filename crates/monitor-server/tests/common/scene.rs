@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::browser::Page;
+use super::browser::{drawing_runs, this_run, Page};
 use super::rig::Rig;
 use monitor_client::gpu::{CrabSpec, FrameView, CANVAS_H, CANVAS_W};
 use monitor_core::palette::SHELF;
@@ -29,7 +29,8 @@ pub const DESIGNER_ID: &str = "a0000000000000004";
 pub const READER_ID: &str = "a0000000000000005";
 pub const ARCHITECT_ID: &str = "a0000000000000006";
 
-/// True when this Chrome can hand out a WebGPU adapter. Prints why not, for the SKIP line.
+/// True when this Chrome can hand out a WebGPU adapter. Prints why not, for the SKIP line, or
+/// fails the test where `drawing_runs` allows no skip.
 pub async fn has_adapter(page: &mut Page) -> bool {
     let probe = page
         .eval(
@@ -38,11 +39,12 @@ pub async fn has_adapter(page: &mut Page) -> bool {
              catch (e) { return 'requestAdapter threw'; } })()",
         )
         .await;
-    if probe == json!("ok") {
-        return true;
+    let (sandboxed, macos) = this_run();
+    let runs = drawing_runs(&probe, sandboxed, macos).unwrap_or_else(|why| panic!("{why}"));
+    if !runs {
+        eprintln!("SKIP browser_s4 drawing: no WebGPU adapter here ({probe})");
     }
-    eprintln!("SKIP browser_s4 drawing: no WebGPU adapter here ({probe})");
-    false
+    runs
 }
 
 /// Where screenshots go: the rig's temp dir, or `ARMATURE_PROOF_DIR` when the owner sets it.
