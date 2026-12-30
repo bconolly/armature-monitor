@@ -3,6 +3,8 @@
 //! The viewport splits vertically into the stage (working crabs, top 60%), a bench band
 //! and, below it, the shelf whose top is where sleepers rest.
 
+use crate::props::FIGURE_SPAN;
+
 /// What an agent is doing in the current window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentState {
@@ -44,11 +46,15 @@ impl Placement {
     }
     /// True when the interiors intersect; touching edges do not count.
     pub fn overlaps(&self, other: &Placement) -> bool {
-        self.left < other.right()
-            && other.left < self.right()
-            && self.top() < other.bottom
-            && other.top() < self.bottom
+        // Not by way of a square: top plus size need not round back to the stored bottom.
+        let edges = |p: &Placement| [p.left, p.top(), p.right(), p.bottom];
+        intersects(edges(self), edges(other))
     }
+}
+
+/// True when the interiors of two rectangles, each left, top, right, bottom, intersect.
+pub(crate) fn intersects(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
 /// The bench plank sleepers rest on, in viewport pixels (y down).
@@ -93,7 +99,7 @@ pub fn layout(width: f32, height: f32, code_anchor: (f32, f32), agents: &[AgentS
     let (cell_w, cell_h) = (w / cols, stage_h / rows);
 
     // One unit for both states keeps asleep strictly smaller than working at any viewport.
-    let mut unit = (cell_w.min(cell_h)).min(bench_h / ASLEEP_SCALE);
+    let mut unit = ((cell_w / FIGURE_SPAN).min(cell_h)).min(bench_h / ASLEEP_SCALE);
     if asleep > 0 {
         unit = unit.min(w / asleep as f32 / ASLEEP_SCALE);
     }
@@ -186,6 +192,15 @@ mod tests {
     }
 
     #[test]
+    fn rectangles_overlap_only_where_their_interiors_meet() {
+        let a = [0.0, 0.0, 2.0, 2.0];
+        assert!(intersects(a, [1.0, 1.0, 3.0, 3.0]));
+        for touching in [[2.0, 0.0, 4.0, 2.0], [0.0, 2.0, 2.0, 4.0]] {
+            assert!(!intersects(a, touching) && !intersects(touching, a));
+        }
+    }
+
+    #[test]
     fn sleeper_rests_on_shelf_and_is_smaller() {
         let s = layout(800.0, 600.0, (700.0, 100.0), &[Asleep, Working]);
         assert_eq!(s.shelf_top, 480.0);
@@ -236,6 +251,10 @@ mod tests {
             for c in &s.crabs {
                 for v in [c.left, c.bottom, c.size, c.scale, c.top(), c.right()] {
                     prop_assert!(v.is_finite());
+                }
+                // Within a pixel's rounding of the stage, or on the shelf.
+                if c.state != Asleep {
+                    prop_assert!(c.top() >= -0.01 && c.bottom <= h * STAGE_BOTTOM + 0.01, "{c:?}");
                 }
                 prop_assert!(c.size > 0.0);
             }
@@ -297,7 +316,14 @@ mod tests {
             let b = layout(w, h, (ax, ay), &agents);
             prop_assert_eq!(&a, &b);
             for c in &a.crabs {
-                prop_assert!(c.left.is_finite() && c.bottom.is_finite() && c.size.is_finite());
+                for v in [c.left, c.bottom, c.size, c.top(), c.right()] {
+                    prop_assert!(v.is_finite());
+                }
+            }
+            for beam in &a.beams {
+                for v in [beam.from.0, beam.from.1, beam.to.0, beam.to.1] {
+                    prop_assert!(v.is_finite());
+                }
             }
         }
     }

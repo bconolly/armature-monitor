@@ -20,6 +20,22 @@ pub const STAGE_BG: Rgb = Rgb(0x0f, 0x1a, 0x24);
 /// The bench shelf drawn on [`STAGE_BG`].
 pub const SHELF: Rgb = Rgb(0x8a, 0x63, 0x38);
 
+/// The dashed line from a crab to the one it spawned.
+pub const SPAWN_LINK: Rgb = Rgb(0xff, 0x9c, 0xcf);
+
+/// The colours of the crabs' props and of the link to a new crab, by their token name in
+/// `web/tokens.css`. The shader takes them from here.
+pub const PROP_TOKENS: [(&str, Rgb); 8] = [
+    ("prop-rim", Rgb(0xc3, 0xd1, 0xdc)),
+    ("prop-paper", Rgb(0xf4, 0xef, 0xe6)),
+    ("prop-ink", Rgb(0x14, 0x20, 0x2b)),
+    ("prop-screen", Rgb(0x0b, 0x14, 0x1c)),
+    ("prop-code", Rgb(0x58, 0xc9, 0xa8)),
+    ("prop-accent", Rgb(0xf0, 0xb4, 0x4f)),
+    ("prop-alert", Rgb(0xff, 0x8a, 0x75)),
+    ("spawn-link", SPAWN_LINK),
+];
+
 /// Syntax classes the highlighter emits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TokenKind {

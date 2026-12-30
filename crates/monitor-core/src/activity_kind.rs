@@ -29,6 +29,19 @@ pub enum ActivityKind {
 }
 
 impl ActivityKind {
+    /// Every kind, lowest priority first.
+    pub const ALL: [ActivityKind; 9] = [
+        Self::Idle,
+        Self::Thinking,
+        Self::Waiting,
+        Self::Reading,
+        Self::Searching,
+        Self::Running,
+        Self::Editing,
+        Self::Delegating,
+        Self::Error,
+    ];
+
     pub fn hold_ms(self) -> u64 {
         if self == Self::Error {
             ERROR_HOLD_MS
@@ -562,12 +575,8 @@ mod tests {
         use super::*;
         use proptest::prelude::*;
 
-        const KINDS: [ActivityKind; 9] = [
-            Idle, Thinking, Waiting, Reading, Searching, Running, Editing, Delegating, Error,
-        ];
-
         fn arb_kind() -> impl Strategy<Value = ActivityKind> {
-            prop::sample::select(KINDS.to_vec())
+            prop::sample::select(ActivityKind::ALL.to_vec())
         }
 
         fn arb_link() -> impl Strategy<Value = Option<ToolLink>> {
