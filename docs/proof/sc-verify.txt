@@ -2,12 +2,14 @@ SC VERIFY (T76): crab activity. Rebuilt client, performance note, criteria and t
 
 Rebuild
   web/dist was rebuilt with scripts/build.sh (wasm-bindgen 0.2.129) and committed with web/dist.sha256.
-  monitor_client_bg.wasm went from 947363 to 997831 bytes. Neither built file holds a home path, user
-  name or host name; registry paths are remapped to /cargo.
+  monitor_client_bg.wasm went from 947363 to 997831 bytes, and is 999643 bytes with the larger claws
+  and props. Neither built file holds a home path, user name or host name; registry paths are remapped
+  to /cargo.
 
 AC-64 performance note
   Budget, accepted by the owner on 30/12/2026, each at p95: time between drawn frames at most 35 ms,
-  and main-thread animation work at most 8 ms per drawn frame. Measured 33.4 ms and 0.3 ms: MET.
+  and main-thread animation work at most 8 ms per drawn frame. Measured again with the larger claws and
+  props: 33.4 ms and 0.3 ms, for six agents and for 32: MET.
   The frame cap behind the first figure is FRAME_GAP_MS = 30 in crates/monitor-core/src/anim.rs, which
   on a 60 Hz display draws every second refresh (about 33.3 ms apart).
 
@@ -19,22 +21,27 @@ AC-64 performance note
   submitted to the GPU queue counts as a drawn frame. Sampled for 30 s after 4 s of settling. All six
   agents were awake at the start and end of the sample.
 
-  Milliseconds                                  n    median    p95    max
-  Time between drawn frames                   899      33.3   33.4   33.5
-  Main-thread work in a drawn frame           900       0.2    0.3    0.9
-  Submit to queue.onSubmittedWorkDone         900       1.2    1.3    6.9
-  Work in a callback skipped by the cap       900       0.0    0.1    0.3
+                                              six agents awake          32 agents awake
+  Milliseconds                                  n  median   p95   max    n  median   p95   max
+  Time between drawn frames                   899    33.3  33.4  33.5  899    33.3  33.4  33.5
+  Main-thread work in a drawn frame           900     0.2   0.3   0.8  900     0.2   0.3   1.9
+  Submit to queue.onSubmittedWorkDone         930     1.2   1.4   4.1  930     1.1   1.7   6.0
+  Work in a callback skipped by the cap       900     0.0   0.1   0.3  900     0.0   0.1   0.3
 
-  Reading: the loop held the 30 frames a second cap with no late frame in the sample, and the work per
-  frame is a small part of the 33.3 ms between frames.
+  The 32 agent run is the six above and 25 more, each with one of the same six tool calls; it is the
+  most the scene draws, beyond what AC-64 asks.
+
+  Reading: the loop held the 30 frames a second cap with no late frame in either sample, and the work
+  per frame is a small part of the 33.3 ms between frames.
 
   Limits: headless Chrome has no real display, so refresh timing is simulated and presentation, window
   compositing and a high-density screen are not measured. The main-thread figure covers the animation
   callback only, not style, layout or paint. The submit-to-done figure is a latency that includes queueing
   and callback delivery, not pure GPU time. Timer resolution is about 0.1 ms (page not cross-origin
-  isolated). One run on one Mac.
+  isolated). One run of each on one Mac.
 
-  docs/proof/sc-fake-scene.png: the scene and roster from that run. FAKE DATA, not a real session.
+  docs/proof/sc-fake-scene.png: the scene and roster from the first six agent run, before the claws and
+  props grew. FAKE DATA, not a real session.
 
 Proof screenshots (FAKE DATA, not a real session)
   Taken in headless Chrome from the release build with the committed web/dist, by a throwaway script
@@ -65,20 +72,51 @@ AC-53 thinking from the block's presence only
 AC-54 DOM labels (monitor-client roster, browser_s2)
   the a_*_crab_is_labelled_* tests, a_sleeping_or_done_crab_has_no_activity_words,
   each_crab_is_labelled_with_its_activity_and_the_live_region_never_speaks_a_detail
-AC-55 poses and props (monitor-client gpu::prop, monitor-core props)
+AC-55 poses and props (monitor-client gpu, monitor-core anim, props and scene)
   each_kind_draws_its_own_shape_even_at_rest_and_idle_draws_none, props_keep_clear_of_accessories_and_each_other,
-  a_frame_has_one_prop_per_kind_and_a_beam_only_for_editing
+  a_frame_has_one_prop_per_kind_and_a_beam_only_for_editing,
+  a_still_waiting_claw_is_raised_and_a_still_delegating_one_points_out,
+  a_waiting_claw_stays_raised_and_bigger_clear_of_the_face, a_delegating_claw_stays_pointed_past_the_shell,
+  the_right_claw_never_covers_the_prop_or_leaves_the_crabs_reach, awake_figures_never_touch_and_stay_on_the_canvas,
+  props_stay_big_enough_to_read_with_the_most_agents_awake, no_other_column_count_would_draw_the_crowd_larger,
+  the_right_claw_reaches_the_shader_where_the_core_rule_puts_it,
+  a_raised_claw_stays_on_the_canvas_through_the_bob_and_the_hop
   sc-ac55-kinds-1440.png and sc-ac55-kinds-390.png: nine crabs at viewport widths 1440px and 390px.
-  Props seen: bell (waiting), page and pencil with the beam (editing), open book (reading), book under a
-  lens (searching), three dots with eyes up (thinking), terminal (running), small crab (delegating),
-  warning triangle (error), nothing (idle). No prop covers a persona accessory.
-  Compared with direction A of mockups/crab-activity.html:
+  sc-ac55-smallest-1440.png and sc-ac55-smallest-390.png: 32 awake crabs, the most the scene draws,
+  so the smallest crabs it draws awake. Main waits; the other 31 cycle through the seven other kinds.
+
+  Sizes in screen pixels at device scale 1, computed from the layout and the claw curves:
+                        9 crabs              32 crabs
+                        390px    1440px      390px    1440px
+  crab                     28        58         14        29
+  held prop                22        46         11        23
+  raised claw lift          7        15          4         8
+  claw reach past shell    13        27          7        14
+  Lift is how far the waiting claw's centre is above its resting place. Reach is how far the
+  pointing claw ends beyond the shell. Before this change, with nine crabs at 390px, a crab was about
+  25px, a prop about 12px and the lift about 1px.
+
+  What changed: the grid picks the column count that draws crabs largest (nine are now two rows of
+  five), a prop is 0.8 of a crab instead of 0.52, the waiting claw is held up on a long arm and the
+  delegating claw is stretched flat at the small crab. Anything the right claw holds moves with it.
+  Reading is a wide open book, searching a large magnifier over a flat book, delegating a small crab
+  with two raised pincers.
+
+  Compared with direction A of mockups/crab-activity.html, seen in these images:
+  - the raised claw and the pointing claw read as poses in the nine-crab images at both widths;
   - props sit beside the crab; the mockup holds the book and terminal in front of it;
-  - the waiting raised claw is only about 2 screen pixels at this scene size and the delegating
-    pointing claw cannot be made out, so those two read by their prop and not by their pose;
-  - scanning eyes, typing claws and the error shake are motion, which a still cannot show;
-  - at 390px the props are about 12 pixels: the bell, triangle, dots, page and terminal are clear, while
-    the book, lens and small crab are hard to tell apart without zooming.
+  - the raised claw is a round claw on a long arm, with no open pincer;
+  - the pointing claw is a flat oval at the end of a short arm, not a drawn finger;
+  - scanning eyes, typing claws and the error shake are motion, which a still cannot show.
+  Still hard to see: with 32 crabs at 390px the props are about 11px and the crabs about 14px. Seen
+  enlarged, each prop has its own outline (bell, page with pencil, open book, magnifier, dots,
+  terminal, small crab, triangle); at real size the page, book and terminal need a close look, the
+  terminal most, being a dark box, and the two claw poses are only a few pixels. With several agents
+  editing at once, their beams cross behind other crabs and props. The owner has not yet judged these.
+  The canvas is 960x360 at every page width, so nothing is clipped at one width and not another; no
+  raised claw or prop touches its edge in these images, and the two canvas tests above cover every
+  crowd size.
+  Error held for 4s: each capture fails the command again just before the shot.
 AC-56 holds (activity_kind)
   a_quick_result_leaves_the_kind_up_for_the_hold, a_change_after_the_hold_shows_at_once,
   an_error_shows_for_four_seconds_then_returns_to_the_current_kind
@@ -112,7 +150,10 @@ AC-62 contrast (monitor-core tests/contrast_tokens.rs)
   every_text_pair_is_at_least_4_5_to_1, every_non_text_pair_is_at_least_3_to_1,
   token_file_agrees_with_the_palette
 AC-63 beam only while editing
-  a_beam_follows_the_editing_kind_and_nothing_else
+  a_beam_follows_the_editing_kind_and_nothing_else, beam_only_for_writing_crab_ending_at_anchor,
+  a_beam_passes_above_the_claws_of_the_crab_beside_the_writer
+  The beam now starts at the top right corner of the page being written, so the larger page does not
+  cover it and it passes above the crab beside the writer.
 AC-64 see the performance note above.
 
 AC-65 real-session screenshot
@@ -148,7 +189,10 @@ AC-65 real-session screenshot
   - The read path is the throwaway repo's absolute temp path, including the numeric user id 501.
   - The task list reads "not started" for all three: the scratch progress file was not updated.
 
-Test runs (all 1272 tests passed)
+Test runs since the claws and props grew
+  monitor-core and monitor-client (906), browser_s2, browser_s4, browser_s4_fallback and browser_t36
+  (25) all passed; fmt, clippy and the dist hash check are clean.
+Last full run, before that change (all 1272 tests passed)
   monitor-core and monitor-client               894
   monitor-core timing tests, run alone            2
   monitor-server, not browser                   296
