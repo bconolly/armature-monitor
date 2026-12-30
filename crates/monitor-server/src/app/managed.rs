@@ -481,6 +481,7 @@ mod tests {
     use super::*;
     use crate::app::launch::Launch;
     use crate::app::state::spawn_state;
+    use crate::app::state::testing::seen;
     use crate::ports::EndedMarks;
     use monitor_core::plugin::instance::IDLE_MS;
     use proptest::prelude::*;
@@ -1161,12 +1162,7 @@ mod tests {
         tokio::spawn(feed_activity(state.clone(), svc.clone()));
         tokio::time::sleep(Duration::from_millis(50)).await;
         clock.advance(IDLE_MS - 1_000);
-        state
-            .observed(vec![Event::Activity {
-                agent: "main".into(),
-                ts_ms: 1,
-            }])
-            .await;
+        state.observed(vec![seen("main", 1)]).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         clock.advance(2_000);
         assert!(!svc.tick(), "growth reset the idle clock");
@@ -1412,10 +1408,7 @@ mod tests {
 
     #[test]
     fn only_transcript_events_count_as_growth() {
-        assert!(is_transcript_growth(&Event::Activity {
-            agent: "a".into(),
-            ts_ms: 1
-        }));
+        assert!(is_transcript_growth(&seen("a", 1)));
         assert!(is_transcript_growth(&Event::Tool {
             agent: "a".into(),
             name: "Edit".into()
