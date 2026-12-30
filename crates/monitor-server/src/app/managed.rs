@@ -934,10 +934,19 @@ mod tests {
 
     impl Run {
         fn launch(&self, session: &str) -> tokio::task::JoinHandle<Result<Ended, String>> {
+            self.launch_on(session, 0)
+        }
+
+        /// A monitor asked to listen on `port`.
+        fn launch_on(
+            &self,
+            session: &str,
+            port: u16,
+        ) -> tokio::task::JoinHandle<Result<Ended, String>> {
             let (rt, session) = (self.rt.clone(), sid(session));
             let cli = Cli {
                 project: self.s.project.clone(),
-                port: 0,
+                port,
                 open: true,
                 claude_home: self.s.home.clone(),
                 active_window_secs: 30,
@@ -1071,25 +1080,12 @@ mod tests {
         assert_eq!(finished(winner).await, Ok(Ended::Stopped));
     }
 
-    /// A monitor on `port`, run to its end, with whatever it returned.
-    async fn run_on(r: &Run, port: u16) -> Result<Ended, String> {
-        let cli = Cli {
-            project: r.s.project.clone(),
-            port,
-            open: true,
-            claude_home: r.s.home.clone(),
-            active_window_secs: 30,
-        };
-        let diag: Diag = Arc::new(Mutex::new(Vec::new()));
-        run(&r.rt, &cli, sid("one"), diag).await
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_error_after_the_lock_is_taken_is_logged() {
         let r = run_rig();
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let why = run_on(&r, taken.local_addr().unwrap().port()).await;
-        let why = why.unwrap_err();
+        let port = taken.local_addr().unwrap().port();
+        let why = r.launch_on("one", port).await.unwrap().unwrap_err();
         let log = r.log();
         assert!(log.ends_with(&format!(" error: {why}\n")), "{log:?}");
     }

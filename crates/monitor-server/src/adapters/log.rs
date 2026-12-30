@@ -20,12 +20,17 @@ const MAX_TEXT: usize = 1024;
 
 type Stream = Arc<Mutex<dyn Write + Send>>;
 
+/// What of `text` may go on one line of a log: controls, line separators and reordering
+/// marks would forge or hide a line.
+pub(super) fn visible(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().filter(|c| !invisible(*c))
+}
+
 /// One record: local date and time, then the text on one line.
 fn record_line(at: &jiff::Zoned, text: &str) -> String {
     let mut line = at.strftime("%d/%m/%Y %H:%M:%S ").to_string();
     let end = line.len() + MAX_TEXT;
-    // Controls, line separators and reordering marks would forge or hide a line.
-    for c in text.chars().filter(|c| !invisible(*c)) {
+    for c in visible(text) {
         if line.len() + c.len_utf8() > end {
             break;
         }
