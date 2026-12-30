@@ -77,6 +77,7 @@ Mockups: `docs/plan/mockups/` (screenshots in `docs/plan/mockups/screenshots/`).
 - AC-65: Browser tests run inside the Bash sandbox on macOS with a pinned `chrome-headless-shell`, and with normal Chrome everywhere else. The regression tests `a_sandboxed_mac_launch_uses_the_pinned_shell_and_flags` and `a_sandboxed_mac_launch_without_the_shell_fails_and_names_the_script` pass, they fail for the reported bug before the fix, and the full suite passes. A missing shell inside the sandbox is a failure that names the download script, never a skip. The four `browser_s4` drawing tests really draw there. The download script refuses a file whose SHA-256 is not `8f64b835cbc04ab0a6f6cf014fcf5b1acd97bc386045e96d5e3d8fddc9714a54` and leaves nothing installed. No test is deleted, skipped or weakened.
 - AC-66: With the two settings documented in the README, `cargo nextest run --locked --workspace` passes on the owner's Mac inside the sandbox and outside it, no monitor or test Chrome process is left behind, and `bash .github/scripts/check-sandbox.sh` still passes inside. A test that only misses a time limit in the full run and passes when run again is listed by name in `deferred.md`; no limit is loosened. No product code changes.
 - AC-67: The regression test `lsof_tells_who_runs_a_program_who_holds_a_file_and_when_they_are_gone` passes, it fails for the reported bug before the fix, and the full suite passes. It runs its fresh copy of the monitor once to the end before the start whose file name it removes, so macOS does not stop that monitor. If an assertion fails, the test still stops both monitors it started. The check that a running program is found by its second name after the first is gone stays. No test is deleted, skipped or weakened. No product code changes.
+- AC-68: A monitor started by the plugin keeps a private log. The regression test `a_managed_monitor_logs_its_start_audit_lines_and_stop` passes, it fails for the reported bug before the fix, and the full suite passes. The log is `<key>.log` in the run directory, mode 0600, opened only while the project's lock is held. The run before is kept as `<key>.prev.log`, and neither file grows past 64 KiB. An error or panic after the lock is taken is logged, and a panic logs its source location only. No launch code, browser token, nonce, URL, document text or transcript text is in it. A log that cannot be opened or written never stops the monitor or a hook. Hook and command output stays as it is. No test is deleted or skipped. The list of files that `ac55_the_last_session_ending_stops_the_monitor_and_leaves_nothing_behind` accepts gains the two log names only.
 
 ## Architecture
 
@@ -197,6 +198,7 @@ SH Hardening holds the deferred review findings the owner planned (T47 to T69). 
 | FIX-12 | BUG-12 Process checks in the sandbox | AC-64 | Find and stop test processes without ps or pgrep | crates/monitor-server/tests/plugin_e2e.rs, crates/monitor-server/tests/plugin_support/mod.rs, crates/monitor-server/src/adapters/spawn.rs, crates/monitor-server/tests/browser_s4.rs | 300 | the `lsof` output parser never panics on any text and returns only positive process ids | planned |
 | FIX-13 | BUG-13 Browser tests in the sandbox | AC-65, AC-66 | Pinned headless shell for sandboxed Mac runs, its download script and the README section | crates/monitor-server/tests/common/browser.rs, crates/monitor-server/tests/browser_smoke.rs, crates/monitor-server/tests/scripts.rs, scripts/get-test-chrome.sh, README.md, docs/dev/browser-tests.md, docs/plan/dependencies.md, docs/plan/security.md, docs/proof/sandbox-tests.txt | 380 | for any sandbox state, system and flag list, the sandbox-only flags appear exactly when sandboxed on macOS, and the software drawing flags never appear with `DisableGpu` | planned |
 | FIX-14 | BUG-14 Fresh copy killed by macOS | AC-67 | Run the copied monitor once before the test removes its name, and stop both test monitors when the test fails | crates/monitor-server/tests/plugin_e2e.rs | 60 | n/a: test-only change around one real process; no pure logic | planned |
+| FIX-15 | BUG-15 Managed monitor keeps no log | AC-68 | Write the managed monitor's messages to a private, size-limited log | crates/monitor-server/src/adapters/{log,instance,mod}.rs, crates/monitor-server/src/app/managed.rs, crates/monitor-server/src/main.rs, crates/monitor-server/tests/managed_process.rs, crates/monitor-server/tests/plugin_e2e.rs, README.md, docs/plan/architecture.md, docs/plan/security.md | 350 | for any text, one record is one line with no control characters and a bounded length; for any run of records, both files stay within 64 KiB and the newest record is in the current file | planned |
 | T70 | S7 Claude Code plugin | AC-52, AC-53, AC-55, AC-56, AC-57 | Spike: Claude Code plugin and hook mechanics | docs/dev/plugin-mechanics.md | 120 | n/a: spike; records mechanics, field names and a yes or no per question, never session content | planned |
 | T71 | S7 Claude Code plugin | AC-55, AC-56, AC-60 | Control protocol and hook input parsers | crates/monitor-core/src/plugin/{mod,control,hook_input}.rs | 320 | `parse(format(r)) == r` for every request; `parse` never panics on arbitrary bytes and refuses input over 256 bytes; a session id is accepted if and only if it matches `[A-Za-z0-9-]{1,64}`; the hook input parser never panics, refuses input over 64 KiB, never returns `transcript_path`, and returns a project only when it is an absolute path with no NUL | planned |
 | T72 | S7 Claude Code plugin | AC-54, AC-55 | Instance lifecycle and instance key | crates/monitor-core/src/plugin/{instance,key}.rs | 300 | transitions stay legal; `Stopped` is terminal; never `Stopped` while a session is attached unless the idle limit passed (D-14); `Attach` in `Draining` returns to `Attached`; `Detach` of an unknown id changes nothing; `Attach` is idempotent; the attached set never exceeds 64; the key is total, deterministic and 24 lowercase hex, and the full 40-hex key is what `attach` checks | planned |
@@ -233,6 +235,18 @@ Bug: the test in AC-67 failed in one of five full runs inside the sandbox on the
 - FIX-14 also closes FIX-12-sec-2: the failed run left one test monitor running.
 - `docs/proof/sandbox-tests.txt`, listed in FIX-13, is written after these runs.
 
+### Managed monitor keeps no log (BUG-15)
+
+Bug: when the plugin starts the monitor, its errors and its audit lines for plan approvals and saves are discarded, because `adapters/spawn.rs` starts it with stderr null. `architecture.md` asks for a 0600 `<key>.log` that was not built.
+
+- The monitor opens the log itself, after it takes the project's lock. The spawner keeps null stdio, so its test stays as it is.
+- An existing log becomes `<key>.prev.log`, at start and when the file reaches 64 KiB.
+- `architecture.md`: the log is opened by the monitor after it takes the lock, not by the hook, and the previous run's log is kept instead of being emptied at start.
+- `security.md`: the row that says managed mode writes no log file is corrected, and rows are added for: a secret reaching the log, another user reading it, a link or special file in its place, the log filling the disk, and a value forging a second line.
+- Security tests: `ac57_no_launch_code_or_token_reaches_any_output_or_file` (extended to require the log among the files searched), `the_log_is_private_and_a_link_or_special_file_is_never_opened`, `any_run_of_lines_keeps_both_files_within_the_cap`, `any_text_becomes_exactly_one_line`.
+- Not covered: a failure before the lock is taken, a failed plugin download, and a monitor started in a terminal, which still prints there and writes no log.
+- FIX-15 closes T75-code-3 and T80-sec-2. T75-sec-8 and T57-sec-2 stay open. No new dependencies.
+
 ### Deferred finding ids per task
 
 | Task id | Finding ids (`docs/plan/deferred.md`) |
@@ -267,13 +281,13 @@ Choices made where a finding offered options (the owner may overturn any before 
 
 ## Deferred acceptance criteria
 
-None. Every AC from AC-1 to AC-67 is owned by a task above.
+None. Every AC from AC-1 to AC-68 is owned by a task above.
 
 ## Planning gate checklist
 
 - [x] Intent framed through the interview: `docs/plan/intent.md`, owner confirmed 02/12/2026
 - [x] UX mocked up: `docs/plan/mockups/` and screenshots, owner approved
-- [x] Goals and acceptance criteria written from the mockups: AC-1 to AC-67 above, all owned (check-owners.sh)
+- [x] Goals and acceptance criteria written from the mockups: AC-1 to AC-68 above, all owned (check-owners.sh)
 - [x] Architecture uses DDD and vertical slices: bounded contexts and slices S1 to S7 in `architecture.md`; SH Hardening (deferred findings, no new boundary) is in this plan only
 - [x] SOLID principles applied: logic in the domain crate, ports and adapters, fakes per port
 - [x] ACID transactions wherever there is a data store: no database; each plan-document write and the approval transaction are atomic (temp file, sync, rename) under a mutex with compare-and-write and crash ordering (T23, T25, T46)

@@ -11,9 +11,12 @@
 
 #[path = "common/lsof.rs"]
 mod lsof;
+#[path = "common/page_http.rs"]
+mod page_http;
 mod plugin_support;
 #[path = "common/short_dir.rs"]
 mod short_dir;
+use page_http::{code_of, host_of, redeem};
 
 use plugin_support::*;
 use std::io::{Read, Write};
@@ -388,11 +391,13 @@ fn ac55_the_last_session_ending_stops_the_monitor_and_leaves_nothing_behind() {
                 .collect()
         })
         .unwrap_or_default();
+    let logs = ["log", "prev.log"].map(|kind| s.run_file(&p, kind));
+    let is_log = |n: &String| logs.iter().any(|log| log.ends_with(n));
     assert!(
-        left.iter().all(|n| n.ends_with(".lock")),
+        left.iter().all(|n| n.ends_with(".lock") || is_log(n)),
         "left behind: {left:?}"
     );
-    for name in &left {
+    for name in left.iter().filter(|n| n.ends_with(".lock")) {
         let f = std::fs::File::open(s.run_dir().join(name)).unwrap();
         f.try_lock().expect("the lock was released");
     }
@@ -421,38 +426,6 @@ fn ac55_an_end_then_a_start_inside_the_grace_keeps_the_monitor_running() {
     assert_eq!(s.opened().len(), 1);
     // The 30 minute idle exit is not waited for here: the instance state machine tests in
     // monitor-core (plugin::instance) and the fake-clock tests in app::managed cover it.
-}
-
-fn code_of(url: &str) -> &str {
-    url.split("?launch=").nth(1).expect("a launch url")
-}
-
-fn host_of(url: &str) -> String {
-    let rest = url.trim_start_matches("http://");
-    rest.split('/').next().unwrap().to_owned()
-}
-
-/// GET `/?launch=<code>` on the monitor's HTTP port as the browser would. Returns the status
-/// line and, for a 200, the browser token the page carries.
-fn redeem(url: &str, code: &str) -> (String, Option<String>) {
-    let host = host_of(url);
-    let mut c = std::net::TcpStream::connect(&host).unwrap();
-    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    write!(
-        c,
-        "GET /?launch={code} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-    )
-    .unwrap();
-    let mut body = String::new();
-    c.read_to_string(&mut body).unwrap();
-    let status = body.lines().next().unwrap_or_default().to_owned();
-    let token = body
-        .split("name=\"monitor-token\" content=\"")
-        .nth(1)
-        .and_then(|t| t.split('"').next())
-        .map(str::to_owned)
-        .filter(|t| !t.is_empty());
-    (status, token)
 }
 
 /// Waits until the one-per-second `open` limit has certainly passed since `since`.
@@ -550,6 +523,13 @@ fn ac57_no_launch_code_or_token_reaches_any_output_or_file() {
     files.extend(files_under(&s.root.join("tmp")));
     files.extend(files_under(&s.rig.plugin));
     assert!(files.len() >= 4, "searched {} files", files.len());
+    let log = s.run_file(&p, "log");
+    assert!(
+        files
+            .iter()
+            .any(|(path, text)| *path == log && !text.is_empty()),
+        "the log was not searched"
+    );
     for code in &codes {
         for out in &s.seen {
             assert!(!out.contains(code), "the code reached script output");

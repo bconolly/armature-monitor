@@ -27,6 +27,14 @@ It prints one launch URL, `http://127.0.0.1:<port>/?launch=<code>`. Open that UR
 
 WebGPU is needed for the crab scene; without it the page says so and everything else still works.
 
+## Log of a monitor the plugin started
+
+A monitor the plugin starts has no terminal, so it keeps a private log in `$TMPDIR/armature-monitor/`: its start and stop, its audit lines for plan saves and approvals, its errors, and where it panicked. To open the newest one:
+
+    cat "$(ls -t "$TMPDIR"/armature-monitor/*.log | head -n 1)"
+
+Each project has its own `<key>.log`, and the run before is kept as `<key>.prev.log`. Neither grows past 64 KiB. A failure before the monitor holds the project's lock, or a failed plugin download, is not logged, and a monitor started in a terminal prints there and writes no log.
+
 ## Optional hook
 
 The monitor reads the transcript on its own. The hook adds edits a moment sooner and marks them as hook edits. It is off unless you set it up; nothing is installed for you.

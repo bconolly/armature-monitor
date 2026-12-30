@@ -338,9 +338,32 @@ pub async fn run(rt: &Runtime, cli: &Cli, session: SessionId, diag: Diag) -> Res
     let Some(claim) = acquire(&rt.registry, &key, &session, rt.join_wait).await? else {
         return Ok(Ended::Joined);
     };
+    // Only the winner of the lock gets here, so only it touches the log. Declared after
+    // the claim, the closer is dropped before it.
+    let log = rt.registry.open_log(&claim);
+    let _closer = log.close_on_drop();
+    log.record_panics();
+    log.record("started");
+    let ended = serve(rt, &claim, (project, key), cli, session, log.tee(diag)).await;
+    match &ended {
+        Ok(_) => log.record("stopped"),
+        Err(why) => log.record(&format!("error: {why}")),
+    }
+    ended
+}
+
+/// The monitor's life once the project's lock is held.
+async fn serve(
+    rt: &Runtime,
+    claim: &<UnixRegistry as InstanceRegistry>::Claim,
+    (project, key): (PathBuf, InstanceKey),
+    cli: &Cli,
+    session: SessionId,
+    diag: Diag,
+) -> Result<Ended, String> {
     let listener = rt
         .registry
-        .bind(&claim)
+        .bind(claim)
         .map_err(|e| format!("cannot open the control socket: {}", e.kind()))?;
     let cli = Cli {
         project,
@@ -389,11 +412,10 @@ pub async fn run(rt: &Runtime, cli: &Cli, session: SessionId, diag: Diag) -> Res
     feeding.abort();
     serving.abort();
     // Awaiting the aborted task returns once the listener is dropped and its socket unlinked;
-    // the claim goes after it, so the key is released only when the socket is gone.
+    // the caller drops the claim after it, so the key is released only when the socket is gone.
     let _ = serving.await;
     rt.registry
-        .sweep_ended(&claim, Duration::from_millis(GRACE_MS));
-    drop(claim);
+        .sweep_ended(claim, Duration::from_millis(GRACE_MS));
     Ok(Ended::Stopped)
 }
 
@@ -912,16 +934,33 @@ mod tests {
 
     impl Run {
         fn launch(&self, session: &str) -> tokio::task::JoinHandle<Result<Ended, String>> {
+            self.launch_on(session, 0)
+        }
+
+        /// A monitor asked to listen on `port`.
+        fn launch_on(
+            &self,
+            session: &str,
+            port: u16,
+        ) -> tokio::task::JoinHandle<Result<Ended, String>> {
             let (rt, session) = (self.rt.clone(), sid(session));
             let cli = Cli {
                 project: self.s.project.clone(),
-                port: 0,
+                port,
                 open: true,
                 claude_home: self.s.home.clone(),
                 active_window_secs: 30,
             };
             let diag: Diag = Arc::new(Mutex::new(Vec::new()));
             tokio::spawn(async move { run(&rt, &cli, session, diag).await })
+        }
+
+        fn log_path(&self) -> PathBuf {
+            self.sock().with_extension("log")
+        }
+
+        fn log(&self) -> String {
+            std::fs::read_to_string(self.log_path()).unwrap_or_default()
         }
 
         async fn send(&self, request: Request) -> Answer {
@@ -1039,6 +1078,66 @@ mod tests {
         r.detach("sess-b").await;
         r.clock.advance(GRACE_MS + 1);
         assert_eq!(finished(winner).await, Ok(Ended::Stopped));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_error_after_the_lock_is_taken_is_logged() {
+        let r = run_rig();
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let why = r.launch_on("one", port).await.unwrap().unwrap_err();
+        let log = r.log();
+        assert!(log.ends_with(&format!(" error: {why}\n")), "{log:?}");
+    }
+
+    /// Panics where the monitor opens its first tab.
+    struct Panicking;
+    impl BrowserOpener for Panicking {
+        fn open(&self, url: &str) -> io::Result<()> {
+            panic!("payload-marker {url}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_panic_is_logged_by_its_source_location_only() {
+        let mut r = run_rig();
+        Arc::get_mut(&mut r.rt).unwrap().opener = Arc::new(Panicking);
+        assert!(r.launch("one").await.unwrap_err().is_panic());
+        let log = r.log();
+        assert!(
+            log.contains(" panic at ") && log.contains("managed.rs:"),
+            "{log:?}"
+        );
+        assert!(
+            !log.contains("payload-marker") && !log.contains("launch="),
+            "{log:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_process_that_loses_the_start_race_leaves_the_log_alone() {
+        let r = run_rig();
+        let h = r.launch("one");
+        r.up().await;
+        let before = (r.log(), r.log_path().with_extension("prev.log").exists());
+        assert_eq!(finished(r.launch("two")).await, Ok(Ended::Joined));
+        assert_eq!(
+            (r.log(), r.log_path().with_extension("prev.log").exists()),
+            before
+        );
+        h.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_log_that_cannot_be_opened_does_not_stop_the_monitor() {
+        let r = run_rig();
+        std::fs::create_dir(r.s._base.path().join("armature-monitor")).unwrap();
+        std::fs::create_dir(r.log_path()).unwrap();
+        let h = r.launch("one");
+        r.up().await;
+        r.detach("one").await;
+        r.clock.advance(GRACE_MS + 1);
+        assert_eq!(finished(h).await, Ok(Ended::Stopped));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

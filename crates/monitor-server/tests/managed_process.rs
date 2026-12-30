@@ -3,6 +3,8 @@
 //! `open` in place of the browser. Everything lives in a temp directory, never
 //! in the owner's run directory.
 
+#[path = "common/page_http.rs"]
+mod page_http;
 #[path = "common/short_dir.rs"]
 mod short_dir;
 
@@ -93,11 +95,20 @@ impl Site {
         format!(r#"{{"session_id":"{session}","cwd":"/nowhere","source":"startup"}}"#)
     }
 
+    /// The project's file of this kind in the run directory.
+    fn run_file(&self, kind: &str) -> PathBuf {
+        let key = monitor_core::plugin::control::InstanceKey::parse(&self.key).unwrap();
+        self.dir
+            .join("armature-monitor")
+            .join(format!("{}.{kind}", short_key(&key)))
+    }
+
     fn sock(&self) -> PathBuf {
-        self.dir.join("armature-monitor").join(format!(
-            "{}.sock",
-            short_key(&monitor_core::plugin::control::InstanceKey::parse(&self.key).unwrap())
-        ))
+        self.run_file("sock")
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.run_file("log")).unwrap_or_default()
     }
 
     fn opens(&self) -> usize {
@@ -310,4 +321,75 @@ fn managed_mode_writes_nothing_to_stdout() {
     assert_eq!(out, "", "managed mode wrote to stdout");
     assert!(child.wait().unwrap().success());
     assert!(!site.sock().exists());
+}
+
+/// `dd/mm/yyyy hh:mm:ss ` at the front of a line.
+fn is_stamped(line: &str) -> bool {
+    let shape: String = line
+        .chars()
+        .take(20)
+        .map(|c| if c.is_ascii_digit() { '0' } else { c })
+        .collect();
+    shape == "00/00/0000 00:00:00 "
+}
+
+#[test]
+fn a_managed_monitor_logs_its_start_audit_lines_and_stop() {
+    let mut site = Site::new();
+    site.sessions = vec!["sess-a".into()];
+    let plan = site.project.join("docs/plan");
+    std::fs::create_dir_all(&plan).unwrap();
+    std::fs::write(plan.join("plan.md"), "document-marker-before\n").unwrap();
+
+    let (out, _) = site.hook("session-start", &Site::event("sess-a"));
+    quiet(&out);
+    wait_until("the tab", 20, || site.opens() == 1);
+
+    // A plan save through the page leaves an audit line.
+    let url = std::fs::read_to_string(site.dir.join("open.log")).unwrap();
+    let url = url.trim();
+    let code = page_http::code_of(url);
+    let (status, token) = page_http::redeem(url, code);
+    let token = token.unwrap_or_else(|| panic!("no token: {status}"));
+    let host = page_http::host_of(url);
+    let origin = format!("http://{host}");
+    let headers = [
+        ("x-monitor-token", token.as_str()),
+        ("origin", origin.as_str()),
+        ("content-type", "application/json"),
+    ];
+    let got = page_http::request(&host, "GET /api/docs/plan.md", &headers, "");
+    let got: serde_json::Value =
+        serde_json::from_str(got.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let put = serde_json::json!({ "content": "document-marker-after\n", "base_hash": got["hash"] });
+    let saved = page_http::request(&host, "PUT /api/docs/plan.md", &headers, &put.to_string());
+    assert!(saved.starts_with("HTTP/1.1 200"), "{saved}");
+
+    let (out, _) = site.hook("session-end", &Site::event("sess-a"));
+    quiet(&out);
+    wait_until("the monitor to stop", 30, || !site.sock().exists());
+    let end = Instant::now() + Duration::from_secs(5);
+    while !site.log().contains(" stopped") && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let log = site.log();
+    assert!(log.lines().all(is_stamped), "{log:?}");
+    let at = |what: &str| log.lines().position(|l| l.contains(what));
+    let (started, audit, stopped) = (
+        at(" started"),
+        at("audit plan-write plan.md "),
+        at(" stopped"),
+    );
+    assert!(
+        started == Some(0) && audit > started && stopped > audit,
+        "{log:?}"
+    );
+    let mode = std::fs::metadata(site.run_file("log"))
+        .unwrap()
+        .permissions();
+    assert_eq!(mode.mode() & 0o777, 0o600);
+    for secret in [code, token.as_str(), "launch=", "http", "document-marker"] {
+        assert!(!log.contains(secret), "{secret:?} is in the log: {log:?}");
+    }
 }
