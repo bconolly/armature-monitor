@@ -560,10 +560,17 @@ mod tests {
     }
 
     #[test]
+    fn all_lists_every_kind_once_in_priority_order() {
+        let places: Vec<usize> = ActivityKind::ALL.iter().map(|&k| k as usize).collect();
+        assert_eq!(
+            places,
+            (0..=ActivityKind::Error as usize).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn detail_is_dropped_for_kinds_that_may_not_carry_it() {
-        for kind in [
-            Idle, Thinking, Waiting, Editing, Delegating, Error, Reading, Searching, Running,
-        ] {
+        for kind in ActivityKind::ALL {
             let mut f = Fake::default();
             f.see(detailed(kind, "x"));
             let got = f.state.unwrap().shown.detail;

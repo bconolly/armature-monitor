@@ -200,11 +200,18 @@ impl Rig {
     }
 
     pub fn append_edit_by(&self, id: &str, file: &str, old: &str, new: &str) {
+        let input = serde_json::json!({"file_path":format!("/work/{file}"),
+            "old_string":old,"new_string":new});
+        self.append_tool_by(id, "Edit", input);
+    }
+
+    /// Appends one call of the tool `name` by the agent `id`, stamped now.
+    pub fn append_tool_by(&self, id: &str, name: &str, input: serde_json::Value) {
         let ts = chrono_free_now();
+        let tool_use = format!("toolu_{id}_{name}_{input}_{ts}");
         let line = serde_json::json!({"type":"assistant","timestamp":ts,"agentId":id,
-            "message":{"role":"assistant","content":[{"type":"tool_use",
-            "id":format!("toolu_{id}_{file}_{ts}"),"name":"Edit","input":{
-            "file_path":format!("/work/{file}"),"old_string":old,"new_string":new}}]}});
+            "message":{"role":"assistant","content":[
+            {"type":"tool_use","id":tool_use,"name":name,"input":input}]}});
         self.append(id, &line);
     }
 }

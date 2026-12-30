@@ -106,14 +106,6 @@ mod tests {
         ]
     }
 
-    fn texts_of(dom: &FakeDom, node: usize) -> Vec<String> {
-        let t = dom.texts();
-        dom.children_of(node)
-            .iter()
-            .map(|c| t[*c].clone())
-            .collect()
-    }
-
     #[test]
     fn no_plan_draws_one_explanation_and_no_list() {
         let dom = FakeDom::with_containers();
@@ -181,12 +173,12 @@ mod tests {
         render(&dom, &2, &lane());
         let sections = dom.children_of(2);
         assert_eq!(sections.len(), 2);
-        assert_eq!(texts_of(&dom, sections[0])[0], "S1 One");
+        assert_eq!(dom.child_texts(sections[0])[0], "S1 One");
         let list = dom.children_of(sections[1])[1];
         let rows: Vec<_> = dom
             .children_of(list)
             .into_iter()
-            .map(|li| texts_of(&dom, li))
+            .map(|li| dom.child_texts(li))
             .collect();
         assert_eq!(rows[0], ["Beta", "T2", "in review, turn 2"]);
         assert_eq!(rows[1], ["<b>x</b>", "T3", "not started"]);
@@ -219,7 +211,7 @@ mod tests {
         let dom = FakeDom::with_containers();
         render(&dom, &2, &build_lane(&plan, &rows));
         let list = dom.children_of(dom.children_of(2)[0])[1];
-        let row = texts_of(&dom, dom.children_of(list)[0]);
+        let row = dom.child_texts(dom.children_of(list)[0]);
         assert_eq!(row, ["Alpha", "T1", "done, owner acceptance claimed"]);
     }
 
