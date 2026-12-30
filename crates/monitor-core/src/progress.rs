@@ -260,7 +260,7 @@ mod tests {
     }
 
     /// A task row in the repo's file: `| T<n> ...`, a judge fix row `| S<n>-fix<n> |`
-    /// (or `SH`), a bugfix row `| FIX-<n> |`, or a step 4 failure row
+    /// (or a lettered slice, as in `SH`), a bugfix row `| FIX-<n> |`, or a step 4 failure row
     /// `| BUG-<n>-fix<n> |`. Header and `slice ` rows are none of these.
     fn is_task_line(line: &str) -> bool {
         let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
@@ -271,7 +271,10 @@ mod tests {
         let slice_fix = id
             .and_then(|id| id.strip_prefix('S'))
             .and_then(|id| id.split_once("-fix"))
-            .is_some_and(|(slice, n)| (slice == "H" || digits(slice)) && digits(n));
+            .is_some_and(|(slice, n)| {
+                let letter = slice.len() == 1 && slice.bytes().all(|b| b.is_ascii_uppercase());
+                (letter || digits(slice)) && digits(n)
+            });
         let bugfix = id
             .and_then(|id| id.strip_prefix("FIX-"))
             .is_some_and(digits);
@@ -287,6 +290,7 @@ mod tests {
         for id in [
             "SH-fix1",
             "S4-fix1",
+            "SC-fix1",
             "FIX-1",
             "FIX-12",
             "BUG-1-fix1",
